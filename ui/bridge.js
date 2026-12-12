@@ -22,9 +22,10 @@
 
   if (!isDesktop) {
     const fromUrl = new URLSearchParams(location.search).get('t');
+    // Kept per device, so a phone's home-screen icon still works after the link's token is stripped.
     try {
-      if (fromUrl) sessionStorage.setItem('lobe-token', fromUrl);
-      token = fromUrl || sessionStorage.getItem('lobe-token') || '';
+      if (fromUrl) localStorage.setItem('lobe-token', fromUrl);
+      token = fromUrl || localStorage.getItem('lobe-token') || sessionStorage.getItem('lobe-token') || '';
     } catch (_) {
       token = fromUrl || '';
     }

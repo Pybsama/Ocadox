@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 description = "Lobe's engine: a brain that routes coding work across local models, with VRAM-aware scheduling and hardware limits."
 
+[features]
+# The web server for browser mode and phone access (lobe serve, the app's phone toggle).
+server = ["dep:axum", "dep:tokio-stream", "dep:qrcode"]
+
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
@@ -17,6 +21,9 @@ regex.workspace = true
 rand.workspace = true
 base64 = "0.22"
 # Repo map: real parsers for the languages people use most. Others fall back to regex.
+axum = { version = "0.8", optional = true }
+tokio-stream = { version = "0.1", features = ["sync"], optional = true }
+qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
 tokio-tungstenite = { version = "0.27", default-features = false, features = ["connect"] }
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"

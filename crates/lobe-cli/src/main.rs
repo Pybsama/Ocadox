@@ -15,11 +15,9 @@
 //!   lobe map [--focus="text"]       the ranked project outline models see
 //!   lobe find "what it does"        search code by meaning;  lobe symbol <name>: definitions and uses
 //!   lobe learn "lesson"             teach Lobe a rule for this project (lobe learn --list)
-//!   lobe serve [--port=7878]        open the UI in your browser
+//!   lobe serve [--port=7878] [--lan]  open the UI in your browser; --lan for your phone (prints a QR code)
 //!
 //! Add --demo to any command to use a simulated GPU and scripted models.
-
-mod serve;
 
 use anyhow::{bail, Result};
 use lobe_core::config::SKILLS;
@@ -271,7 +269,7 @@ async fn real_main() -> Result<()> {
             let port: u16 = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7878);
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
             engine.start();
-            serve::serve(engine, port).await?;
+            lobe_core::server::serve(engine, port, a.flags.contains_key("lan")).await?;
         }
         "run" => run(&a).await?,
         "ask" => {

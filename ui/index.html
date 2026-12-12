@@ -2,7 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#152048">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Lobe">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
   <title>Lobe</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="app.css">
@@ -145,6 +150,16 @@
       <h2 class="col-title" id="limitsTitle">Limits</h2>
       <button class="btn btn-quiet" id="limitsClose" type="button">Close</button>
     </div>
+    <section class="imp offline-box">
+      <h3 class="sub-title">Phone access</h3>
+      <p class="hint">Watch runs, check plans, approve commands and merge from your phone, on the same Wi-Fi or over Tailscale. Scan the code, then add it to your home screen.</p>
+      <button class="btn" id="phoneBtn" type="button">Turn on phone access</button>
+      <div id="phoneOut" hidden>
+        <div class="qr" id="phoneQr"></div>
+        <p class="hint">Or open <code id="phoneUrl"></code></p>
+        <p class="hint">Anyone with this link can drive Lobe, so keep it private.</p>
+      </div>
+    </section>
     <section class="imp offline-box">
       <h3 class="sub-title">Offline mode</h3>
       <label class="check"><input type="checkbox" id="offlineOn"> Keep everything inside my network</label>

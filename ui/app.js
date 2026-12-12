@@ -357,7 +357,13 @@
       <p class="hint">Agent commands: ${r.commands_isolated ? 'run with networking off.' : 'not network-isolated here.'}</p>
       ${r.warnings.map(w => `<p class="hint net-warn">${esc(w)}</p>`).join('')}`;
   }
-  async function loadNet() { const r = await tryApi('network'); if (r) renderNet(r); }
+  async function loadNet() { const r = await tryApi('network'); if (r) renderNet(r); tryApi('phone').then(renderPhone); }
+  function renderPhone(p) {
+    if (!p) return;
+    $('phoneBtn').textContent = p.on ? 'Turn off phone access' : 'Turn on phone access';
+    $('phoneOut').hidden = !p.on;
+    if (p.on) { $('phoneQr').innerHTML = p.qr || ''; $('phoneUrl').textContent = p.url; }
+  }
 
   // ---- setup wizard ---------------------------------------------------------------------------
   async function openSetup() {
@@ -1019,6 +1025,7 @@
     $('parRuns').addEventListener('input', () => { $('oPar').textContent = $('parRuns').value; });
     $('parRuns').addEventListener('change', () => tryApi('setParallel', +$('parRuns').value).then(refreshSoon));
     $('doctorBtn').addEventListener('click', () => tryApi('doctor', []));
+    $('phoneBtn').addEventListener('click', async () => renderPhone(await tryApi('phone', $('phoneOut').hidden)));
     $('offlineOn').addEventListener('change', async () => { const r = await tryApi('setOffline', $('offlineOn').checked); if (r) { renderNet(r); toast(r.offline ? 'Offline mode is on.' : 'Offline mode is off.'); refreshSoon(); } });
     $('setupBtn').addEventListener('click', () => { openImprove(false); openSetup(); });
     $('setupClose').addEventListener('click', () => $('setup').close());

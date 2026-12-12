@@ -429,3 +429,40 @@ label.btn[hidden] { display: none; }
 .net-verdict.ok { color: var(--cold); }
 .net-verdict.out { color: var(--hot-2); }
 .net-warn { color: var(--hot-2); }
+
+/* Phone access */
+.qr { width: 200px; margin: var(--s2) 0; background: #fff; padding: 8px; }
+.qr svg { display: block; width: 100%; height: auto; }
+#phoneUrl { font: 11px var(--code); overflow-wrap: anywhere; }
+
+/* Phones: one scrolling page, composer pinned to the bottom. */
+@media (max-width: 700px) {
+  html, body { height: auto; }
+  body { font-size: 15px; display: block; overflow: auto; }
+  .layout { display: flex; flex-direction: column; }
+  .col { overflow: visible; min-height: auto; }
+  .col-scan { height: 30vh; min-height: 200px; flex: none; }
+  .scan-legend, .scan-corner, .stream { display: none !important; }
+  .composer { position: sticky; bottom: 0; z-index: 5; background: var(--field); }
+  .top { flex-wrap: wrap; gap: var(--s2); padding: var(--s2) var(--s3); padding-top: max(var(--s2), env(safe-area-inset-top)); }
+  .brand { gap: var(--s2); }
+  .workspace { max-width: 40vw; }
+  .top-actions { width: 100%; overflow-x: auto; }
+  .top-actions .btn { flex: 1; }
+  .col { padding: var(--s3); }
+  .col-scan { height: 32vh; order: 1; }
+  .col-run { order: 0; }
+  .col-lobes { order: 2; }
+  .limits, .improve { width: 100vw !important; max-width: 100vw; left: 0; right: 0; }
+  .composer { padding: var(--s2) var(--s3); padding-bottom: max(var(--s2), env(safe-area-inset-bottom)); }
+  .prompt { flex-direction: column; }
+  .prompt-btns { flex-direction: row; }
+  .prompt-btns .btn { padding: 10px; }
+  .btn { padding: 8px 12px; }
+  .setup, .picker { width: 100vw; max-width: 100vw; max-height: 100dvh; padding: var(--s3); margin: 0; }
+  .picker-pages { grid-template-columns: 1fr; }
+  .changes-head { flex-direction: column; align-items: stretch; gap: var(--s2); }
+  .changes-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .diff pre { font-size: 11px; }
+  .run-tabs { flex-wrap: nowrap; overflow-x: auto; }
+}

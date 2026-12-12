@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone",
 ];
 
 /// How to start a run.
@@ -83,6 +83,8 @@ pub struct Engine {
     pub job: Mutex<Option<String>>,
     /// Serializes the "is there room for another run?" check.
     pub admission: Mutex<()>,
+    /// Phone access, when it's on: (address to open, stop handle).
+    pub phone: Mutex<Option<(String, tokio::task::AbortHandle)>>,
     /// Offline mode, shared with the backends.
     pub offline: crate::net::Switch,
     pub runs: Mutex<Vec<Arc<Run>>>,
@@ -110,6 +112,7 @@ impl Engine {
             calibration,
             job: Mutex::new(None),
             admission: Mutex::new(()),
+            phone: Mutex::new(None),
             offline,
             slots: Mutex::new(std::fs::read_to_string(cfg_state_dir_slots(&cfg_for_slots)).ok().map(|t| t.lines().map(String::from).collect()).unwrap_or_default()),
             approvals: Arc::new(Approvals::new(bus.clone())),
@@ -428,6 +431,7 @@ impl Engine {
                 Ok(json!({"text": text, "model": id}))
             }
             "github" => Ok(crate::github::status(self).await),
+            "phone" => self.phone_access(args.first().and_then(Value::as_bool)).await,
             "network" => Ok(crate::net::report(self)),
             "docsStatus" => {
                 let ws = self.cfg.read().unwrap().workspace.clone();
@@ -1015,6 +1019,41 @@ impl Engine {
     }
 
     /// Save a model into lobe.config.json (replacing one with the same id).
+    /// Phone access: None asks, Some(true) turns it on, Some(false) off.
+    pub async fn phone_access(self: &Arc<Self>, want: Option<bool>) -> Result<Value> {
+        let cur = self.phone.lock().unwrap().as_ref().map(|p| p.0.clone());
+        let status = |url: Option<String>| {
+            #[cfg(feature = "server")]
+            let qr = url.as_deref().map(crate::server::qr_svg);
+            #[cfg(not(feature = "server"))]
+            let qr: Option<String> = None;
+            json!({"on": url.is_some(), "url": url, "qr": qr})
+        };
+        match want {
+            None => Ok(status(cur)),
+            Some(false) => {
+                if let Some((_, h)) = self.phone.lock().unwrap().take() {
+                    h.abort();
+                }
+                Ok(status(None))
+            }
+            Some(true) => {
+                if cur.is_some() {
+                    return Ok(status(cur));
+                }
+                #[cfg(feature = "server")]
+                {
+                    let port = std::env::var("LOBE_PHONE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7879);
+                    let (url, h) = crate::server::start_lan(self.clone(), port).await?;
+                    *self.phone.lock().unwrap() = Some((url.clone(), h));
+                    Ok(status(Some(url)))
+                }
+                #[cfg(not(feature = "server"))]
+                bail!("This build of Lobe has no web server. Use `lobe serve --lan`.")
+            }
+        }
+    }
+
     /// Take a new config (from the setup wizard) without restarting.
     pub fn reload(&self, new: Config) {
         self.offline.store(new.offline, Ordering::SeqCst);

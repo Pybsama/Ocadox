@@ -42,6 +42,8 @@ pub mod sandbox;
 pub mod schedules;
 pub mod scheduler;
 pub mod search;
+#[cfg(feature = "server")]
+pub mod server;
 pub mod setup;
 pub mod specialist;
 pub mod symbols;
