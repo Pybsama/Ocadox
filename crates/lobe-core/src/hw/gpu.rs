@@ -82,7 +82,7 @@ fn amd_cards() -> Vec<std::path::PathBuf> {
         .filter(|d| d.join("mem_info_vram_total").is_file())
         .filter_map(|d| Some((std::fs::read_to_string(d.join("mem_info_vram_total")).ok()?.trim().parse().ok()?, d)))
         .collect();
-    cards.sort_by(|a, b| b.0.cmp(&a.0));
+    cards.sort_by_key(|c| std::cmp::Reverse(c.0));
     cards.dedup_by(|a, b| a.1 == b.1);
     cards.into_iter().map(|c| c.1).collect()
 }
