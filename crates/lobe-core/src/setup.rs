@@ -169,12 +169,16 @@ pub async fn apply(engine: &Arc<Engine>, ids: &[String]) -> Result<Value> {
     if path.is_file() {
         let _ = std::fs::copy(&path, path.with_extension("json.bak"));
     }
-    let out = json!({
+    let mut out = json!({
         "_comment": "Written by Lobe's setup. Edit freely; Improve > Set up models can rewrite it (the old one is kept as lobe.config.json.bak).",
         "backends": backs,
         "models": models,
         "search": {"embed_model": "nomic-embed-text", "embed_backend": "ollama"},
     });
+    // Network-off sandbox for agent commands where this machine has one built in.
+    if let Some(mode) = sandbox_for_this_os() {
+        out["sandbox"] = json!({"mode": mode});
+    }
     std::fs::write(&path, serde_json::to_string_pretty(&out)? + "\n")?;
     let cfg = Config::load(&path, Some(&workspace))?;
     engine.reload(cfg);
@@ -222,6 +226,17 @@ pub async fn pull(engine: &Arc<Engine>, names: &[String]) -> Result<()> {
     }
     engine.refresh_availability().await;
     Ok(())
+}
+
+/// bubblewrap on Linux when it's installed, sandbox-exec on macOS.
+pub fn sandbox_for_this_os() -> Option<&'static str> {
+    if cfg!(target_os = "macos") && crate::proc::which("sandbox-exec").is_some() {
+        Some("seatbelt")
+    } else if cfg!(target_os = "linux") && crate::proc::which("bwrap").is_some() {
+        Some("bwrap")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

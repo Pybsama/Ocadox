@@ -12,14 +12,15 @@ pub struct Monitor {
     pub last: Mutex<Value>,
     watch: Mutex<Vec<String>>,
     demo: bool,
-    has_smi: bool,
+    vendor: super::gpu::Vendor,
     cpu_count: usize,
+    sys: Mutex<sysinfo::System>,
 }
 
 impl Monitor {
     pub fn new(watch: Vec<String>, demo: bool) -> Self {
         let cpu_count = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        Self { last: Mutex::new(json!({})), watch: Mutex::new(watch), demo, has_smi: proc::which("nvidia-smi").is_some(), cpu_count }
+        Self { last: Mutex::new(json!({})), watch: Mutex::new(watch), demo, vendor: super::gpu::detect(), cpu_count, sys: Mutex::new(sysinfo::System::new()) }
     }
 
     pub fn start(self: &Arc<Self>, bus: Bus) {
@@ -50,11 +51,18 @@ impl Monitor {
     }
 
     pub async fn sample(&self) -> Value {
-        let load: f64 = std::fs::read_to_string("/proc/loadavg")
-            .ok()
-            .and_then(|s| s.split_whitespace().next().and_then(|x| x.parse().ok()))
-            .unwrap_or(0.0);
-        let (used, total) = ram();
+        let (load, used, total) = {
+            let mut sys = self.sys.lock().unwrap();
+            sys.refresh_memory();
+            sys.refresh_cpu_usage();
+            let gb = |b: u64| (b as f64 / 1073741824.0 * 10.0).round() / 10.0;
+            let total = sys.total_memory();
+            let used = total.saturating_sub(sys.available_memory());
+            // Load average where there is one; Windows has none, so use CPU use in cores.
+            let la = sysinfo::System::load_average().one;
+            let load = if cfg!(windows) || la == 0.0 { (sys.global_cpu_usage() as f64 / 100.0 * self.cpu_count as f64 * 100.0).round() / 100.0 } else { la };
+            (load, gb(used), gb(total))
+        };
         json!({
             "gpu": self.gpu().await,
             "cpu_load": load,
@@ -67,32 +75,16 @@ impl Monitor {
     }
 
     async fn gpu(&self) -> Value {
-        if self.has_smi {
-            let r = proc::run_str(
-                &["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit", "--format=csv,noheader,nounits"],
-                None,
-                5,
-            )
-            .await;
-            if r.code == 0 {
-                if let Some(line) = r.out.lines().next() {
-                    let c: Vec<&str> = line.split(',').map(str::trim).collect();
-                    let f = |i: usize| c.get(i).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
-                    return json!({
-                        "name": c.first().copied().unwrap_or("GPU"),
-                        "vram_used_gb": (f(1) / 1024.0 * 100.0).round() / 100.0,
-                        "vram_total_gb": (f(2) / 1024.0 * 100.0).round() / 100.0,
-                        "util_pct": f(3), "temp_c": f(4), "power_w": f(5), "power_limit_w": f(6),
-                    });
-                }
-            }
+        let real = super::gpu::read(self.vendor).await;
+        if !real.is_null() {
+            return real;
         }
         if self.demo {
             let loaded: f64 = MOCK_VRAM.lock().unwrap().as_ref().map(|m| m.values().sum()).unwrap_or(0.0);
             let busy = loaded > 3.0;
             let mut rng = rand::thread_rng();
             return json!({
-                "name": "Simulated RTX 3090",
+                "name": "Simulated RTX 3090", "vendor": "nvidia", "unified": false,
                 "vram_used_gb": ((0.4 + loaded) * 100.0).round() / 100.0,
                 "vram_total_gb": 24.0,
                 "util_pct": if busy { rng.gen_range(55..97) } else { rng.gen_range(0..4) },
@@ -105,7 +97,7 @@ impl Monitor {
     }
 
     async fn gpu_apps(&self) -> Value {
-        if !self.has_smi {
+        if self.vendor != super::gpu::Vendor::Nvidia {
             return json!([]);
         }
         let r = proc::run_str(&["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"], None, 5).await;
@@ -125,13 +117,20 @@ impl Monitor {
         Value::Array(apps)
     }
 
+    /// Lowercased names of running processes.
+    fn process_names(&self) -> Vec<String> {
+        let mut sys = self.sys.lock().unwrap();
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        sys.processes().values().map(|p| p.name().to_string_lossy().to_lowercase()).collect()
+    }
+
     /// Which of the watched process names are running right now.
     async fn busy(&self) -> Vec<String> {
         let want: Vec<String> = self.watch.lock().unwrap().iter().map(|s| s.to_lowercase()).collect();
         if want.is_empty() {
             return vec![];
         }
-        let names = process_names().await;
+        let names = self.process_names();
         let mut found = std::collections::BTreeSet::new();
         for n in &names {
             for w in &want {
@@ -144,38 +143,3 @@ impl Monitor {
     }
 }
 
-/// Lowercased names of running processes.
-async fn process_names() -> Vec<String> {
-    if cfg!(windows) {
-        let r = proc::run_str(&["tasklist", "/FO", "CSV", "/NH"], None, 10).await;
-        return r.out.lines().filter_map(|l| l.split(',').next()).map(|n| n.trim_matches('"').to_lowercase()).collect();
-    }
-    let mut out = vec![];
-    if let Ok(rd) = std::fs::read_dir("/proc") {
-        for e in rd.flatten() {
-            if !e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
-                continue;
-            }
-            if let Ok(comm) = std::fs::read_to_string(e.path().join("comm")) {
-                out.push(comm.trim().to_lowercase());
-            }
-        }
-    }
-    out
-}
-
-/// (used, total) GB. Linux reads /proc/meminfo; elsewhere it reports zeros and the UI shows a dash.
-fn ram() -> (f64, f64) {
-    let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let get = |key: &str| {
-        info.lines()
-            .find(|l| l.starts_with(key))
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|x| x.parse::<f64>().ok())
-            .unwrap_or(0.0)
-            / 1_048_576.0
-    };
-    let total = get("MemTotal:");
-    let avail = get("MemAvailable:");
-    (((total - avail) * 10.0).round() / 10.0, (total * 10.0).round() / 10.0)
-}

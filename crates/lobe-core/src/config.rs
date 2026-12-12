@@ -152,7 +152,7 @@ impl Default for GovernorLimits {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SandboxSpec {
-    /// none | bwrap | docker
+    /// none | bwrap (Linux) | seatbelt (macOS) | docker
     pub mode: String,
     pub docker_image: String,
     pub network: bool,

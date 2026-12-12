@@ -391,6 +391,11 @@ async fn real_main() -> Result<()> {
             println!("\n{}", lobe_core::compare::markdown(&r));
             println!("{}", color("2", &format!("Saved to {}", engine.cfg.read().unwrap().state_dir().join("compare").display())));
         }
+        // Prints the macOS sandbox profile agent commands run under (for checking it by hand).
+        "sandbox-profile" => {
+            let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
+            println!("{}", lobe_core::sandbox::seatbelt_profile(&[cwd.as_str()], a.flags.contains_key("offline")));
+        }
         "board-server" => {
             let port = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7890);
             let data = a.flags.get("data").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("leaderboard.jsonl"));

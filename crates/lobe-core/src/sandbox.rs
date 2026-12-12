@@ -358,6 +358,13 @@ impl Sandbox {
                 v.extend([s("--die-with-parent"), s("--"), s("bash"), s("-lc"), s(command)]);
                 v
             }
+            // macOS's built-in sandbox: the command can't write outside the
+            // worktree and /tmp, and with the network off it can reach only this Mac.
+            "seatbelt" => {
+                let no_net = !sb.network || self.cfg.read().unwrap().offline;
+                let git_dir = format!("{}/.git", self.cfg.read().unwrap().workspace);
+                vec![s("sandbox-exec"), s("-p"), seatbelt_profile(&[root.as_str(), git_dir.as_str()], no_net), s("bash"), s("-lc"), s(command)]
+            }
             "docker" => {
                 let mut v = vec![s("docker"), s("run"), s("--rm"), s("-v"), format!("{root}:/work"), s("-w"), s("/work")];
                 if !sb.network || self.cfg.read().unwrap().offline {
@@ -417,4 +424,34 @@ async fn git(args: &[&str], cwd: &str) -> Output {
     let mut v = vec!["git"];
     v.extend_from_slice(args);
     proc::run_str(&v, Some(cwd), 60).await
+}
+
+/// A sandbox-exec profile: writes only in the worktree, temp folders and
+/// caches; with `no_net`, network only to this machine.
+pub fn seatbelt_profile(writable: &[&str], no_net: bool) -> String {
+    let q = |p: &str| p.replace('\\', "\\\\").replace('"', "\\\"");
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut paths: Vec<String> = writable.iter().map(|p| q(p)).collect();
+    paths.extend(["/private/tmp".into(), "/private/var/folders".into(), "/dev".into(), format!("{}/Library/Caches", q(&home)), format!("{}/.cache", q(&home))]);
+    let mut p = String::from("(version 1)(allow default)(deny file-write*)(allow file-write*");
+    for x in paths {
+        p += &format!(" (subpath \"{x}\")");
+    }
+    p += ")";
+    if no_net {
+        p += "(deny network-outbound)(allow network-outbound (remote ip \"localhost:*\") (remote unix-socket))";
+    }
+    p
+}
+
+#[cfg(test)]
+mod seatbelt_tests {
+    #[test]
+    fn profile_limits_writes_and_network() {
+        let p = super::seatbelt_profile(&["/Users/k/proj \"x\""], true);
+        assert!(p.starts_with("(version 1)(allow default)(deny file-write*)"));
+        assert!(p.contains(r#"(subpath "/Users/k/proj \"x\"")"#));
+        assert!(p.contains("(deny network-outbound)"));
+        assert!(!super::seatbelt_profile(&["/a"], false).contains("network"));
+    }
 }

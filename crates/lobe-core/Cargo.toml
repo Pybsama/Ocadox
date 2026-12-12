@@ -26,6 +26,8 @@ tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
 tokio-tungstenite = { version = "0.27", default-features = false, features = ["connect"] }
 tar = "0.4"
+# RAM, CPU load and process names on Windows, macOS and Linux.
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 flate2 = "1"
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"

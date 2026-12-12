@@ -105,8 +105,8 @@
       return `<i title="${esc(p.id)} ${p.gb.toFixed(1)} GB" style="width:${(p.gb / budget) * 100}%;background:${color}"></i>`;
     }).join('');
     Scan.setVram(used, budget, parts);
-    $('vGpu').textContent = g ? `${Math.round(g.util_pct)}% at ${Math.round(g.temp_c)}°C` : 'No NVIDIA GPU found';
-    $('vPower').textContent = g ? `${Math.round(g.power_w)} of ${Math.round(g.power_limit_w)} W` : '–';
+    $('vGpu').textContent = g ? `${Math.round(g.util_pct)}%${g.temp_c != null ? ` at ${Math.round(g.temp_c)}°C` : ' busy'}` : 'No GPU found';
+    $('vPower').textContent = g && g.power_w != null ? `${Math.round(g.power_w)}${g.power_limit_w ? ` of ${Math.round(g.power_limit_w)}` : ''} W` : (g && g.unified ? 'Shared memory' : '–');
     $('vCpu').textContent = hw.cpu_load != null ? `load ${hw.cpu_load.toFixed(1)} / ${hw.cpu_count} cores` : '–';
     $('vRam').textContent = hw.ram_total_gb ? `${hw.ram_used_gb} of ${hw.ram_total_gb} GB` : '–';
   }

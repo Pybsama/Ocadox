@@ -47,3 +47,23 @@ jobs:
           git add .
           git commit -qm init
           ..\target\debug\lobe.exe run "add a greeting module" --demo --yes
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build CLI and desktop app
+        run: cargo build -p lobe-cli -p lobe-app
+      - name: Engine unit tests
+        run: cargo test -p lobe-core --lib
+      - name: Demo run in the terminal, inside the macOS sandbox
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+          mkdir demo && cd demo && git init -q && echo demo > README.md && git add . && git commit -qm init
+          ../target/debug/lobe run "add a greeting module" --demo --yes
+          sandbox-exec -p "$(../target/debug/lobe sandbox-profile --offline)" bash -c 'curl -s -m 5 https://example.com >/dev/null && echo "network reachable (bad)" && exit 1 || echo "network blocked"'
+          sandbox-exec -p "$(../target/debug/lobe sandbox-profile)" bash -c 'touch /usr/local/lobe-test 2>/dev/null && exit 1 || touch ./inside-ok'
+          test -f inside-ok

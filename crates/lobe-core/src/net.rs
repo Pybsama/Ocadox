@@ -79,7 +79,7 @@ pub fn report(engine: &Engine) -> Value {
             json!({"id": b.id, "url": b.url, "local": b.kind == "mock" || is_local(&host), "blocked": cfg.offline && b.kind != "mock" && !is_local(&host)})
         })
         .collect();
-    let enforced = matches!(cfg.sandbox.mode.as_str(), "bwrap" | "docker") && !cfg.sandbox.network;
+    let enforced = matches!(cfg.sandbox.mode.as_str(), "bwrap" | "seatbelt" | "docker") && !cfg.sandbox.network;
     let log = LOG.lock().unwrap().clone().unwrap_or_default();
     let traffic: Vec<Value> = log.iter().map(|(h, (n, what))| json!({"host": h, "count": n, "what": what, "local": is_local(h)})).collect();
     let mut warnings = vec![];
@@ -87,7 +87,7 @@ pub fn report(engine: &Engine) -> Value {
         warnings.push(if cfg.sandbox.network {
             "Agent commands are allowed network access (sandbox.network is on).".to_string()
         } else {
-            "Agent commands run without a network-isolating sandbox here, so they could reach the internet. Set sandbox.mode to \"bwrap\" (Linux) or \"docker\" to enforce it.".to_string()
+            "Agent commands run without a network-isolating sandbox here, so they could reach the internet. Set sandbox.mode to \"bwrap\" (Linux), \"seatbelt\" (macOS) or \"docker\" to enforce it.".to_string()
         });
     }
     if !cfg.mcp.is_empty() {
