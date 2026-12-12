@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel",
 ];
 
 /// How to start a run.
@@ -81,6 +81,8 @@ pub struct Engine {
     pub slots: Mutex<std::collections::HashSet<String>>,
     /// A long background job (benchmark or night shift), if one is running.
     pub job: Mutex<Option<String>>,
+    /// Serializes the "is there room for another run?" check.
+    pub admission: Mutex<()>,
     pub runs: Mutex<Vec<Arc<Run>>>,
     mcp: Mutex<Vec<Arc<McpClient>>>,
 }
@@ -104,6 +106,7 @@ impl Engine {
             ledger,
             calibration,
             job: Mutex::new(None),
+            admission: Mutex::new(()),
             slots: Mutex::new(std::fs::read_to_string(cfg_state_dir_slots(&cfg_for_slots)).ok().map(|t| t.lines().map(String::from).collect()).unwrap_or_default()),
             approvals: Arc::new(Approvals::new(bus.clone())),
             cfg,
@@ -124,6 +127,7 @@ impl Engine {
         self.monitor.start(self.bus.clone());
         self.governor.start();
         crate::nightshift::schedule(self.clone());
+        crate::schedules::run(self.clone());
         // Attribute GPU energy to whatever runs are active, every two seconds.
         let me = self.clone();
         tokio::spawn(async move {
@@ -274,6 +278,20 @@ impl Engine {
                 let opts = RunOpts::from_json(args.get(1).unwrap_or(&Value::Null));
                 let run = self.start_run_opts(&s(0), opts)?;
                 Ok(json!({"runId": run.id}))
+            }
+            "commands" => Ok(crate::hooks::list(self)),
+            "schedules" => Ok(crate::schedules::list(self)),
+            "saveSchedules" => crate::schedules::save(self, args.first().unwrap_or(&Value::Null)),
+            "runSchedule" => {
+                let s = self.cfg.read().unwrap().schedules.iter().find(|x| x.name == s(0)).cloned().ok_or_else(|| anyhow!("No scheduled task named {}.", s(0)))?;
+                Ok(json!({"runId": crate::schedules::start_now(self, &s)?}))
+            }
+            "setParallel" => {
+                let n = args.first().and_then(Value::as_u64).unwrap_or(1).clamp(1, 4) as usize;
+                let mut c = self.cfg.write().unwrap();
+                c.parallel_runs = n;
+                c.persist(|raw| raw["parallel_runs"] = json!(n));
+                Ok(json!({"parallel_runs": n}))
             }
             "indexStatus" => {
                 let me = self.clone();
@@ -586,8 +604,25 @@ impl Engine {
     }
 
     pub fn start_run_opts(self: &Arc<Self>, task: &str, opts: RunOpts) -> Result<Arc<Run>> {
-        let RunOpts { base, replay, pins, checks, mode, review, keep_base, unattended, source } = opts;
-        let task = task.trim();
+        let RunOpts { base, replay, pins, checks, mut mode, review, keep_base, unattended, source } = opts;
+        // Slash commands expand into their template.
+        let expanded;
+        let mut task = task.trim();
+        if task.starts_with('/') && !task.starts_with("//") {
+            match crate::hooks::expand(self, task) {
+                Some((t, m)) => {
+                    expanded = t;
+                    task = &expanded;
+                    if mode.is_none() {
+                        mode = Some(m);
+                    }
+                }
+                None => {
+                    let names: Vec<String> = crate::hooks::commands(self).iter().map(|c| format!("/{}", c.name)).collect();
+                    bail!("There's no command {}. Try one of: {}.", task.split_whitespace().next().unwrap_or(task), names.join(", "));
+                }
+            }
+        }
         if task.is_empty() {
             bail!("Describe what you want built first.");
         }
@@ -700,6 +735,7 @@ impl Engine {
             "mcp": self.mcp_clients().iter().map(|c| json!({"name": c.name, "tools": c.tools().len()})).collect::<Vec<_>>(),
             "job": *self.job.lock().unwrap(),
             "tournament": cfg.tournament,
+            "parallel_runs": cfg.parallel_runs,
             "night": cfg.night,
             "replayable_tasks": crate::bench::tasks(self, 1000).len(),
         })

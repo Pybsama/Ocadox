@@ -37,6 +37,7 @@
   <main class="layout">
     <section class="col col-run" aria-labelledby="runHeading">
       <h2 id="runHeading" class="col-title">Run</h2>
+      <ul class="run-tabs" id="runTabs" aria-label="Recent runs"></ul>
       <div id="runEmpty" class="empty">
         <p>Describe what you want built below. The brain splits it into steps and hands each one to the model that's best at it.</p>
       </div>
@@ -224,6 +225,27 @@
     </section>
 
     <section class="imp">
+      <h3 class="sub-title">Scheduled tasks</h3>
+      <p class="hint">Runs by itself at the set time, unattended, and leaves the changes on a branch for you to review. Commands that need approval are refused.</p>
+      <ul class="sched-list" id="schedList"></ul>
+      <form id="schedForm" class="sched-form">
+        <label class="field"><span>Task</span><input type="text" id="sTask" placeholder="e.g. /fix lint warnings" required></label>
+        <div class="imp-row">
+          <label class="field"><span>Name</span><input type="text" id="sName" placeholder="Nightly lint"></label>
+          <label class="field"><span>At</span><input type="time" id="sAt" value="03:00" required></label>
+        </div>
+        <fieldset class="days" id="sDays"><legend>Days (none means every day)</legend>
+          <label><input type="checkbox" value="mon">Mon</label><label><input type="checkbox" value="tue">Tue</label><label><input type="checkbox" value="wed">Wed</label><label><input type="checkbox" value="thu">Thu</label><label><input type="checkbox" value="fri">Fri</label><label><input type="checkbox" value="sat">Sat</label><label><input type="checkbox" value="sun">Sun</label>
+        </fieldset>
+        <button class="btn" type="submit">Add scheduled task</button>
+      </form>
+      <label class="field"><span>Runs at the same time <output id="oPar"></output></span>
+        <input type="range" id="parRuns" min="1" max="4" step="1">
+        <small>New runs wait in line beyond this. More than one only helps when their models fit in VRAM together.</small>
+      </label>
+    </section>
+
+    <section class="imp">
       <h3 class="sub-title">Leaderboard on your own tasks</h3>
       <p class="hint">Replays your recent finished tasks from where they started, once per model, and scores who passes your checks. For tasks with a UI, half the score is how good the page looks. <span id="replayCount"></span></p>
       <div class="imp-row">
@@ -281,6 +303,7 @@
         <button class="btn btn-danger" id="denyBtn" type="button">Deny</button>
       </div>
     </div>
+    <ul class="cmd-list" id="cmdList" role="listbox" aria-label="Commands" hidden></ul>
     <form class="prompt" id="promptForm">
       <div class="prompt-main">
         <label for="task" class="visually-hidden">Task</label>

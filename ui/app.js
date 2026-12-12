@@ -34,6 +34,8 @@
     streamStep: null,
     pendingApproval: null,
     pmode: 'build',
+    commands: [],
+    schedules: [],
   };
 
   // ---------------------------------------------------------------------------
@@ -61,6 +63,7 @@
     let st;
     try { st = await Lobe.call('state'); } catch (e) { toast(e.message); return; }
     S.state = st;
+    renderRunTabs();
     const segs = st.workspace.split('/').filter(Boolean);
     $('workspace').textContent = segs.length > 2 ? '…/' + segs.slice(-2).join('/') : st.workspace;
     $('workspace').title = st.workspace;
@@ -251,6 +254,56 @@
       : 'What should the brain build?';
   }
 
+  // ---- several runs ------------------------------------------------------------------
+  function renderRunTabs() {
+    const runs = ((S.state && S.state.runs) || []).slice(-6).reverse();
+    $('runTabs').hidden = runs.length < 2;
+    $('runTabs').innerHTML = runs.map(r => `<li><button type="button" class="run-tab${r.id === S.runId ? ' on' : ''}" data-run="${esc(r.id)}" data-state="${esc(r.state)}" title="${esc(r.task)}">
+      <span class="dot" aria-hidden="true"></span>${esc(r.task.split('\n\n(This follows up')[0].slice(0, 40))}<span class="visually-hidden">, ${esc(RUN_TEXT[r.state] || r.state)}</span></button></li>`).join('');
+  }
+  function showRun(id) {
+    const r = ((S.state && S.state.runs) || []).find(x => x.id === id);
+    if (!r) return;
+    S.runId = r.id; S.routes = {}; S.looks = {}; S.tourneys = {};
+    S.steps = new Map((r.steps || []).map(s => [s.id, s]));
+    S.run = { id: r.id, task: r.task, state: r.state, mode: r.mode, receipt: r.receipt, worktree: r.worktree, steps: r.steps };
+    $('activity').innerHTML = '';
+    activity('a-note', '<b>Switched runs</b> New activity for this run shows here.');
+    showScan();
+    renderRun();
+    renderRunTabs();
+  }
+
+  // ---- slash commands -------------------------------------------------------------
+  function renderCmdList() {
+    const v = $('task').value;
+    const m = /^\/(\S*)$/.exec(v);
+    const hits = m ? S.commands.filter(c => c.name.startsWith(m[1].toLowerCase())) : [];
+    $('cmdList').hidden = !hits.length;
+    $('cmdList').innerHTML = hits.map((c, i) => `<li role="option" data-cmd="${esc(c.name)}" aria-selected="${i === 0}"><b>/${esc(c.name)}</b>${c.mode === 'ask' ? ' <span class="tag">question</span>' : ''} <span>${esc(c.summary)}</span></li>`).join('');
+  }
+  function useCmd(name) {
+    $('task').value = `/${name} `;
+    $('cmdList').hidden = true;
+    $('task').focus();
+  }
+
+  // ---- scheduled tasks ----------------------------------------------------------------
+  function renderSchedules(list) {
+    S.schedules = list;
+    $('schedList').innerHTML = list.length ? list.map((s, i) => `<li>
+        <label class="check"><input type="checkbox" data-sched-on="${i}"${s.enabled ? ' checked' : ''}> <b>${esc(s.name)}</b></label>
+        <p class="hint">${esc(s.at)} ${s.days.length ? esc(s.days.join(', ')) : 'every day'}${s.last ? `. Last ran ${esc(s.last)}` : ''}</p>
+        <p class="sched-task">${esc(s.task)}</p>
+        <div class="imp-row"><button class="btn btn-quiet" type="button" data-sched-run="${i}">Run now</button><button class="btn btn-quiet" type="button" data-sched-del="${i}">Remove</button></div>
+      </li>`).join('') : '<li class="hint">No scheduled tasks yet.</li>';
+  }
+  async function saveSchedules(list) {
+    const r = await tryApi('saveSchedules', list.map(({ last, ...s }) => s));
+    if (r) renderSchedules(r);
+    return !!r;
+  }
+
   // ---- plan review ----------------------------------------------------------------
   const KINDS = ['code', 'reason', 'vision', 'fast'];
   function renderPlanReview(steps) {
@@ -415,7 +468,9 @@
         break;
       case 'run':
         if (e.runId !== S.runId) {
-          if (!e.task) break;
+          renderRunTabs();
+          // Another run (scheduled, queued, parallel): don't pull the view away from an active one.
+          if (!e.task || e.replay || (S.run && ACTIVE.includes(S.run.state) && S.runId)) { refreshSoon(); break; }
           S.runId = e.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
           S.run = { id: e.runId, task: e.task, state: e.state, steps: [], mode: e.mode };
           $('activity').innerHTML = '';
@@ -479,6 +534,14 @@
       case 'repair':
         Scan.spark(e.model);
         activity('a-repair', `<b>${e.fixed ? 'Auto-fixed' : 'Asked to retry'}</b> ${esc(e.model)}: ${esc(e.error)}`);
+        break;
+      case 'hook':
+        if (e.runId !== S.runId) break;
+        activity(e.ok ? 'a-note' : 'a-fail', `<b>Hook ${e.ok ? 'ran' : 'failed'}</b> ${esc(e.command)}`);
+        break;
+      case 'schedule':
+        toast(`Scheduled task “${e.name}” started.`);
+        refreshSoon();
         break;
       case 'plan-review':
         if (e.runId !== S.runId) break;
@@ -639,6 +702,9 @@
       loadDesign();
       loadMemory();
       loadIndex();
+      tryApi('schedules').then(r => r && renderSchedules(r));
+      $('parRuns').value = S.state.parallel_runs || 1;
+      $('oPar').textContent = $('parRuns').value;
       $('oTSize').textContent = $('tSize').value;
       const n = S.state.replayable_tasks || 0;
       $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
@@ -765,6 +831,33 @@
       const r = await tryApi('addLesson', t);
       if (r) { $('teachText').value = ''; toast('Remembered. Every step in this project will follow it.'); if (!$('improve').hidden) renderLessons(r.lessons); }
     });
+    $('task').addEventListener('input', renderCmdList);
+    $('task').addEventListener('keydown', ev => {
+      if ($('cmdList').hidden) return;
+      if (ev.key === 'Tab' || (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey)) {
+        const first = $('cmdList').querySelector('[data-cmd]');
+        if (first) { ev.preventDefault(); useCmd(first.dataset.cmd); }
+      }
+      if (ev.key === 'Escape') $('cmdList').hidden = true;
+    });
+    $('cmdList').addEventListener('click', ev => { const li = ev.target.closest('[data-cmd]'); if (li) useCmd(li.dataset.cmd); });
+    $('runTabs').addEventListener('click', ev => { const b = ev.target.closest('[data-run]'); if (b) showRun(b.dataset.run); });
+    $('schedForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const s = { name: $('sName').value.trim(), task: $('sTask').value.trim(), at: $('sAt').value, days: [...document.querySelectorAll('#sDays input:checked')].map(x => x.value), enabled: true };
+      if (await saveSchedules([...S.schedules, s])) { $('schedForm').reset(); $('sAt').value = '03:00'; toast(`Scheduled. It runs at ${s.at}${s.days.length ? ' on ' + s.days.join(', ') : ' every day'}.`); }
+    });
+    $('schedList').addEventListener('click', async ev => {
+      const del = ev.target.closest('[data-sched-del]'), go = ev.target.closest('[data-sched-run]');
+      if (del) await saveSchedules(S.schedules.filter((_, i) => i !== +del.dataset.schedDel));
+      if (go) { const r = await tryApi('runSchedule', S.schedules[+go.dataset.schedRun].name); if (r) toast('Started. It runs unattended; check it in the run list.'); }
+    });
+    $('schedList').addEventListener('change', async ev => {
+      const on = ev.target.closest('[data-sched-on]');
+      if (on) await saveSchedules(S.schedules.map((s, i) => i === +on.dataset.schedOn ? { ...s, enabled: on.checked } : s));
+    });
+    $('parRuns').addEventListener('input', () => { $('oPar').textContent = $('parRuns').value; });
+    $('parRuns').addEventListener('change', () => tryApi('setParallel', +$('parRuns').value).then(refreshSoon));
     $('findForm').addEventListener('submit', async ev => {
       ev.preventDefault();
       const q = $('findText').value.trim();
@@ -929,5 +1022,6 @@
   Lobe.on(onEvent);
   Lobe.connect(ok => { if (!ok) toast('Lost connection to Lobe. Reconnecting…'); });
   refresh();
+  tryApi('commands').then(c => { if (c) S.commands = c; });
   setInterval(refresh, 8000);
 })();

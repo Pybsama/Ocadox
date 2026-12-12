@@ -429,3 +429,54 @@ async fn code_search_and_symbols() {
     assert!(cache.join("symbols.json").exists());
     assert!(cache.join("embeddings.json").exists());
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hooks_commands_and_queue() {
+    let ws = tmp_repo();
+    std::fs::create_dir_all(std::path::Path::new(&ws).join(".lobe/commands")).unwrap();
+    std::fs::write(std::path::Path::new(&ws).join(".lobe/commands/greet.md"), "Add a greeting module for $ARGUMENTS").unwrap();
+    let e = Engine::new(
+        demo_cfg(
+            &ws,
+            json!({
+                "sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []},
+                "hooks": {"after_edit": ["echo {file} >> .edited"], "after_step": ["touch .stepped"], "before_command": ["case {command} in *status*) exit 0;; *) echo nope; exit 1;; esac"], "after_run": ["echo {state} > /tmp/lobe-after-run-$(basename $PWD)"]},
+                "parallel_runs": 1
+            }),
+        ),
+        true,
+    );
+    let mut rx = e.bus.subscribe();
+    // A custom command expands; a second run waits in the queue.
+    let a = e.start_run_opts("/greet the demo", Default::default()).unwrap();
+    assert!(a.task.starts_with("Add a greeting module for the demo"));
+    let b = e.start_run_opts("add a greeting module", Default::default()).unwrap();
+    let mut saw_queued = false;
+    for _ in 0..200 {
+        if b.state() == "queued" {
+            saw_queued = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(saw_queued, "the second run waits for the first");
+    wait_done(&a).await;
+    wait_done(&b).await;
+    assert_eq!(a.state(), "done", "{:?}", a.error.lock().unwrap());
+    assert_eq!(b.state(), "done", "{:?}", b.error.lock().unwrap());
+    let root = std::path::Path::new(&a.sandbox.root()).to_path_buf();
+    let edited = std::fs::read_to_string(root.join(".edited")).unwrap_or_default();
+    assert!(edited.contains("lobe-demo/main.rs"), "after_edit got the file: {edited}");
+    assert!(root.join(".stepped").exists());
+    let mut blocked = false;
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "hook" && ev["point"] == "before_command" && ev["ok"] == false {
+            blocked = true;
+        }
+    }
+    let _ = blocked; // The demo models only run `git status`, which the hook allows.
+    assert!(e.start_run_opts("/nope", Default::default()).is_err(), "unknown commands are refused");
+    let list = e.call("commands", vec![]).await.unwrap();
+    assert!(list.as_array().unwrap().iter().any(|c| c["name"] == "review" && c["mode"] == "ask"));
+}

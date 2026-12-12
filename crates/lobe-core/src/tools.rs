@@ -72,9 +72,23 @@ pub async fn call(engine: &crate::engine::Engine, run: &Run, mcp: &[Arc<McpClien
             Ok(tokio::task::spawn_blocking(move || crate::symbols::find_symbol(&r, Some(&cache), &name)).await.unwrap_or_default())
         }
         "find_code" => Ok(crate::search::find_text(engine, &root, &s("query")).await),
-        "write_file" => write_file(&root, &s("path"), &s("content")),
-        "edit_file" => edit_file(&root, &s("path"), &s("find"), &s("replace")),
-        "run_command" => Ok(run_command(run, &s("command")).await),
+        "write_file" | "edit_file" => {
+            let r = if tool == "write_file" { write_file(&root, &s("path"), &s("content")) } else { edit_file(&root, &s("path"), &s("find"), &s("replace")) };
+            match r {
+                Ok(mut msg) => {
+                    let path = s("path");
+                    if let Some(h) = crate::hooks::after_edit(engine, run, &path).await {
+                        msg.push_str(&format!("\n\n{h}"));
+                    }
+                    Ok(msg)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "run_command" => match crate::hooks::before_command(engine, run, &s("command")).await {
+            Some(blocked) => Err(blocked),
+            None => Ok(run_command(run, &s("command")).await),
+        },
         "note" => Ok(run.board.lock().unwrap().note(&s("text"))),
         "finish" => Ok("ok".into()),
         _ => {

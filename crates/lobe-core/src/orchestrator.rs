@@ -22,8 +22,18 @@ use std::sync::Arc;
 const MAX_STEPS: usize = 8;
 
 pub async fn execute(engine: Arc<Engine>, run: Arc<Run>) {
-    let r = run_inner(&engine, &run).await;
+    let r = match admit(&engine, &run).await {
+        Ok(()) => run_inner(&engine, &run).await,
+        Err(e) => Err(e),
+    };
     finish(&engine, &run, r.is_ok());
+    let final_state = match &r {
+        Ok(()) => "done",
+        Err(e) if e.downcast_ref::<Stopped>().is_some() => "stopped",
+        Err(_) => "failed",
+    };
+    *run.state.lock().unwrap() = final_state.into();
+    crate::hooks::after_run(&engine, &run).await;
     // A question leaves nothing to merge.
     if run.mode == "ask" {
         run.sandbox.discard().await;
@@ -38,6 +48,31 @@ pub async fn execute(engine: Arc<Engine>, run: Arc<Run>) {
             *run.error.lock().unwrap() = Some(e.to_string());
             set_state(&engine, &run, "failed", Some(e.to_string()));
         }
+    }
+}
+
+/// Wait for a free run slot (parallel_runs). Benchmark replays skip the queue.
+async fn admit(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
+    if run.is_replay {
+        return Ok(());
+    }
+    let mut told = false;
+    loop {
+        {
+            let _g = engine.admission.lock().unwrap();
+            let limit = engine.cfg.read().unwrap().parallel_runs.max(1);
+            let busy = engine.runs.lock().unwrap().iter().filter(|r| r.id != run.id && !r.is_replay && r.admitted.load(Ordering::SeqCst) && r.active()).count();
+            if busy < limit {
+                run.admitted.store(true, Ordering::SeqCst);
+                return Ok(());
+            }
+        }
+        if !told {
+            set_state(engine, run, "queued", Some("It starts when the run ahead of it finishes".into()));
+            told = true;
+        }
+        run.check_stopped()?;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
 }
 
@@ -385,6 +420,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
             Ok(summary) => {
                 step.summary = Some(summary);
                 step.status = "done".into();
+                crate::hooks::after_step(engine, run, &step.files).await;
                 step.checkpoint = run.sandbox.checkpoint(&format!("lobe {} ({}): {}", step.id, step.model.as_deref().unwrap_or(&route.model), step.goal)).await;
                 done.push(step.clone());
                 run.board.lock().unwrap().set_step(step.clone());

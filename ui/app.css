@@ -352,3 +352,33 @@ label.btn[hidden] { display: none; }
 .find-hits li { margin-bottom: var(--s2); }
 .find-hits b { font-weight: 500; color: var(--bone); }
 .find-hits pre { font: 11px/1.45 var(--code); background: var(--field); border: 1px solid var(--rule); padding: var(--s1) var(--s2); margin: 2px 0 0; overflow-x: auto; color: var(--bone-dim); }
+
+/* Several runs */
+.run-tabs { list-style: none; margin: 0 0 var(--s3); padding: 0; display: flex; flex-wrap: wrap; gap: var(--s1); }
+.run-tabs[hidden] { display: none; }
+.run-tab { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; background: none; border: 1px solid var(--rule); color: var(--bone-dim); font: inherit; font-size: var(--t-xs); padding: 2px 8px; cursor: pointer; border-radius: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.run-tab.on { border-color: var(--bone); color: var(--bone); }
+.run-tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--cold-dim); flex: none; }
+.run-tab[data-state="running"] .dot, .run-tab[data-state="planning"] .dot, .run-tab[data-state="checking"] .dot { background: var(--hot-2); }
+.run-tab[data-state="review"] .dot, .run-tab[data-state="queued"] .dot { background: var(--hot-1); }
+.run-tab[data-state="failed"] .dot { background: var(--hot-3); }
+.run-tab:focus-visible { outline: 2px solid var(--hot-1); outline-offset: 1px; }
+
+/* Slash commands */
+.cmd-list { list-style: none; margin: 0 0 var(--s2); padding: var(--s1) 0; background: var(--panel); border: 1px solid var(--rule-strong); max-height: 220px; overflow: auto; font-size: var(--t-s); }
+.cmd-list[hidden] { display: none; }
+.cmd-list li { padding: 4px var(--s3); cursor: pointer; color: var(--bone-dim); }
+.cmd-list li[aria-selected="true"], .cmd-list li:hover { background: var(--field); }
+.cmd-list b { color: var(--bone); font-weight: 500; margin-right: var(--s2); }
+.cmd-list .tag { font-size: 11px; border: 1px solid var(--cold); color: var(--cold); padding: 0 4px; border-radius: 2px; margin-right: var(--s1); }
+
+/* Scheduled tasks */
+.sched-list { list-style: none; padding: 0; margin: var(--s2) 0; }
+.sched-list li { border-bottom: 1px solid color-mix(in srgb, var(--rule) 50%, transparent); padding: var(--s2) 0; }
+.sched-list .hint { margin: 2px 0; }
+.sched-task { margin: 2px 0 var(--s1); font-size: var(--t-s); }
+.sched-form input[type="text"], .sched-form input[type="time"] { width: 100%; background: var(--field); color: var(--bone); border: 1px solid var(--rule); padding: 6px var(--s2); font: inherit; font-size: var(--t-s); }
+.sched-form .imp-row .field { flex: 1; }
+.days { border: 0; padding: 0; margin: var(--s2) 0; display: flex; flex-wrap: wrap; gap: var(--s2); font-size: var(--t-xs); }
+.days legend { color: var(--bone-dim); margin-bottom: var(--s1); padding: 0; }
+.days label { display: inline-flex; gap: 3px; align-items: center; }

@@ -45,6 +45,8 @@ pub struct Run {
     pub plan_answer: Mutex<Option<Value>>,
     /// Where the task came from, when not typed: "follow-up", "issue #12", "schedule: nightly lint".
     pub source: Option<String>,
+    /// Let in by the run queue (counts toward parallel_runs).
+    pub admitted: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -85,6 +87,7 @@ impl Run {
             review: false,
             plan_answer: Mutex::new(None),
             source: None,
+            admitted: AtomicBool::new(false),
         }
     }
 
