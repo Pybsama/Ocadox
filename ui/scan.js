@@ -120,7 +120,7 @@
       list.forEach((l, i) => {
         const n = list.length;
         const ang = n === 1 ? 0 : (i / n) * Math.PI * 2;
-        const off = n === 1 ? 0 : 0.17;
+        const off = n === 1 ? 0 : Math.min(0.1 + 0.035 * n, 0.3);
         l.x = geo.cx + (ax + Math.cos(ang) * off) * geo.rx;
         l.y = geo.cy + (ay + Math.sin(ang) * off) * geo.ry;
       });
@@ -193,7 +193,7 @@
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     for (const l of lobes.values()) {
       const active = l.state === 'working' || l.state === 'loading';
-      ctx.font = `${active ? 500 : 400} 12px "Schibsted Grotesk", system-ui, sans-serif`;
+      ctx.font = `${active ? 500 : 400} ${lobes.size > 8 ? 11 : 12}px "Schibsted Grotesk", system-ui, sans-serif`;
       const label = l.id;
       const y = l.y + geo.rx * 0.13;
       const w = ctx.measureText(label).width + 8;

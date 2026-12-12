@@ -65,6 +65,13 @@ pub struct ModelSpec {
     pub vision: bool,
     #[serde(default)]
     pub adapters: Vec<AdapterSpec>,
+    /// Set false to keep a model in the config without routing to it.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_ctx() -> u64 {

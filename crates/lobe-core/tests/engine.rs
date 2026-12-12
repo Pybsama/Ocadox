@@ -156,3 +156,30 @@ async fn end_to_end_plan_route_fail_fix_pass_merge() {
     assert!(std::path::Path::new(&ws).join("lobe-demo/NOTES.md").is_file(), "merged");
     e.call("discard", vec![json!(id)]).await.unwrap();
 }
+
+#[tokio::test]
+async fn routing_skips_missing_offline_and_turned_off_models() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"pins": {"vision": "eyes-7b"}})), true);
+    e.availability.write().unwrap().insert("coder-24b".into(), "missing".into());
+    assert_ne!(e.router.route("code").unwrap().model, "coder-24b", "missing model must not be picked");
+
+    e.availability.write().unwrap().insert("eyes-7b".into(), "offline".into());
+    let r = e.router.route("vision").unwrap();
+    assert_ne!(r.model, "eyes-7b", "offline pin falls through");
+    assert!(r.reason.contains("isn't available"), "{}", r.reason);
+
+    e.call("setEnabled", vec![json!("reasoner-14b"), json!(false)]).await.unwrap();
+    assert_eq!(e.availability.read().unwrap()["reasoner-14b"], "disabled");
+    assert_ne!(e.router.route("reason").unwrap().model, "reasoner-14b");
+}
+
+#[test]
+fn model_names_match_ollama_tags() {
+    use lobe_core::engine::has_model;
+    let listed = vec!["glm-4.7-flash:latest".to_string(), "qwen3.6:27b-coding".to_string()];
+    assert!(has_model(&listed, "glm-4.7-flash"));
+    assert!(has_model(&listed, "qwen3.6:27b-coding"));
+    assert!(!has_model(&listed, "qwen3.6:27b"));
+    assert!(has_model(&["*".to_string()], "anything"));
+}

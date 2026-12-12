@@ -67,6 +67,14 @@ impl Backend {
         }
     }
 
+    /// Model names the backend can serve right now. The demo backend serves anything ("*").
+    pub async fn list_models(&self) -> Result<Vec<String>> {
+        match self {
+            Backend::OpenAi(b) => b.list_models().await,
+            Backend::Mock(_) => Ok(vec!["*".into()]),
+        }
+    }
+
     /// Switch LoRA adapters: adapter index -> scale.
     pub async fn set_adapters(&self, model: &ModelSpec, scales: &[(u32, f64)]) -> Result<()> {
         match self {

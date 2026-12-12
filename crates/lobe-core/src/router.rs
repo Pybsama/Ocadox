@@ -9,7 +9,7 @@
 //!
 //! Every decision comes with a plain reason and the runners-up.
 
-use crate::engine::SharedCfg;
+use crate::engine::{Availability, SharedCfg};
 use crate::history::History;
 use crate::hw::vram;
 use crate::scheduler::Scheduler;
@@ -48,11 +48,18 @@ pub struct Router {
     cfg: SharedCfg,
     scheduler: Arc<Scheduler>,
     history: Arc<History>,
+    availability: Availability,
 }
 
 impl Router {
-    pub fn new(cfg: SharedCfg, scheduler: Arc<Scheduler>, history: Arc<History>) -> Self {
-        Self { cfg, scheduler, history }
+    pub fn new(cfg: SharedCfg, scheduler: Arc<Scheduler>, history: Arc<History>, availability: Availability) -> Self {
+        Self { cfg, scheduler, history, availability }
+    }
+
+    /// Enabled, and not known to be offline or missing. Unchecked models count as usable.
+    pub fn usable(&self, id: &str) -> bool {
+        let enabled = self.cfg.read().unwrap().model(id).map(|m| m.enabled).unwrap_or(false);
+        enabled && self.availability.read().unwrap().get(id).map(|s| s == "ready").unwrap_or(true)
     }
 
     pub fn route(&self, skill: &str) -> Result<Route> {
@@ -60,12 +67,19 @@ impl Router {
             let c = self.cfg.read().unwrap();
             (c.pins.get(skill).cloned(), c.rules.get(skill).cloned(), c.routing.clone())
         };
+        let mut skipped = String::new();
         if let Some(m) = pin {
-            return Ok(Route { model: m, adapter: None, reason: format!("Pinned to {skill}"), candidates: vec![] });
+            if self.usable(&m) {
+                return Ok(Route { model: m, adapter: None, reason: format!("Pinned to {skill}"), candidates: vec![] });
+            }
+            skipped = format!("; pinned {m} isn't available");
         }
         if mode == "rules" {
             if let Some(m) = rule {
-                return Ok(Route { model: m, adapter: None, reason: format!("Rule for {skill}"), candidates: vec![] });
+                if self.usable(&m) {
+                    return Ok(Route { model: m, adapter: None, reason: format!("Rule for {skill}"), candidates: vec![] });
+                }
+                skipped = format!("; rule's {m} isn't available");
             }
         }
 
@@ -82,7 +96,7 @@ impl Router {
             }
         }
         if cands.is_empty() {
-            bail!("No configured model fits the VRAM budget. Add models to lobe.config.json or raise the budget.");
+            bail!("No available model fits the VRAM budget. Check that your backends are running and the models are downloaded (lobe models --check), or raise the budget.");
         }
         cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
         let top = &cands[0];
@@ -90,7 +104,7 @@ impl Router {
         Ok(Route {
             model: top.model.clone(),
             adapter: top.adapter.clone(),
-            reason: format!("Best {what} for {label} ({:.0})", top.score),
+            reason: format!("Best {what} for {label} ({:.0}){skipped}", top.score),
             candidates: cands
                 .iter()
                 .take(4)
@@ -111,7 +125,7 @@ impl Router {
         let models = self.cfg.read().unwrap().models.clone();
         let mut out = vec![];
         for m in &models {
-            if vram::estimate(m, None).total > budget {
+            if vram::estimate(m, None).total > budget || !self.usable(&m.id) {
                 continue;
             }
             if skill == "vision" && !m.vision {

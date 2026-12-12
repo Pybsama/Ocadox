@@ -82,7 +82,11 @@
     </section>
 
     <section class="col col-lobes" aria-labelledby="lobesHeading">
-      <h2 id="lobesHeading" class="col-title">Lobes</h2>
+      <div class="lobes-head">
+        <h2 id="lobesHeading" class="col-title">Lobes</h2>
+        <span class="hint" id="lobesCount"></span>
+        <button class="btn btn-quiet btn-small" id="recheckBtn" type="button">Check again</button>
+      </div>
       <div class="routing" role="radiogroup" aria-label="How steps are routed">
         <button type="button" role="radio" data-mode="rules">Rules</button>
         <button type="button" role="radio" data-mode="scores">Scores</button>

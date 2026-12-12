@@ -20,9 +20,19 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 pub type SharedCfg = Arc<RwLock<Config>>;
+/// Model id -> "ready" | "missing" | "offline" | "disabled". No entry means not checked yet.
+pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
-pub const API: [&str; 14] = ["state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel"];
+pub const API: [&str; 16] = [
+    "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
+];
+
+/// Does `available` (names a backend reports) include `name`? Ollama lists
+/// untagged models as "name:latest".
+pub fn has_model(available: &[String], name: &str) -> bool {
+    available.iter().any(|a| a == "*" || a == name || (!name.contains(':') && *a == format!("{name}:latest")) || a.strip_suffix(":latest") == Some(name))
+}
 
 pub struct Engine {
     pub cfg: SharedCfg,
@@ -34,6 +44,7 @@ pub struct Engine {
     pub router: Router,
     pub history: Arc<History>,
     pub approvals: Arc<Approvals>,
+    pub availability: Availability,
     pub runs: Mutex<Vec<Arc<Run>>>,
     mcp: Mutex<Vec<Arc<McpClient>>>,
 }
@@ -47,8 +58,10 @@ impl Engine {
         let history = Arc::new(History::new(cfg.state_dir()));
         let cfg: SharedCfg = Arc::new(RwLock::new(cfg));
         let scheduler = Arc::new(Scheduler::new(cfg.clone(), backends, governor.clone(), bus.clone()));
-        let router = Router::new(cfg.clone(), scheduler.clone(), history.clone());
+        let availability: Availability = Arc::new(RwLock::new(HashMap::new()));
+        let router = Router::new(cfg.clone(), scheduler.clone(), history.clone(), availability.clone());
         Arc::new(Self {
+            availability,
             approvals: Arc::new(Approvals::new(bus.clone())),
             cfg,
             bus,
@@ -67,7 +80,18 @@ impl Engine {
     pub fn start(self: &Arc<Self>) {
         self.monitor.start(self.bus.clone());
         self.governor.start();
-        self.scheduler.warm_residents();
+        // Check which backends are up and which models are downloaded, then load
+        // the always-resident ones. Re-check every 30 seconds.
+        let me = self.clone();
+        tokio::spawn(async move {
+            me.refresh_availability().await;
+            let r = me.clone();
+            me.scheduler.warm_residents(move |id| r.router.usable(id));
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                me.refresh_availability().await;
+            }
+        });
         let (specs, ws) = {
             let c = self.cfg.read().unwrap();
             (c.mcp.clone(), c.workspace.clone())
@@ -85,6 +109,40 @@ impl Engine {
                 }
             });
         }
+    }
+
+    /// Ask every backend which models it has, and mark each model ready,
+    /// missing (backend up, model not downloaded), offline or disabled.
+    pub async fn refresh_availability(&self) -> HashMap<String, String> {
+        let mut listed: HashMap<String, Result<Vec<String>, String>> = HashMap::new();
+        for (id, b) in self.scheduler.backends() {
+            let r = tokio::time::timeout(std::time::Duration::from_secs(5), b.list_models()).await;
+            listed.insert(id, match r {
+                Ok(Ok(v)) => Ok(v),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(_) => Err("timed out".into()),
+            });
+        }
+        let models = self.cfg.read().unwrap().models.clone();
+        let mut next = HashMap::new();
+        for m in &models {
+            let s = if !m.enabled {
+                "disabled"
+            } else {
+                match listed.get(&m.backend) {
+                    Some(Ok(v)) if has_model(v, &m.model) => "ready",
+                    Some(Ok(_)) => "missing",
+                    _ => "offline",
+                }
+            };
+            next.insert(m.id.clone(), s.to_string());
+        }
+        let changed = *self.availability.read().unwrap() != next;
+        if changed {
+            *self.availability.write().unwrap() = next.clone();
+            self.bus.emit(json!({"type": "availability", "models": next}));
+        }
+        next
     }
 
     pub fn model(&self, id: &str) -> Result<ModelSpec> {
@@ -200,6 +258,26 @@ impl Engine {
                 });
                 Ok(json!({"ok": true}))
             }
+            "recheck" => Ok(json!(self.refresh_availability().await)),
+            "setEnabled" => {
+                let (id, on) = (s(0), b(1));
+                {
+                    let mut c = self.cfg.write().unwrap();
+                    let m = c.models.iter_mut().find(|m| m.id == id).ok_or_else(|| anyhow!("Unknown model \"{id}\""))?;
+                    m.enabled = on;
+                }
+                self.cfg.read().unwrap().persist(|raw| {
+                    if let Some(arr) = raw["models"].as_array_mut() {
+                        for m in arr.iter_mut().filter(|m| m["id"] == id.as_str()) {
+                            m["enabled"] = json!(on);
+                        }
+                    }
+                });
+                if !on {
+                    let _ = self.scheduler.unload(&id).await;
+                }
+                Ok(json!(self.refresh_availability().await))
+            }
             _ => bail!("Unknown API method {method}"),
         }
     }
@@ -233,6 +311,7 @@ impl Engine {
         let cfg = self.cfg.read().unwrap().clone();
         let budget = self.scheduler.budget();
         let resident = self.scheduler.resident();
+        let avail = self.availability.read().unwrap().clone();
         let models: Vec<Value> = cfg
             .models
             .iter()
@@ -246,6 +325,9 @@ impl Engine {
                     "vram": est, "fits": est.total <= budget,
                     "max_ctx": vram::max_context(m, budget),
                     "loaded": resident.contains_key(&m.id),
+                    "enabled": m.enabled,
+                    "availability": avail.get(&m.id).cloned().unwrap_or_else(|| if m.enabled { "unknown".into() } else { "disabled".into() }),
+                    "backend_kind": cfg.backends.iter().find(|b| b.id == m.backend).map(|b| b.kind.clone()),
                     "adapter": resident.get(&m.id).and_then(|r| r.adapter.clone()),
                     "history": self.history.for_model(&m.id),
                 })

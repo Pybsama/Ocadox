@@ -68,8 +68,9 @@ impl Scheduler {
         self.backends[&m.backend].clone()
     }
 
-    pub fn warm_residents(self: &Arc<Self>) {
-        let ids: Vec<String> = self.cfg.read().unwrap().models.iter().filter(|m| m.resident).map(|m| m.id.clone()).collect();
+    /// Load the always-resident models that `usable` allows.
+    pub fn warm_residents(self: &Arc<Self>, usable: impl Fn(&str) -> bool) {
+        let ids: Vec<String> = self.cfg.read().unwrap().models.iter().filter(|m| m.resident && usable(&m.id)).map(|m| m.id.clone()).collect();
         for id in ids {
             let me = self.clone();
             tokio::spawn(async move {
@@ -83,6 +84,11 @@ impl Scheduler {
 
     fn is_pinned(&self, id: &str) -> bool {
         self.cfg.read().unwrap().model(id).map(|m| m.resident).unwrap_or(false)
+    }
+
+    /// Backend ids and kinds in use, for health checks.
+    pub fn backends(&self) -> Vec<(String, Arc<Backend>)> {
+        self.backends.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
     fn freeable(&self) -> f64 {

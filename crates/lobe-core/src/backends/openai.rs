@@ -103,6 +103,20 @@ impl OpenAiBackend {
         Ok(ChatResult { text, tokens, seconds: start.elapsed().as_secs_f64() })
     }
 
+    pub async fn list_models(&self) -> Result<Vec<String>> {
+        let r = self
+            .req(reqwest::Method::GET, "/v1/models")
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+        if !r.status().is_success() {
+            bail!("{} returned {}", self.spec.id, r.status());
+        }
+        let j: Value = r.json().await?;
+        Ok(j["data"].as_array().map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect()).unwrap_or_default())
+    }
+
     pub async fn load(&self, model: &ModelSpec) -> Result<()> {
         match self.spec.kind.as_str() {
             "ollama" => {

@@ -95,11 +95,31 @@ cargo run -p lobe-app -- --workspace=/path/to/repo       # real use, with lobe.c
 cargo install tauri-cli --version "^2"; cargo tauri build   # installers in target/release/bundle/ (.deb/AppImage on Linux, .msi/.exe on Windows)
 ```
 
+## A big model lineup for a 24 GB card
+
+```bash
+lobe init --preset=3090    # 18 Ollama models plus LM Studio, llama-swap and vLLM examples
+lobe models                # which are downloaded, missing, or on a backend that isn't running
+lobe pull                  # download the missing Ollama models (about 200 GB for all; --only=a,b for some)
+```
+
+| Kind of work | Models in the lineup |
+|---|---|
+| Code | qwen3.6:27b-coding, qwen3-coder:30b, glm-4.7-flash, devstral:24b, codestral:22b, qwen2.5-coder:14b |
+| Reason | gpt-oss:20b, magistral:24b, deepseek-r1:14b, phi4:14b |
+| Plan and all-round | gemma4:26b, qwen3.5:9b |
+| Vision | qwen3-vl:8b, gemma4:12b, mistral-small3.2:24b |
+| Fast | lfm3:1.7b (always loaded), granite4.2:3b, gemma4:e4b |
+
+The skill scores in the preset are starting guesses from public rankings, not measurements. Run LocalBench on the models you keep and `lobe bench import` the results, or switch routing to **Learned** and let your own pass/fail history take over.
+
+Lobe checks every backend every 30 seconds. Routing only picks models that are downloaded and whose backend is running; pins and rules fall back to the next best model when theirs isn't available. Turn a model off or on from its card, or with `"enabled": false` in the config.
+
 ## Set up your models
 
 ```bash
 cd your-project
-lobe init                     # writes lobe.config.json
+lobe init                     # writes lobe.config.json (or --preset=3090 for the big lineup)
 lobe models                   # VRAM estimate per model, and whether it fits
 lobe fit coder --ctx=32768
 lobe route                    # where each kind of step would go right now

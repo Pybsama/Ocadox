@@ -5,6 +5,7 @@
 //!   lobe fit <model> [--ctx=N]      will it fit? longest context that fits
 //!   lobe route [skill...]           show which model each kind of step goes to
 //!   lobe bench import <file>        import LocalBench results as skill scores
+//!   lobe pull [--only=a,b] [--yes]  download missing Ollama models
 //!   lobe run "task" [--yes]         run a task in the terminal
 //!   lobe serve [--port=7878]        open the UI in your browser
 //!
@@ -22,6 +23,7 @@ use std::path::Path;
 
 pub const DEMO_CONFIG: &str = include_str!("../../../config/demo.config.json");
 const EXAMPLE_CONFIG: &str = include_str!("../../../config/lobe.config.example.json");
+const MODELS_3090: &str = include_str!("../../../config/models.3090.json");
 
 struct Args {
     cmd: String,
@@ -81,30 +83,57 @@ async fn real_main() -> Result<()> {
             if target.exists() && !a.flags.contains_key("force") {
                 bail!("lobe.config.json already exists. Use --force to overwrite it.");
             }
-            std::fs::write(target, EXAMPLE_CONFIG)?;
-            println!("Created lobe.config.json. Edit the backends and models to match what you run, then try `lobe models`.");
+            match a.flags.get("preset").map(String::as_str) {
+                Some("3090") | Some("24gb") => {
+                    std::fs::write(target, MODELS_3090)?;
+                    println!("Created lobe.config.json with the 24 GB lineup (18 models). Next:\n  lobe models    see which are downloaded\n  lobe pull      download the missing Ollama ones (about 200 GB for all of them)");
+                }
+                Some(other) => bail!("Unknown preset {other}. Available: 3090"),
+                None => {
+                    std::fs::write(target, EXAMPLE_CONFIG)?;
+                    println!("Created lobe.config.json. Edit the backends and models to match what you run, then try `lobe models`.\nFor a big ready-made lineup on a 24 GB card, use `lobe init --preset=3090 --force`.");
+                }
+            }
         }
         "models" => {
             let cfg = load_cfg(&a)?;
             let budget = cfg.governor.vram_budget_gb;
-            println!("{:<16} {:>7} {:>8} {:>7} {:>7}  {:<5} skills", "model", "ctx", "weights", "kv", "total", "fits");
+            let engine = Engine::new(cfg.clone(), a.flags.contains_key("demo"));
+            let avail = engine.refresh_availability().await;
+            println!("{:<24} {:<9} {:>7} {:>7} {:>6}  {:<4} skills", "model", "status", "ctx", "weights", "total", "fits");
             for m in &cfg.models {
                 let e = vram::estimate(m, None);
                 let skills: Vec<String> = m.skills.iter().map(|(k, v)| format!("{k}:{v}")).collect();
+                let st = avail.get(&m.id).cloned().unwrap_or_default();
+                let st_col = match st.as_str() {
+                    "ready" => color("32", &format!("{st:<9}")),
+                    "missing" | "offline" => color("33", &format!("{st:<9}")),
+                    _ => color("2", &format!("{st:<9}")),
+                };
                 println!(
-                    "{:<16} {:>7} {:>7.1}G {:>6.1}G {:>6.1}G  {:<5} {}{}",
+                    "{:<24} {st_col} {:>7} {:>6.1}G {:>5.1}G  {:<4} {}{}",
                     m.id,
                     m.ctx,
                     e.weights,
-                    e.kv,
                     e.total,
-                    if e.total <= budget { "yes".to_string() } else { color("31", "no") },
+                    if e.total <= budget { "yes".to_string() } else { color("31", "no ") },
                     skills.join(" "),
                     if m.resident { "  (always loaded)" } else { "" }
                 );
             }
-            println!("\nVRAM budget: {budget} GB. KV estimates are exact only when layers, kv_heads and head_dim are set.");
+            println!("\nVRAM budget: {budget} GB.");
+            let missing: Vec<&str> = cfg.models.iter().filter(|m| avail.get(&m.id).map(|s| s == "missing").unwrap_or(false)).map(|m| m.id.as_str()).collect();
+            if !missing.is_empty() {
+                println!("Not downloaded yet: {}. Run `lobe pull` to download the Ollama ones.", missing.join(", "));
+            }
+            let mut offline: Vec<&str> = cfg.models.iter().filter(|m| avail.get(&m.id).map(|s| s == "offline").unwrap_or(false)).map(|m| m.backend.as_str()).collect();
+            offline.sort();
+            offline.dedup();
+            if !offline.is_empty() {
+                println!("Backends not answering: {}. Start them, or set \"enabled\": false on their models.", offline.join(", "));
+            }
         }
+        "pull" => pull(&a).await?,
         "fit" => {
             let cfg = load_cfg(&a)?;
             let Some(id) = a.pos.first() else { bail!("Usage: lobe fit <model-id> [--ctx=N]") };
@@ -162,11 +191,12 @@ async fn real_main() -> Result<()> {
             println!(
                 "Lobe: a local-model brain that splits work across specialist models.
 
-  lobe init                       create lobe.config.json here
+  lobe init [--preset=3090]       create lobe.config.json here
   lobe models                     list models with VRAM estimates
   lobe fit <model> [--ctx=N]      will it fit? longest context that fits
   lobe route [skill...]           show which model each kind of step goes to
   lobe bench import <file>        import LocalBench results as skill scores
+  lobe pull [--only=a,b] [--yes]  download missing Ollama models
   lobe run \"task\" [--yes]         run a task in the terminal
   lobe serve [--port=7878]        open the UI in your browser
 
@@ -257,6 +287,74 @@ async fn run(a: &Args) -> Result<()> {
     }
     if final_state != "done" {
         std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Download enabled Ollama models that aren't on disk yet, through Ollama's /api/pull.
+async fn pull(a: &Args) -> Result<()> {
+    use futures_util::StreamExt;
+    let cfg = load_cfg(a)?;
+    let engine = Engine::new(cfg.clone(), false);
+    let avail = engine.refresh_availability().await;
+    let only: Option<Vec<&str>> = a.flags.get("only").map(|s| s.split(',').map(str::trim).collect());
+    let todo: Vec<_> = cfg
+        .models
+        .iter()
+        .filter(|m| only.as_ref().map(|o| o.contains(&m.id.as_str())).unwrap_or(m.enabled))
+        .filter(|m| avail.get(&m.id).map(|s| s == "missing").unwrap_or(false))
+        .filter(|m| cfg.backends.iter().any(|b| b.id == m.backend && b.kind == "ollama"))
+        .collect();
+    if todo.is_empty() {
+        let offline = cfg.models.iter().any(|m| avail.get(&m.id).map(|s| s == "offline").unwrap_or(false) && cfg.backends.iter().any(|b| b.id == m.backend && b.kind == "ollama"));
+        println!("{}", if offline { "Ollama isn't answering. Start it (ollama serve, or open the Ollama app) and try again." } else { "Every enabled Ollama model is already downloaded." });
+        return Ok(());
+    }
+    let total: f64 = todo.iter().map(|m| m.file_gb.unwrap_or(0.0)).sum();
+    println!("About to download {} models, roughly {total:.0} GB:", todo.len());
+    for m in &todo {
+        println!("  {:<18} {}  ~{:.1} GB", m.id, m.model, m.file_gb.unwrap_or(0.0));
+    }
+    if !a.flags.contains_key("yes") {
+        print!("Continue? [y/N] ");
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let mut l = String::new();
+        std::io::stdin().read_line(&mut l)?;
+        if !matches!(l.trim().to_lowercase().as_str(), "y" | "yes") {
+            println!("Nothing downloaded.");
+            return Ok(());
+        }
+    }
+    let http = reqwest::Client::new();
+    for m in todo {
+        let b = cfg.backends.iter().find(|b| b.id == m.backend).unwrap();
+        println!("\n{} ({})", m.id, m.model);
+        let resp = http.post(format!("{}/api/pull", b.url.trim_end_matches('/'))).json(&serde_json::json!({"model": m.model, "stream": true})).send().await?;
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+        let mut failed = None;
+        while let Some(chunk) = stream.next().await {
+            buf.push_str(&String::from_utf8_lossy(&chunk?));
+            while let Some(nl) = buf.find('\n') {
+                let line: String = buf.drain(..=nl).collect();
+                let Ok(j) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
+                if let Some(e) = j["error"].as_str() {
+                    failed = Some(e.to_string());
+                }
+                let status = j["status"].as_str().unwrap_or("");
+                match (j["completed"].as_f64(), j["total"].as_f64()) {
+                    (Some(c), Some(t)) if t > 0.0 => print!("\r  {status}: {:.0}% of {:.1} GB      ", c / t * 100.0, t / 1e9),
+                    _ => print!("\r  {status}                                   "),
+                }
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+            }
+        }
+        match failed {
+            Some(e) => println!("\n  {}", color("31", &format!("failed: {e}"))),
+            None => println!("\n  {}", color("32", "done")),
+        }
     }
     Ok(())
 }

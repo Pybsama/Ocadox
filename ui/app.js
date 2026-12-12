@@ -6,6 +6,8 @@
   const SKILLS = ['plan', 'code', 'reason', 'vision', 'fast'];
   const SKILL_NAMES = { plan: 'Plan', code: 'Code', reason: 'Reason', vision: 'Vision', fast: 'Fast' };
   const STATE_TEXT = { working: 'Working', loading: 'Loading into VRAM', resident: 'In VRAM, idle', unloaded: 'Not loaded' };
+  const AVAIL_TEXT = { missing: 'Not downloaded', offline: 'Backend offline', disabled: 'Turned off' };
+  const usable = m => m.enabled && (m.availability === 'ready' || m.availability === 'unknown');
   const RUN_TEXT = {
     planning: 'The brain is planning…', running: 'Lobes are working…', checking: 'Running your checks…',
     done: 'Finished.', failed: 'Stopped with an error.', stopped: 'Stopped.', merged: 'Merged into your project.', discarded: 'Discarded.',
@@ -57,7 +59,7 @@
       const cur = S.modelState[m.id];
       if (cur !== 'working' && cur !== 'loading') S.modelState[m.id] = m.loaded ? 'resident' : 'unloaded';
     }
-    Scan.setModels(st.models);
+    Scan.setModels(st.models.filter(m => usable(m) || m.loaded));
     for (const m of st.models) Scan.setState(m.id, S.modelState[m.id]);
     renderVitals(st.hw, st.vram);
     renderLobes();
@@ -95,27 +97,43 @@
   }
 
   // ---- lobes ------------------------------------------------------------------
+  function lobeOrder(m) {
+    if (m.loaded) return 0;
+    if (usable(m)) return 1;
+    return { missing: 2, offline: 3, disabled: 4 }[m.availability] ?? 5;
+  }
+
   function renderLobes() {
     const st = S.state;
     if (!st.models.length) {
       $('lobes').innerHTML = '<li class="lobe"><p class="lobe-sub">No models yet. Add backends and models to lobe.config.json, then restart.</p></li>';
       return;
     }
-    $('lobes').innerHTML = st.models.map(m => {
-      const state = S.modelState[m.id] || 'unloaded';
+    const ready = st.models.filter(usable).length;
+    $('lobesCount').textContent = `${ready} of ${st.models.length} available`;
+    const models = [...st.models].sort((a, b) => lobeOrder(a) - lobeOrder(b));
+    $('lobes').innerHTML = models.map(m => {
+      const avail = !usable(m) && !m.loaded ? m.availability : null;
+      const state = avail ? 'off' : (S.modelState[m.id] || 'unloaded');
+      const label = avail ? AVAIL_TEXT[avail] : STATE_TEXT[state];
       const skills = SKILLS.filter(s => (m.skills[s] || 0) > 0);
       const top = skills.reduce((a, s) => (m.skills[s] > (m.skills[a] || 0) ? s : a), skills[0]);
       const hist = Object.entries(m.history || {}).map(([k, v]) => `${SKILL_NAMES[k] || k} ${v.pass}/${v.pass + v.fail}`).join(', ');
+      const fix = avail === 'missing'
+        ? (m.backend_kind === 'ollama' ? `Download it with <code>ollama pull ${esc(m.model)}</code> or <code>lobe pull</code>.` : `Download ${esc(m.model)} in ${esc(m.backend)}.`)
+        : avail === 'offline' ? `Start ${esc(m.backend)}, or turn this model off.` : '';
       return `<li class="lobe" data-state="${state}">
-        <div class="lobe-head"><span class="lobe-name">${esc(m.id)}</span><span class="lobe-state">${STATE_TEXT[state]}${m.adapter ? ' (' + esc(m.adapter) + ')' : ''}</span></div>
+        <div class="lobe-head"><span class="lobe-name">${esc(m.id)}</span><span class="lobe-state">${label}${m.adapter ? ' (' + esc(m.adapter) + ')' : ''}</span></div>
         <p class="lobe-sub">${esc(m.model)} on ${esc(m.backend)}. ${m.vram.total.toFixed(1)} GB at ${m.ctx.toLocaleString()} tokens${m.tok_s ? `, ${m.tok_s} tok/s` : ''}${m.resident_pref ? '. Always loaded' : ''}.</p>
+        ${fix ? `<p class="lobe-sub warn">${fix}</p>` : ''}
         ${m.fits ? '' : `<p class="lobe-sub warn">Doesn't fit the VRAM budget. Longest context that fits: ${m.max_ctx ? m.max_ctx.toLocaleString() + ' tokens' : 'none'}.</p>`}
-        <div class="skills">${skills.map(s => `<span>${SKILL_NAMES[s]}</span><span class="bar ${s === top ? 'best' : ''}"><i style="width:${Math.min(100, m.skills[s])}%"></i></span><span>${Math.round(m.skills[s])}</span>`).join('')}</div>
+        ${avail === 'disabled' ? '' : `<div class="skills">${skills.map(s => `<span>${SKILL_NAMES[s]}</span><span class="bar ${s === top ? 'best' : ''}"><i style="width:${Math.min(100, m.skills[s])}%"></i></span><span>${Math.round(m.skills[s])}</span>`).join('')}</div>`}
         ${hist ? `<p class="lobe-sub">Passed checks: ${esc(hist)}</p>` : ''}
         ${m.adapters.length ? `<p class="lobe-sub">Adapters: ${m.adapters.map(esc).join(', ')}</p>` : ''}
         <div class="lobe-actions">
           ${m.loaded ? `<button class="btn" data-unload="${esc(m.id)}" ${m.resident_pref || state === 'working' ? 'disabled' : ''}>Unload</button>`
-                     : `<button class="btn" data-load="${esc(m.id)}" ${m.fits ? '' : 'disabled'}>Load</button>`}
+                     : `<button class="btn" data-load="${esc(m.id)}" ${m.fits && usable(m) ? '' : 'disabled'}>Load</button>`}
+          <button class="btn btn-quiet" data-toggle="${esc(m.id)}" data-on="${m.enabled ? '0' : '1'}" ${state === 'working' ? 'disabled' : ''}>${m.enabled ? 'Turn off' : 'Turn on'}</button>
         </div>
       </li>`;
     }).join('');
@@ -126,7 +144,7 @@
     $('pins').innerHTML = SKILLS.map(s => `<label for="pin-${s}">${SKILL_NAMES[s]}</label>
       <select id="pin-${s}" data-pin="${s}">
         <option value="">Automatic</option>
-        ${st.models.map(m => `<option value="${esc(m.id)}" ${st.pins[s] === m.id ? 'selected' : ''}>${esc(m.id)}</option>`).join('')}
+        ${st.models.filter(m => m.enabled).map(m => `<option value="${esc(m.id)}" ${st.pins[s] === m.id ? 'selected' : ''}>${esc(m.id)}</option>`).join('')}
       </select>`).join('');
   }
 
@@ -134,7 +152,8 @@
     const mode = S.state.routing;
     document.querySelectorAll('.routing button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === mode)));
     $('routingHelp').textContent = ROUTING_HELP[mode];
-    $('scanRouting').textContent = `Routing by ${mode}. ${S.state.models.length} lobes configured.`;
+    const n = S.state.models.filter(usable).length;
+    $('scanRouting').textContent = `Routing by ${mode}. ${n} of ${S.state.models.length} lobes available.`;
   }
 
   // ---- governor -----------------------------------------------------------------
@@ -234,6 +253,7 @@
         if (S.state) { S.state.hw = e.sample; renderVitals(e.sample, S.state.vram); }
         break;
       case 'governor':
+      case 'availability':
         refreshSoon();
         break;
       case 'model':
@@ -441,6 +461,12 @@
       const l = ev.target.closest('[data-load]'), u = ev.target.closest('[data-unload]');
       if (l) api('loadModel', l.dataset.load);
       if (u) api('unloadModel', u.dataset.unload);
+      const t = ev.target.closest('[data-toggle]');
+      if (t) api('setEnabled', t.dataset.toggle, t.dataset.on === '1').then(refresh);
+    });
+    $('recheckBtn').addEventListener('click', async () => {
+      await api('recheck');
+      refresh();
     });
     $('pins').addEventListener('change', ev => {
       const s = ev.target.closest('select[data-pin]');
