@@ -8,6 +8,8 @@
     { "id": "vllm", "kind": "openai", "url": "http://127.0.0.1:8000" }
   ],
 
+  "search": { "embed_model": "nomic-embed-text", "embed_backend": "ollama" },
+
   "models": [
     { "_group": "Always loaded: tiny and fast",
       "id": "lfm3-1.7b", "backend": "ollama", "model": "lfm3:1.7b",
@@ -24,16 +26,16 @@
     { "id": "glm-4.7-flash", "backend": "ollama", "model": "glm-4.7-flash",
       "params_b": 30, "file_gb": 19, "ctx": 8192, "kv_bits": 8, "tok_s": 80, "constrained": true,
       "skills": { "code": 82, "reason": 72, "plan": 70 } },
-    { "id": "devstral-24b", "backend": "ollama", "model": "devstral:24b",
-      "params_b": 24, "file_gb": 14, "ctx": 32768, "kv_bits": 8, "tok_s": 40, "constrained": true,
+    { "id": "devstral-small-2", "backend": "ollama", "model": "devstral-small-2:24b",
+      "params_b": 24, "file_gb": 15, "ctx": 32768, "kv_bits": 8, "tok_s": 40, "constrained": true,
       "skills": { "code": 80, "plan": 66 } },
     { "id": "codestral-22b", "backend": "ollama", "model": "codestral:22b",
       "params_b": 22, "file_gb": 13, "ctx": 32768, "kv_bits": 8, "tok_s": 45, "constrained": true,
       "skills": { "code": 72 } },
-    { "id": "qwen2.5-coder-14b", "backend": "ollama", "model": "qwen2.5-coder:14b",
-      "params_b": 14, "file_gb": 9, "ctx": 32768, "kv_bits": 8, "tok_s": 70, "constrained": true,
-      "skills": { "code": 70, "fast": 55 },
-      "train": { "hf_base": "Qwen/Qwen2.5-Coder-14B-Instruct", "skills": ["code"] } },
+    { "id": "qwen3-14b", "backend": "ollama", "model": "qwen3:14b",
+      "params_b": 14, "file_gb": 9.3, "ctx": 32768, "kv_bits": 8, "tok_s": 65, "constrained": true,
+      "skills": { "code": 70, "reason": 68, "fast": 55 },
+      "train": { "hf_base": "Qwen/Qwen3-14B", "skills": ["code"] } },
 
     { "_group": "Reasoning and debugging",
       "id": "gpt-oss-20b", "backend": "ollama", "model": "gpt-oss:20b",

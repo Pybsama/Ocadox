@@ -41,6 +41,9 @@ impl OpenAiBackend {
     }
 
     pub async fn chat(&self, model: &ModelSpec, messages: &[Value], opts: ChatOpts) -> Result<ChatResult> {
+        if self.spec.kind == "ollama" {
+            return self.chat_ollama(model, messages, opts).await;
+        }
         let mut body = json!({
             "model": model.model,
             "messages": messages,
@@ -55,9 +58,6 @@ impl OpenAiBackend {
         }
         if let (Some(schema), true) = (&opts.schema, model.constrained) {
             body["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "reply", "strict": true, "schema": schema}});
-        }
-        if self.spec.kind == "ollama" {
-            body["options"] = json!({"num_ctx": model.ctx});
         }
 
         let start = Instant::now();
@@ -108,6 +108,69 @@ impl OpenAiBackend {
                 }
                 if let Some(n) = j["usage"]["completion_tokens"].as_u64() {
                     tokens = n;
+                }
+            }
+        }
+        Ok(ChatResult { text, tokens, seconds: start.elapsed().as_secs_f64(), logprobs })
+    }
+
+    /// Ollama's own chat API. Its OpenAI-compatible endpoint ignores num_ctx,
+    /// so a model asked for there runs at the server default (often 4096
+    /// tokens), which silently cuts off an agent's prompt. The native API
+    /// takes num_ctx per request.
+    async fn chat_ollama(&self, model: &ModelSpec, messages: &[Value], opts: ChatOpts) -> Result<ChatResult> {
+        let msgs: Vec<Value> = messages.iter().map(to_ollama_message).collect();
+        let mut options = json!({"num_ctx": model.ctx, "temperature": opts.temperature.unwrap_or(0.2)});
+        if let Some(n) = opts.max_tokens {
+            options["num_predict"] = json!(n);
+        }
+        let mut body = json!({"model": model.model, "messages": msgs, "stream": true, "options": options, "keep_alive": "30m"});
+        if let (Some(schema), true) = (&opts.schema, model.constrained) {
+            body["format"] = schema.clone();
+        }
+        if opts.logprobs {
+            body["logprobs"] = json!(true);
+        }
+        let start = Instant::now();
+        let resp = self.req(reqwest::Method::POST, "/api/chat").json(&body).send().await.map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            bail!("{} returned {status}: {}", self.spec.id, text.chars().take(400).collect::<String>());
+        }
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+        let mut text = String::new();
+        let mut tokens = 0u64;
+        let mut logprobs: Vec<(String, f64)> = vec![];
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(nl) = buf.find('\n') {
+                let line = buf[..nl].trim().to_string();
+                buf.drain(..=nl);
+                let Ok(j) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some(e) = j["error"].as_str() {
+                    bail!("{}: {e}", self.spec.id);
+                }
+                if let Some(d) = j["message"]["content"].as_str() {
+                    if !d.is_empty() {
+                        text.push_str(d);
+                        tokens += 1;
+                        if let Some(f) = &opts.on_token {
+                            f(d);
+                        }
+                    }
+                }
+                for t in j["logprobs"].as_array().into_iter().flatten() {
+                    if let (Some(tok), Some(p)) = (t["token"].as_str(), t["logprob"].as_f64()) {
+                        logprobs.push((tok.to_string(), p));
+                    }
+                }
+                if j["done"] == true {
+                    if let Some(n) = j["eval_count"].as_u64() {
+                        tokens = n;
+                    }
                 }
             }
         }
@@ -215,5 +278,47 @@ impl OpenAiBackend {
             .await
             .map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
         Ok(r.text().await.unwrap_or_default())
+    }
+}
+
+/// OpenAI-style message (content as text or parts) to Ollama's shape
+/// (text content plus a list of base64 images).
+fn to_ollama_message(m: &Value) -> Value {
+    let role = m["role"].clone();
+    match &m["content"] {
+        Value::Array(parts) => {
+            let mut text = vec![];
+            let mut images = vec![];
+            for p in parts {
+                match p["type"].as_str() {
+                    Some("text") => text.push(p["text"].as_str().unwrap_or("").to_string()),
+                    Some("image_url") => {
+                        let url = p["image_url"]["url"].as_str().unwrap_or("");
+                        images.push(json!(url.split_once("base64,").map(|x| x.1).unwrap_or(url)));
+                    }
+                    _ => {}
+                }
+            }
+            let mut o = json!({"role": role, "content": text.join("\n")});
+            if !images.is_empty() {
+                o["images"] = json!(images);
+            }
+            o
+        }
+        c => json!({"role": role, "content": c.as_str().unwrap_or("")}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ollama_messages() {
+        let m = json!({"role": "user", "content": [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]});
+        let o = to_ollama_message(&m);
+        assert_eq!(o["content"], "look");
+        assert_eq!(o["images"][0], "QUJD");
+        assert_eq!(to_ollama_message(&json!({"role": "system", "content": "hi"}))["content"], "hi");
     }
 }

@@ -106,7 +106,7 @@ lobe pull                  # download the missing Ollama models (about 200 GB fo
 
 | Kind of work | Models in the lineup |
 |---|---|
-| Code | qwen3.6:27b-coding, qwen3-coder:30b, glm-4.7-flash, devstral:24b, codestral:22b, qwen2.5-coder:14b |
+| Code | qwen3.6:27b-coding, qwen3-coder:30b, glm-4.7-flash, devstral-small-2:24b, codestral:22b, qwen3:14b |
 | Reason | gpt-oss:20b, magistral:24b, deepseek-r1:14b, phi4:14b |
 | Plan and all-round | gemma4:26b, qwen3.5:9b |
 | Vision | qwen3-vl:8b, gemma4:12b, mistral-small3.2:24b |
@@ -177,7 +177,7 @@ Your GPU is already paid for, so Lobe spends spare GPU time on getting better at
 
 ```bash
 lobe bench mine --skill=code --tasks=8          # replay your last 8 finished tasks on each code model
-lobe bench mine --models=qwen2.5-coder-14b,devstral-24b --apply
+lobe bench mine --models=qwen3-14b,devstral-small-2 --apply
 ```
 
 Each finished task is replayed from the commit it started on, once per model, with that model pinned and your checks run. Scores: 100 for passing first try, 60 for passing after fixes, 0 otherwise. When the task built a UI, half of each task's score is the vision model's look score, so UI routing favours models whose pages you'd keep. `--apply` (or *Use these scores for routing*) saves them to `.lobe/scores.json`, so routing follows how models do on your repo, not on public benchmarks.
@@ -203,7 +203,7 @@ Lobe asks the backend for token probabilities (llama.cpp, llama-swap and recent 
 ### Repo KV cache
 
 ```json
-{ "id": "qwen2.5-coder-14b", "backend": "llamacpp", "slot_cache": true, ... }
+{ "id": "qwen3-14b", "backend": "llamacpp", "slot_cache": true, ... }
 ```
 
 The system prompt (tools, rules, project outline) stays the same across steps, so its KV cache is saved after the first reply and restored on the next step. Long prompts then start in milliseconds. This needs llama.cpp's `llama-server --slot-save-path ./slots` (directly or behind llama-swap). Lobe saves one slot per model and repo.
@@ -225,7 +225,7 @@ Every run ends with a receipt: time, tokens, measured GPU energy (from nvidia-sm
 Mark a model as trainable:
 
 ```json
-{ "id": "qwen2.5-coder-14b", ..., "train": { "hf_base": "Qwen/Qwen2.5-Coder-14B-Instruct", "skills": ["code"] } }
+{ "id": "qwen3-14b", ..., "train": { "hf_base": "Qwen/Qwen3-14B", "skills": ["code"] } }
 ```
 
 Inside the window, when you aren't running anything, Lobe:

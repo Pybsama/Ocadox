@@ -13,6 +13,7 @@ pub mod budget;
 pub mod config;
 pub mod context;
 pub mod design;
+pub mod doctor;
 pub mod doubt;
 pub mod engine;
 pub mod events;
@@ -37,6 +38,7 @@ pub mod specialist;
 pub mod symbols;
 pub mod tools;
 pub mod tournament;
+pub mod tune;
 
 pub use config::Config;
 pub use engine::Engine;

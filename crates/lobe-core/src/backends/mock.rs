@@ -34,6 +34,14 @@ impl MockBackend {
             json!({"winner": 2, "why": "Attempt 2 is shorter and handles the empty name."}).to_string()
         } else if system.contains("[[lobe:look]]") {
             look(&last_user)
+        } else if system.contains("[[lobe:doctor]]") {
+            let call = if last_user.contains("README") { json!({"tool": "read_file", "args": {"path": "README.md"}}) } else { json!({"tool": "search", "args": {"pattern": "TODO", "path": "src"}}) };
+            // The tiny demo model wraps its calls in chatter, like small models do.
+            if model.model.contains("1.5b") || model.id.contains("1.5b") {
+                format!("Sure! Here you go: {}", call.to_string().replace('"', "'"))
+            } else {
+                call.to_string()
+            }
         } else if system.contains("[[lobe:pick]]") {
             pick(&last_user)
         } else if system.contains("[[lobe:plan]]") {

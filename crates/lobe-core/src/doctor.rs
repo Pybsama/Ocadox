@@ -1,0 +1,216 @@
+//! The model doctor: does each model actually work as an agent here?
+//!
+//! For every turned-on model it checks:
+//!   - the backend is up and has the model
+//!   - the context window the server really uses (Ollama falls back to 4096
+//!     tokens unless told otherwise; llama.cpp uses what -c says), compared
+//!     with what the config asks for
+//!   - whether it can make Lobe's tool calls: two short probes, scored as
+//!     clean, fixable by the repair layer, or broken
+//!   - real speed in tokens per second
+//!   - known problems with its family (Qwen2.5 models often fail tool calls)
+//!
+//! Results go to `.lobe/doctor.json` and the app shows them per model.
+
+use crate::backends::ChatOpts;
+use crate::config::ModelSpec;
+use crate::engine::Engine;
+use crate::repair::{self, ToolSpec};
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+
+const PROBES: [(&str, &str, &str); 2] = [
+    ("Read the file README.md.", "read_file", "README.md"),
+    ("Find every place the text TODO appears in the src folder.", "search", "TODO"),
+];
+
+/// Families with known agent problems, by model name.
+pub fn known_issues(name: &str) -> Option<&'static str> {
+    let n = name.to_lowercase();
+    if n.contains("qwen2.5") || n.contains("qwen2:") {
+        return Some("Qwen2.5 models often break tool calls in agent loops. A Qwen3-class model of the same size does much better.");
+    }
+    if n.contains("deepseek-coder:") || n.contains("codellama") {
+        return Some("An older coding model without tool-call training. Fine for completion, weak as an agent.");
+    }
+    None
+}
+
+fn probe_prompt() -> String {
+    "[[lobe:doctor]] You are a coding agent. Reply with exactly one tool call as JSON: {\"tool\": \"<name>\", \"args\": {...}}.\nTools:\n- read_file: Read a file. args: {\"path\": \"src/main.rs\"}\n- search: Search file contents with a regular expression. args: {\"pattern\": \"fn login\", \"path\": \".\"}\n- finish: End with a summary. args: {\"summary\": \"...\"}\nReply with the JSON only.".into()
+}
+
+/// Score one reply: 2 clean, 1 needed repair, 0 broken.
+pub fn score_reply(text: &str, want_tool: &str, want_arg: &str) -> u8 {
+    let specs: Vec<(String, ToolSpec)> = ["read_file", "search", "finish"].iter().map(|t| (t.to_string(), ToolSpec { required: vec![] })).collect();
+    let strict = serde_json::from_str::<Value>(text.trim()).ok();
+    match repair::tool_call(text, &specs) {
+        Ok((tool, args, _)) if tool == want_tool && args.values().any(|v| v.as_str().map(|s| s.contains(want_arg)).unwrap_or(false)) => {
+            let clean = strict.map(|j| j["tool"] == want_tool).unwrap_or(false);
+            if clean {
+                2
+            } else {
+                1
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// The context size the server is really using for this model, when it says.
+async fn effective_ctx(engine: &Engine, m: &ModelSpec) -> Option<u64> {
+    let spec = engine.cfg.read().unwrap().backends.iter().find(|b| b.id == m.backend).cloned()?;
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().ok()?;
+    let base = spec.url.trim_end_matches('/').to_string();
+    match spec.kind.as_str() {
+        "ollama" => {
+            let j: Value = http.get(format!("{base}/api/ps")).send().await.ok()?.json().await.ok()?;
+            j["models"].as_array()?.iter().find(|x| x["name"] == m.model.as_str() || x["model"] == m.model.as_str() || x["name"].as_str().map(|n| n.trim_end_matches(":latest") == m.model).unwrap_or(false))?["context_length"].as_u64()
+        }
+        "llamacpp" | "llama-swap" => {
+            let path = if spec.kind == "llama-swap" { format!("{base}/upstream/{}/props", m.model) } else { format!("{base}/props") };
+            let j: Value = http.get(path).send().await.ok()?.json().await.ok()?;
+            j["default_generation_settings"]["n_ctx"].as_u64().or_else(|| j["n_ctx"].as_u64())
+        }
+        _ => None,
+    }
+}
+
+/// The longest context the model was trained for (Ollama only).
+async fn trained_ctx(engine: &Engine, m: &ModelSpec) -> Option<u64> {
+    let spec = engine.cfg.read().unwrap().backends.iter().find(|b| b.id == m.backend).cloned()?;
+    if spec.kind != "ollama" {
+        return None;
+    }
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().ok()?;
+    let j: Value = http.post(format!("{}/api/show", spec.url.trim_end_matches('/'))).json(&json!({"model": m.model})).send().await.ok()?.json().await.ok()?;
+    j["model_info"].as_object()?.iter().find(|(k, _)| k.ends_with(".context_length")).and_then(|(_, v)| v.as_u64())
+}
+
+/// Check one model.
+pub async fn check(engine: &Arc<Engine>, id: &str) -> Value {
+    let Ok(m) = engine.model(id) else { return json!({"model": id, "ok": false, "problems": ["Not in the config."]}) };
+    let mut problems: Vec<String> = vec![];
+    let mut notes: Vec<String> = vec![];
+    if let Some(k) = known_issues(&m.model) {
+        problems.push(k.into());
+    }
+    let avail = engine.availability.read().unwrap().get(id).cloned().unwrap_or_else(|| "unknown".into());
+    if avail == "offline" || avail == "missing" {
+        problems.push(if avail == "offline" { format!("Backend {} isn't answering. Start it, then check again.", m.backend) } else { format!("{} isn't downloaded on {}.", m.model, m.backend) });
+        return json!({"model": id, "name": m.model, "ok": false, "present": false, "problems": problems, "at": crate::now_secs()});
+    }
+    if m.ctx < 16_384 {
+        problems.push(format!("The config gives it {} tokens of context. Agents need at least 16k, ideally 32k: the prompt, tools, files and history all share it.", m.ctx));
+    }
+    if let Err(e) = engine.scheduler.acquire(id, None).await {
+        problems.push(format!("Couldn't load it: {e}"));
+        return json!({"model": id, "name": m.model, "ok": false, "present": true, "problems": problems, "at": crate::now_secs()});
+    }
+    let backend = engine.scheduler.backend_for(&m);
+    let mut scores = vec![];
+    let mut tok_s: Option<f64> = None;
+    for (i, (ask, tool, arg)) in PROBES.iter().enumerate() {
+        let msgs = vec![json!({"role": "system", "content": probe_prompt()}), json!({"role": "user", "content": ask})];
+        let opts = ChatOpts { max_tokens: Some(200), temperature: Some(0.0), ..Default::default() };
+        match tokio::time::timeout(Duration::from_secs(180), backend.chat(&m, &msgs, opts)).await {
+            Ok(Ok(r)) => {
+                scores.push(score_reply(&r.text, tool, arg));
+                // The first call may include loading; time the second.
+                if i == 1 && r.seconds > 0.0 && r.tokens > 3 {
+                    tok_s = Some((r.tokens as f64 / r.seconds * 10.0).round() / 10.0);
+                }
+            }
+            Ok(Err(e)) => {
+                problems.push(format!("A test request failed: {e}"));
+                scores.push(0);
+            }
+            Err(_) => {
+                problems.push("A test request took over 3 minutes.".into());
+                scores.push(0);
+            }
+        }
+    }
+    let eff = effective_ctx(engine, &m).await;
+    let trained = trained_ctx(engine, &m).await;
+    engine.scheduler.release(id);
+    if let Some(e) = eff {
+        if e < m.ctx {
+            problems.push(format!("The server runs it with {e} tokens of context, not the {} in your config, so long prompts get cut off.{}", m.ctx, ctx_fix(engine, &m)));
+        }
+    }
+    if let Some(t) = trained {
+        if m.ctx > t {
+            problems.push(format!("The config asks for {} tokens but the model was trained for {t}. Set ctx to {t} or less.", m.ctx));
+        }
+    }
+    let tool = match scores.iter().map(|s| *s as u32).sum::<u32>() {
+        4 => "clean",
+        0 => "broken",
+        _ if scores.contains(&0) => "unreliable",
+        _ => "needs repair",
+    };
+    match tool {
+        "broken" => problems.push("It couldn't make a usable tool call. Use it for plain writing jobs, or switch to a model trained for tools.".into()),
+        "unreliable" => problems.push("Some tool calls were unusable even after repair. Expect retries.".into()),
+        "needs repair" => notes.push("Its tool calls needed Lobe's repair layer (stray text, quotes, trailing commas). That works, but costs a little time.".into()),
+        _ => {}
+    }
+    if let (Some(t), Some(want)) = (tok_s, m.tok_s) {
+        if t < want * 0.5 {
+            notes.push(format!("It ran at {t} tok/s, under half the {want} in your config. It may be spilling out of VRAM, or the GPU is capped."));
+        }
+    }
+    json!({
+        "model": id, "name": m.model, "ok": problems.is_empty(), "present": true,
+        "tool_calls": tool, "scores": scores, "tok_s": tok_s,
+        "ctx": {"config": m.ctx, "server": eff, "trained": trained},
+        "problems": problems, "notes": notes, "at": crate::now_secs(),
+    })
+}
+
+fn ctx_fix(engine: &Engine, m: &ModelSpec) -> String {
+    let kind = engine.cfg.read().unwrap().backends.iter().find(|b| b.id == m.backend).map(|b| b.kind.clone()).unwrap_or_default();
+    match kind.as_str() {
+        "ollama" => format!(" Lobe asks Ollama for {} on every request, so this usually means another app loaded it first; it will reload at the right size. To be safe, set OLLAMA_CONTEXT_LENGTH={} for the Ollama server (see Faster settings).", m.ctx, m.ctx),
+        "llamacpp" | "llama-swap" => format!(" Start llama-server with -c {} (see Faster settings).", m.ctx),
+        _ => String::new(),
+    }
+}
+
+/// Check every turned-on model (or `ids`), one at a time.
+pub async fn run(engine: &Arc<Engine>, ids: &[String], progress: impl Fn(&Value)) -> Result<Value> {
+    let ids: Vec<String> = if ids.is_empty() { engine.cfg.read().unwrap().models.iter().filter(|m| m.enabled).map(|m| m.id.clone()).collect() } else { ids.to_vec() };
+    let mut out = vec![];
+    for id in &ids {
+        let r = check(engine, id).await;
+        progress(&r);
+        out.push(r);
+    }
+    let report = json!({"at": crate::now_secs(), "models": out});
+    let p = engine.cfg.read().unwrap().state_dir().join("doctor.json");
+    let _ = std::fs::write(p, serde_json::to_string_pretty(&report)?);
+    Ok(report)
+}
+
+pub fn latest(engine: &Engine) -> Value {
+    let p = engine.cfg.read().unwrap().state_dir().join("doctor.json");
+    std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoring() {
+        assert_eq!(score_reply(r#"{"tool": "read_file", "args": {"path": "README.md"}}"#, "read_file", "README.md"), 2);
+        assert_eq!(score_reply("Sure! {'tool': 'read_file', 'args': {'path': 'README.md',},}", "read_file", "README.md"), 1);
+        assert_eq!(score_reply("I would read the README.", "read_file", "README.md"), 0);
+        assert_eq!(score_reply(r#"{"tool": "search", "args": {"pattern": "x"}}"#, "read_file", "README.md"), 0);
+        assert!(known_issues("qwen2.5-coder:14b").is_some());
+        assert!(known_issues("qwen3-coder:30b").is_none());
+    }
+}

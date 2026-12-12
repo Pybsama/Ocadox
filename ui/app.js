@@ -142,6 +142,7 @@
         ${m.fits ? '' : `<p class="lobe-sub warn">Doesn't fit the VRAM budget. Longest context that fits: ${m.max_ctx ? m.max_ctx.toLocaleString() + ' tokens' : 'none'}.</p>`}
         ${avail === 'disabled' ? '' : `<div class="skills">${skills.map(s => `<span>${SKILL_NAMES[s]}</span><span class="bar ${s === top ? 'best' : ''}"><i style="width:${Math.min(100, m.skills[s])}%"></i></span><span>${Math.round(m.skills[s])}</span>`).join('')}</div>`}
         ${hist ? `<p class="lobe-sub">Passed checks: ${esc(hist)}</p>` : ''}
+        ${doctorBadge(m.id)}
         ${m.adapters.length ? `<p class="lobe-sub">Adapters: ${m.adapters.map(esc).join(', ')}</p>` : ''}
         <div class="lobe-actions">
           ${m.loaded ? `<button class="btn" data-unload="${esc(m.id)}" ${m.resident_pref || state === 'working' ? 'disabled' : ''}>Unload</button>`
@@ -331,6 +332,32 @@
       kind: li.querySelector('.pr-kind').value,
       files: li.querySelector('.pr-files').value.split(',').map(f => f.trim()).filter(Boolean),
     })).filter(s => s.goal.trim());
+  }
+
+  // ---- model doctor -----------------------------------------------------------------------
+  const TOOL_TEXT = { clean: 'clean tool calls', 'needs repair': 'tool calls need repair', unreliable: 'unreliable tool calls', broken: 'can’t make tool calls' };
+  function doctorBadge(id) {
+    const r = S.doctor && S.doctor[id];
+    if (!r) return '';
+    if (r.ok) return `<p class="lobe-sub doc-ok">Checked: ${esc(TOOL_TEXT[r.tool_calls] || 'works')}${r.tok_s ? `, ${r.tok_s} tok/s` : ''}</p>`;
+    return `<p class="lobe-sub doc-bad">${esc((r.problems || [])[0] || 'Has problems')}</p>`;
+  }
+  function renderDoctor(report) {
+    S.doctor = {};
+    for (const r of (report && report.models) || []) S.doctor[r.model] = r;
+    const rows = ((report && report.models) || []).map(r => `<li class="${r.ok ? 'ok' : 'bad'}">
+        <p><b>${esc(r.model)}</b> ${r.ok ? 'works' : 'needs attention'}</p>
+        <p class="hint">${r.present === false ? 'Not available' : `${esc(TOOL_TEXT[r.tool_calls] || '')}. Context ${r.ctx.config.toLocaleString()}${r.ctx.server ? ` (server uses ${r.ctx.server.toLocaleString()})` : ''}${r.tok_s ? `. ${r.tok_s} tok/s` : ''}`}</p>
+        ${[...(r.problems || []), ...(r.notes || [])].map(p => `<p class="doc-line">${esc(p)}</p>`).join('')}
+      </li>`).join('');
+    $('doctorOut').innerHTML = rows ? `<ul class="doctor-list">${rows}</ul>` : '';
+    renderLobes && S.state && renderLobes();
+  }
+  function onDoctor(e) {
+    if (e.state === 'running') { $('doctorBtn').disabled = true; $('doctorOut').innerHTML = '<p class="hint">Loading each model in turn and asking it for two tool calls…</p>'; }
+    if (e.state === 'progress') { const p = document.createElement('p'); p.className = 'hint'; p.textContent = `${e.result.model}: ${e.result.ok ? 'works' : 'needs attention'}`; $('doctorOut').appendChild(p); }
+    if (e.state === 'done') { $('doctorBtn').disabled = false; renderDoctor(e.report); }
+    if (e.state === 'failed') { $('doctorBtn').disabled = false; $('doctorOut').innerHTML = `<p class="hint">${esc(e.error)}</p>`; }
   }
 
   // ---- code search ----------------------------------------------------------------------
@@ -584,6 +611,9 @@
         break;
       case 'cache':
         activity('a-note', `<b>${e.action === 'restored' ? 'Restored' : 'Saved'}</b> ${esc(e.model)}'s project context${e.action === 'restored' ? ', so it skipped re-reading the repo' : ' for next time'}`);
+        break;
+      case 'doctor':
+        onDoctor(e);
         break;
       case 'bench':
         onBench(e);
@@ -858,6 +888,19 @@
     });
     $('parRuns').addEventListener('input', () => { $('oPar').textContent = $('parRuns').value; });
     $('parRuns').addEventListener('change', () => tryApi('setParallel', +$('parRuns').value).then(refreshSoon));
+    $('doctorBtn').addEventListener('click', () => tryApi('doctor', []));
+    $('tuneBtn').addEventListener('click', async () => {
+      const r = await tryApi('tune');
+      if (!r) return;
+      $('tuneOut').innerHTML = r.files.length ? r.files.map((f, i) => `<div class="tune-file"><div class="imp-row"><b>${esc(f.name)}</b><button class="btn btn-quiet" type="button" data-copy="${i}">Copy</button></div><p class="hint">Saved to ${esc(f.path)}</p><pre>${esc(f.text)}</pre></div>`).join('')
+        : '<p class="hint">No Ollama or llama.cpp models in your config, so there’s nothing to tune.</p>';
+      S.tune = r.files;
+    });
+    $('tuneOut').addEventListener('click', async ev => {
+      const b = ev.target.closest('[data-copy]');
+      if (!b) return;
+      try { await navigator.clipboard.writeText(S.tune[+b.dataset.copy].text); toast('Copied.'); } catch { toast('Couldn’t copy here. Select the text instead.'); }
+    });
     $('findForm').addEventListener('submit', async ev => {
       ev.preventDefault();
       const q = $('findText').value.trim();
@@ -1023,5 +1066,6 @@
   Lobe.connect(ok => { if (!ok) toast('Lost connection to Lobe. Reconnecting…'); });
   refresh();
   tryApi('commands').then(c => { if (c) S.commands = c; });
+  tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
   setInterval(refresh, 8000);
 })();

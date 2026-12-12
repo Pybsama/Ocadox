@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune",
 ];
 
 /// How to start a run.
@@ -280,6 +280,27 @@ impl Engine {
                 Ok(json!({"runId": run.id}))
             }
             "commands" => Ok(crate::hooks::list(self)),
+            "doctorLatest" => Ok(crate::doctor::latest(self)),
+            "tune" => Ok(crate::tune::write(&self.cfg.read().unwrap())),
+            "doctor" => {
+                if self.runs.lock().unwrap().iter().any(|r| r.active()) {
+                    bail!("A run is going. The check loads each model in turn, so try again when it's done.");
+                }
+                let ids: Vec<String> = args.first().and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                self.begin_job("model check")?;
+                let me = self.clone();
+                tokio::spawn(async move {
+                    me.bus.emit(json!({"type": "doctor", "state": "running"}));
+                    let bus = me.bus.clone();
+                    let r = crate::doctor::run(&me, &ids, |res| bus.emit(json!({"type": "doctor", "state": "progress", "result": res}))).await;
+                    match r {
+                        Ok(report) => me.bus.emit(json!({"type": "doctor", "state": "done", "report": report})),
+                        Err(e) => me.bus.emit(json!({"type": "doctor", "state": "failed", "error": e.to_string()})),
+                    }
+                    *me.job.lock().unwrap() = None;
+                });
+                Ok(json!({"ok": true}))
+            }
             "schedules" => Ok(crate::schedules::list(self)),
             "saveSchedules" => crate::schedules::save(self, args.first().unwrap_or(&Value::Null)),
             "runSchedule" => {

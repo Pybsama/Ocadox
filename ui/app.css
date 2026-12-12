@@ -382,3 +382,15 @@ label.btn[hidden] { display: none; }
 .days { border: 0; padding: 0; margin: var(--s2) 0; display: flex; flex-wrap: wrap; gap: var(--s2); font-size: var(--t-xs); }
 .days legend { color: var(--bone-dim); margin-bottom: var(--s1); padding: 0; }
 .days label { display: inline-flex; gap: 3px; align-items: center; }
+
+/* Model check */
+.doc-ok { color: var(--cold) !important; }
+.doc-bad { color: var(--hot-2) !important; }
+.doctor-list { list-style: none; padding: 0; margin: var(--s2) 0; }
+.doctor-list li { padding: var(--s2) 0; border-bottom: 1px solid color-mix(in srgb, var(--rule) 50%, transparent); }
+.doctor-list li p { margin: 2px 0; }
+.doctor-list li.bad > p:first-child b { color: var(--hot-2); }
+.doc-line { font-size: var(--t-xs); color: var(--bone-dim); }
+.tune-file { margin-top: var(--s3); }
+.tune-file .imp-row { justify-content: space-between; }
+.tune-file pre { font: 11px/1.45 var(--code); background: var(--field); border: 1px solid var(--rule); padding: var(--s2); overflow-x: auto; white-space: pre; max-height: 220px; }

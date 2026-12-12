@@ -271,6 +271,34 @@ async fn real_main() -> Result<()> {
             a.flags.insert("mode".into(), "ask".into());
             run(&a).await?
         }
+        "doctor" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            engine.start();
+            engine.refresh_availability().await;
+            let ids: Vec<String> = a.pos.clone();
+            println!("Checking {}… each model is loaded in turn.\n", if ids.is_empty() { "every turned-on model".to_string() } else { ids.join(", ") });
+            lobe_core::doctor::run(&engine, &ids, |r| {
+                let ok = r["ok"].as_bool().unwrap_or(false);
+                println!("{} {}{}", if ok { color("32", "✓") } else { color("33", "!") }, color("1", r["model"].as_str().unwrap_or("")),
+                    color("2", &format!("  tool calls: {}, context: {} (server {}), {}", r["tool_calls"].as_str().unwrap_or("-"), r["ctx"]["config"], r["ctx"]["server"].as_u64().map(|x| x.to_string()).unwrap_or_else(|| "?".into()), r["tok_s"].as_f64().map(|t| format!("{t} tok/s")).unwrap_or_else(|| "speed ?".into()))));
+                for p in r["problems"].as_array().into_iter().flatten().chain(r["notes"].as_array().into_iter().flatten()) {
+                    println!("    {}", p.as_str().unwrap_or(""));
+                }
+            })
+            .await?;
+        }
+        "tune" => {
+            let cfg = load_cfg(&a)?;
+            let out = lobe_core::tune::write(&cfg);
+            let files = out["files"].as_array().cloned().unwrap_or_default();
+            if files.is_empty() {
+                println!("No Ollama or llama.cpp models in your config, so there's nothing to tune.");
+            }
+            for f in files {
+                println!("{}\n{}", color("1", &format!("── {} ({})", f["name"].as_str().unwrap_or(""), f["path"].as_str().unwrap_or(""))), f["text"].as_str().unwrap_or(""));
+            }
+        }
         "map" | "find" | "symbol" => {
             let cfg = load_cfg(&a)?;
             let ws = cfg.workspace.clone();
@@ -318,6 +346,8 @@ async fn real_main() -> Result<()> {
   lobe run \"task\" [--yes]         run a task in the terminal (--review: check the plan first)
   lobe ask \"question\"             answer a question about the project, change nothing
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
+  lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
+  lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
   lobe map [--focus=\"text\"]       the ranked project outline the models see
   lobe find \"what it does\"        search code by meaning
   lobe symbol <name>              where something is defined and used

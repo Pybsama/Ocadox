@@ -185,6 +185,17 @@
     </div>
 
     <section class="imp">
+      <h3 class="sub-title">Model check</h3>
+      <p class="hint">Loads each turned-on model and checks it really works as an agent here: the context size the server uses, whether it can make tool calls, and its real speed.</p>
+      <div class="imp-row">
+        <button class="btn" id="doctorBtn" type="button">Check my models</button>
+        <button class="btn btn-quiet" id="tuneBtn" type="button">Faster settings</button>
+      </div>
+      <div id="doctorOut"></div>
+      <div id="tuneOut"></div>
+    </section>
+
+    <section class="imp">
       <h3 class="sub-title">Project memory</h3>
       <p class="hint" id="instrFiles"></p>
       <ul class="lessons" id="lessons"></ul>

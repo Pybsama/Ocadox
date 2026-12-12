@@ -454,13 +454,14 @@ async fn hooks_commands_and_queue() {
     let b = e.start_run_opts("add a greeting module", Default::default()).unwrap();
     let mut saw_queued = false;
     for _ in 0..200 {
-        if b.state() == "queued" {
+        // Whichever got the slot first, the other waits.
+        if b.state() == "queued" || a.state() == "queued" {
             saw_queued = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(saw_queued, "the second run waits for the first");
+    assert!(saw_queued, "one run waits for the other");
     wait_done(&a).await;
     wait_done(&b).await;
     assert_eq!(a.state(), "done", "{:?}", a.error.lock().unwrap());
@@ -479,4 +480,19 @@ async fn hooks_commands_and_queue() {
     assert!(e.start_run_opts("/nope", Default::default()).is_err(), "unknown commands are refused");
     let list = e.call("commands", vec![]).await.unwrap();
     assert!(list.as_array().unwrap().iter().any(|c| c["name"] == "review" && c["mode"] == "ask"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_doctor_and_tune() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    e.start();
+    e.refresh_availability().await;
+    let report = lobe_core::doctor::run(&e, &[], |_| {}).await.unwrap();
+    let by: std::collections::HashMap<String, Value> = report["models"].as_array().unwrap().iter().map(|r| (r["model"].as_str().unwrap().to_string(), r.clone())).collect();
+    assert_eq!(by["coder-24b"]["tool_calls"], "clean");
+    assert_eq!(by["quick-1.5b"]["tool_calls"], "needs repair", "{}", by["quick-1.5b"]);
+    assert!(std::path::Path::new(&ws).join(".lobe/doctor.json").exists());
+    // Nothing to tune for demo backends.
+    assert_eq!(lobe_core::tune::write(&e.cfg.read().unwrap())["files"].as_array().unwrap().len(), 0);
 }
