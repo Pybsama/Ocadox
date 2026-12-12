@@ -763,3 +763,41 @@ async fn machines_have_their_own_budgets_and_nodes_add_themselves() {
     assert!(e.scheduler.used_on("box") > 0.0);
     let _ = std::fs::remove_file(tokfile);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_steps_run_in_parallel() {
+    let ws = tmp_repo();
+    let e = Engine::new(
+        demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}, "parallel_steps": 2, "governor": {"max_concurrency": 2, "vram_budget_gb": 23, "temp_limit_c": 90, "pause_when_running": []}})),
+        true,
+    );
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+    let mut parallel_note = None;
+    let mut working_at_once = 0;
+    let mut working = std::collections::HashSet::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "note" && ev["text"].as_str().unwrap_or("").contains("alongside") {
+            parallel_note = ev["text"].as_str().map(String::from);
+        }
+        if ev["type"] == "step" {
+            let id = ev["step"]["id"].as_str().unwrap_or("").to_string();
+            if ev["step"]["status"] == "working" {
+                working.insert(id);
+            } else {
+                working.remove(&id);
+            }
+            working_at_once = working_at_once.max(working.len());
+        }
+    }
+    assert!(parallel_note.is_some(), "two steps were paired");
+    assert!(working_at_once >= 2, "two steps were working at the same time");
+    let steps = run.board.lock().unwrap().steps.clone();
+    assert!(steps.iter().all(|s| s.status == "done"), "{:?}", steps.iter().map(|s| (&s.id, &s.status)).collect::<Vec<_>>());
+    let diff = run.sandbox.diff().await;
+    for f in ["lobe-demo/main.rs", "lobe-demo/main_test.rs", "lobe-demo/CHANGELOG.md"] {
+        assert!(diff.contains(f), "{f} is in the run's changes");
+    }
+}

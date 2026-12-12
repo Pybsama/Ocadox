@@ -338,6 +338,8 @@ fn add_steps(engine: &Engine, run: &Run, steps: Vec<Step>, prefix: Option<&str>)
 /// Returns steps completed in this pass.
 async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
     let mut done = vec![];
+    // Steps whose parallel changes clashed run alone from then on.
+    let mut solo: std::collections::HashSet<String> = Default::default();
     loop {
         run.check_stopped()?;
         let budget = engine.cfg.read().unwrap().budget.clone();
@@ -392,14 +394,19 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
         }
         routed.sort_by(|a, b| engine.scheduler.swap_cost(&a.1.model).partial_cmp(&engine.scheduler.swap_cost(&b.1.model)).unwrap_or(std::cmp::Ordering::Equal));
         let (mut step, route) = routed.remove(0);
+        let partners = partners(engine, run, &step, &route.model, &mut routed, &solo);
         engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": step.id, "kind": step.kind, "model": route.model, "reason": route.reason, "candidates": route.candidates}));
         step.model = Some(route.model.clone());
         step.adapter = route.adapter.clone();
         step.reason = Some(route.reason.clone());
         step.status = "loading".into();
         run.board.lock().unwrap().set_step(step.clone());
+        if !partners.is_empty() {
+            engine.bus.emit(json!({"type": "note", "runId": run.id, "text": format!("Running {} alongside {} on another model, since they touch different files.", partners.iter().map(|p| p.0.id.clone()).collect::<Vec<_>>().join(", "), step.id)}));
+        }
+        let side = futures_util::future::join_all(partners.into_iter().map(|(s, r)| side_step(engine, run, s, r)));
 
-        let result = if crate::tournament::wanted(engine, run, &step) {
+        let main = async { if crate::tournament::wanted(engine, run, &step) {
             step.status = "working".into();
             run.board.lock().unwrap().set_step(step.clone());
             match crate::tournament::run(engine, run, &step).await {
@@ -414,14 +421,38 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
             match engine.scheduler.acquire(&route.model, route.adapter.as_deref()).await {
                 Err(e) => Err(e),
                 Ok(()) => {
-                    step.status = "working".into();
-                    run.board.lock().unwrap().set_step(step.clone());
+                    let mut s = step.clone();
+                    s.status = "working".into();
+                    run.board.lock().unwrap().set_step(s);
                     let r = specialist::work(engine, run, &step).await;
                     engine.scheduler.release(&route.model);
                     r
                 }
             }
-        };
+        } };
+        let (result, side_results) = tokio::join!(main, side);
+        if result.is_ok() {
+            step.status = "working".into();
+        }
+        // Fold in the steps that ran alongside, after the main step's checkpoint below.
+        let mut folded: Vec<(Step, Option<String>)> = vec![];
+        for r in side_results {
+            match r {
+                Ok((s, patch)) => folded.push((s, Some(patch))),
+                Err((s, e)) if e.downcast_ref::<Stopped>().is_some() || e.downcast_ref::<crate::guard::OverBudget>().is_some() => {
+                    run.board.lock().unwrap().set_step(s);
+                    return Err(e);
+                }
+                Err((mut s, e)) => {
+                    s.status = "failed".into();
+                    s.summary = Some(e.to_string());
+                    folded.push((s, None));
+                }
+            }
+        }
+        for (s, _) in &folded {
+            solo.insert(s.id.clone());
+        }
         match result {
             Ok(summary) => {
                 step.summary = Some(summary);
@@ -432,6 +463,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
                 run.board.lock().unwrap().set_step(step.clone());
                 // Look at what a UI step built, and have it fixed if something's off.
                 crate::look::look_and_fix(engine, run, &step).await;
+                fold_side(engine, run, std::mem::take(&mut folded), &mut done).await;
                 continue;
             }
             Err(e) if e.downcast_ref::<Stopped>().is_some() || e.downcast_ref::<crate::guard::OverBudget>().is_some() => return Err(e),
@@ -444,6 +476,159 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
             }
         }
         run.board.lock().unwrap().set_step(step);
+        fold_side(engine, run, folded, &mut done).await;
+    }
+}
+
+/// Bring the parallel steps' changes into the run, one checkpoint each.
+async fn fold_side(engine: &Arc<Engine>, run: &Arc<Run>, folded: Vec<(Step, Option<String>)>, done: &mut Vec<Step>) {
+    for (mut s, patch) in folded {
+        let Some(patch) = patch else {
+            run.board.lock().unwrap().set_step(s);
+            continue;
+        };
+        match run.sandbox.apply_patch(&patch).await {
+            Ok(()) => {
+                crate::hooks::after_step(engine, run, &s.files).await;
+                s.checkpoint = run.sandbox.checkpoint(&format!("lobe {} ({}): {}", s.id, s.model.as_deref().unwrap_or("?"), s.goal)).await;
+                s.status = "done".into();
+                done.push(s.clone());
+                run.board.lock().unwrap().set_step(s.clone());
+                crate::look::look_and_fix(engine, run, &s).await;
+            }
+            Err(e) => {
+                // Its changes clashed: run it again on its own.
+                s.status = "waiting".into();
+                s.summary = None;
+                run.board.lock().unwrap().set_step(s.clone());
+                engine.bus.emit(json!({"type": "note", "runId": run.id, "text": format!("{}'s changes clashed with another step's ({e}), so it will run again on its own.", s.id)}));
+            }
+        }
+    }
+}
+
+/// Steps that can work alongside `main`: different models, no shared files,
+/// and they all fit in VRAM at once (or run on different machines).
+fn partners(engine: &Arc<Engine>, run: &Arc<Run>, main: &Step, main_model: &str, routed: &mut Vec<(Step, crate::router::Route)>, solo: &std::collections::HashSet<String>) -> Vec<(Step, crate::router::Route)> {
+    let (limit, conc) = {
+        let c = engine.cfg.read().unwrap();
+        (c.parallel_steps, engine.governor.limits.lock().unwrap().max_concurrency)
+    };
+    let room = limit.min(conc).saturating_sub(1);
+    if room == 0 || !run.sandbox.is_worktree() || solo.contains(&main.id) || crate::tournament::wanted(engine, run, main) {
+        return vec![];
+    }
+    let need = |id: &str| if engine.scheduler.is_resident(id) { 0.0 } else { engine.model(id).map(|m| crate::hw::vram::estimate(&m, None).total).unwrap_or(f64::MAX) };
+    let pinned_on = |machine: &str, skip: &[&str]| -> f64 {
+        let cfg = engine.cfg.read().unwrap();
+        cfg.models.iter().filter(|m| m.resident && !skip.contains(&m.id.as_str()) && engine.scheduler.machine_of(&m.id) == machine).map(|m| crate::hw::vram::estimate(m, None).total).sum()
+    };
+    let files_of = |s: &Step| s.files.iter().map(|f| f.trim_start_matches("./").to_string()).collect::<std::collections::HashSet<_>>();
+    let mut taken_files = files_of(main);
+    let mut models = vec![main_model.to_string()];
+    let mut out = vec![];
+    let mut i = 0;
+    while i < routed.len() && out.len() < room {
+        let (s, r) = &routed[i];
+        let fs = files_of(s);
+        let declares = !fs.is_empty() || matches!(s.kind.as_str(), "reason" | "vision");
+        let ok = declares
+            && !(main.files.is_empty() && !matches!(main.kind.as_str(), "reason" | "vision"))
+            && fs.is_disjoint(&taken_files)
+            && !models.contains(&r.model)
+            && !solo.contains(&s.id)
+            && !crate::tournament::wanted(engine, run, s)
+            && {
+                // Everything that would run at once, per machine, must fit together.
+                let mut all: Vec<&str> = models.iter().map(String::as_str).collect();
+                all.push(&r.model);
+                let mut machines: Vec<String> = all.iter().map(|m| engine.scheduler.machine_of(m)).collect();
+                machines.sort();
+                machines.dedup();
+                machines.iter().all(|mc| {
+                    let on: Vec<&str> = all.iter().copied().filter(|m| engine.scheduler.machine_of(m) == *mc).collect();
+                    on.iter().map(|m| need(m)).sum::<f64>() + pinned_on(mc, &on) <= engine.scheduler.budget_on(mc)
+                })
+            };
+        if ok {
+            let (s, r) = routed.remove(i);
+            taken_files.extend(files_of(&s));
+            models.push(r.model.clone());
+            out.push((s, r));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// One step in its own worktree, alongside the main one. Returns the step
+/// and its changes as a patch against the run's current state.
+async fn side_step(engine: &Arc<Engine>, run: &Arc<Run>, mut step: Step, route: crate::router::Route) -> std::result::Result<(Step, String), (Step, anyhow::Error)> {
+    engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": step.id, "kind": step.kind, "model": route.model, "reason": format!("{} (in parallel)", route.reason), "candidates": route.candidates}));
+    step.model = Some(route.model.clone());
+    step.adapter = route.adapter.clone();
+    step.reason = Some(route.reason.clone());
+    step.status = "loading".into();
+    run.board.lock().unwrap().set_step(step.clone());
+    let sandbox = match run.sandbox.child(&format!("{}-par", step.id)).await {
+        Ok(s) => s,
+        Err(e) => return Err((step, e)),
+    };
+    let mut child = Run::new(run.id.clone(), run.task.clone(), sandbox, engine.bus.clone(), true);
+    child.pins = run.pins.clone();
+    {
+        let src = run.board.lock().unwrap();
+        let mut dst = child.board.lock().unwrap();
+        dst.steps = src.steps.clone();
+        dst.notes = src.notes.clone();
+        dst.messages = src.messages.clone();
+        dst.repo_map = src.repo_map.clone();
+        dst.last_failure = src.last_failure.clone();
+    }
+    let child = Arc::new(child);
+    let r = async {
+        engine.scheduler.acquire(&route.model, route.adapter.as_deref()).await?;
+        let mut s = step.clone();
+        s.status = "working".into();
+        run.board.lock().unwrap().set_step(s);
+        // Stop with the parent run.
+        let stopper = {
+            let (parent, kid) = (run.clone(), child.clone());
+            tokio::spawn(async move {
+                loop {
+                    if parent.stop.load(Ordering::SeqCst) {
+                        kid.stop.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            })
+        };
+        let w = specialist::work(engine, &child, &step).await;
+        stopper.abort();
+        engine.scheduler.release(&route.model);
+        let summary = w?;
+        child.sandbox.checkpoint(&format!("lobe {} ({}): {}", step.id, route.model, step.goal)).await;
+        let patch = child.sandbox.diff().await;
+        anyhow::Ok((summary, patch))
+    }
+    .await;
+    // Notes it left go to the run's board.
+    let new_notes: Vec<String> = {
+        let had = run.board.lock().unwrap().notes.len();
+        child.board.lock().unwrap().notes.iter().skip(had).cloned().collect()
+    };
+    run.board.lock().unwrap().notes.extend(new_notes);
+    run.tokens_in.fetch_add(child.tokens_in.load(Ordering::SeqCst), Ordering::SeqCst);
+    run.tokens_out.fetch_add(child.tokens_out.load(Ordering::SeqCst), Ordering::SeqCst);
+    child.sandbox.discard().await;
+    match r {
+        Ok((summary, patch)) => {
+            step.summary = Some(summary);
+            Ok((step, patch))
+        }
+        Err(e) => Err((step, e)),
     }
 }
 

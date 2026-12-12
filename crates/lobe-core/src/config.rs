@@ -455,6 +455,9 @@ pub struct Config {
     /// How many runs may work at once (each in its own worktree). More than
     /// one only helps when their models fit in VRAM together.
     pub parallel_runs: usize,
+    /// Steps of one run that may work at once (independent steps on
+    /// different models that fit together). Also needs governor.max_concurrency of 2 or more.
+    pub parallel_steps: usize,
     /// Nothing leaves your network: see net.rs.
     pub offline: bool,
     /// Other computers whose GPUs Lobe can use. Backends name theirs with `machine`.
@@ -488,6 +491,7 @@ impl Default for Config {
             budget: BudgetSpec::default(),
             diagnostics: DiagnosticsSpec::default(),
             parallel_runs: 1,
+            parallel_steps: 2,
             offline: false,
             machines: vec![],
             doubt: DoubtSpec::default(),

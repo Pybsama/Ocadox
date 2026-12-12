@@ -205,6 +205,26 @@ impl Sandbox {
         })
     }
 
+    /// Apply a patch (from a step that ran in parallel) to this worktree.
+    pub async fn apply_patch(&self, patch: &str) -> Result<()> {
+        if patch.trim().is_empty() {
+            return Ok(());
+        }
+        let tmp = std::env::temp_dir().join(format!("lobe-par-{:08x}.patch", rand::random::<u32>()));
+        std::fs::write(&tmp, patch)?;
+        let t = tmp.to_string_lossy().to_string();
+        let root = self.root();
+        let mut r = git(&["apply", "--3way", &t], &root).await;
+        if r.code != 0 {
+            r = git(&["apply", &t], &root).await;
+        }
+        let _ = std::fs::remove_file(&tmp);
+        if r.code != 0 {
+            bail!("{}", if r.err.trim().is_empty() { r.out.trim().to_string() } else { r.err.trim().to_string() });
+        }
+        Ok(())
+    }
+
     /// Bring a contestant's commits into this worktree (fast-forward).
     pub async fn take(&self, child: &Sandbox) -> Result<()> {
         let branch = child.branch().unwrap_or_default();
