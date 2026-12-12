@@ -47,7 +47,7 @@ It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HT
 - **Checker loop.** Your test and lint commands run after each attempt. When they fail, the error goes back to the brain, which plans a fix.
 - **MCP tools.** Add any stdio MCP server, and its tools show up to the agents.
 - **LocalBench import.** Turn benchmark results into skill scores, so routing uses measured numbers instead of guesses.
-- **Private.** No telemetry, no cloud calls. The browser mode listens on 127.0.0.1 only, behind a session token.
+- **Private, and you can prove it.** No telemetry, no cloud calls. Offline mode blocks anything that would leave your network and shows a report of every connection Lobe made. The browser mode listens on 127.0.0.1 only, behind a session token, unless you turn on phone access.
 
 ## Try it in two minutes (no GPU needed)
 
@@ -119,6 +119,15 @@ Lobe checks every backend every 30 seconds. Routing only picks models that are d
 
 ## Set up your models
 
+The quickest way is the setup wizard. It finds your GPU and any running model servers (Ollama, llama-swap, llama-server, LM Studio), picks a lineup that fits your VRAM and covers every kind of work, downloads what's missing through Ollama, writes `lobe.config.json` and checks each model. The app opens it on first start; in a terminal:
+
+```bash
+cd your-project
+lobe setup                    # or --yes to accept the suggested lineup
+```
+
+To set things up by hand:
+
 ```bash
 cd your-project
 lobe init                     # writes lobe.config.json (or --preset=3090 for the big lineup)
@@ -186,6 +195,14 @@ While a run works, the same box sends it a message; every later step sees it. Ru
 lobe run "add rate limiting to the login route" --review
 lobe ask "why does checkout round prices twice?"
 ```
+
+### Runs survive restarts
+
+Every run is saved in `.lobe/runs/` as it goes. Close Lobe and open it again, and your finished runs are still there to review, merge or discard, with their worktrees and checkpoints. A run that was in the middle of working comes back stopped, with a note saying so; follow up on it to carry on. The last 50 runs are kept.
+
+### Phone access
+
+Turn on *Phone access* in Limits (or `lobe serve --lan`) and scan the QR code with your phone. You get the full app on your home network: start a task, approve a command, review and merge while you're away from the desk. It's a pairing link with a long token, it only answers devices on your own network, and the token is kept in `.lobe/lan-token`, so you can add the page to your home screen and it keeps working. Nothing goes through a cloud relay.
 
 ### Project instructions and lessons
 
@@ -268,6 +285,15 @@ Models get `find_symbol` (where something is defined and every use) and `find_co
 
 `lobe map`, `lobe find "..."` and `lobe symbol <name>` show the same from the terminal.
 
+### Library docs, offline
+
+Small models guess at APIs. Lobe gives them the `docs` tool: the README and public signatures (with doc comments) of the exact versions in your lockfile, read from your local package caches: Cargo, npm (`node_modules`), Python virtualenvs, Composer (`vendor`) and Go modules. Nothing is downloaded, and the answers match the versions you actually use.
+
+```bash
+lobe docs                         # which packages are indexed
+lobe docs serde_json from_str     # search one package
+```
+
 ### Errors right after an edit
 
 After every write, Lobe runs a quick check for that file's language (`python -m py_compile`, `node --check`, `php -l`, `ruby -c`, `bash -n`, `gofmt -e`, JSON parsing) and, on projects that have them, `cargo check` or the project's own `tsc --noEmit`. Errors go straight back to the model in the same turn. Override per extension with `"diagnostics": {"commands": {"py": "ruff check {file}"}}`.
@@ -302,6 +328,29 @@ lobe bench mine --models=qwen3-14b,devstral-small-2 --apply
 ```
 
 Each finished task is replayed from the commit it started on, once per model, with that model pinned and your checks run. Scores: 100 for passing first try, 60 for passing after fixes, 0 otherwise. When the task built a UI, half of each task's score is the vision model's look score, so UI routing favours models whose pages you'd keep. `--apply` (or *Use these scores for routing*) saves them to `.lobe/scores.json`, so routing follows how models do on your repo, not on public benchmarks.
+
+### Head to head
+
+`lobe compare` runs the same tasks through Lobe and through other agents, on your machine with your models, and prints a table you can publish.
+
+```bash
+lobe compare --with=aider,opencode
+lobe compare --agent-mine="my-agent --prompt {task}" --suite=./my-tasks --minutes=20
+```
+
+Each agent gets each task alone, in a fresh copy of the starting files, with nobody watching. When it finishes, tests it never saw are copied in and the same check command decides pass or fail for everyone. Aider, OpenCode, Goose and Codex CLI are known by name; any other agent works with `--agent-NAME="command {task}"` (`{dir}` and `{task_file}` are filled in too). With no `--suite`, a built-in set of five Python tasks is used: write a function, fix a bug, rename across files, parse a CSV, add a command-line flag. A suite of your own is a folder with one subfolder per task, each holding `task.md`, `check.txt`, `files/` and `hidden/`. Results are saved to `.lobe/compare/` and the latest table shows in the Improve drawer.
+
+### A shared leaderboard
+
+Public benchmarks don't say how a 14B model at Q4 does on real tasks on a 3090. Your own leaderboard does, and you can pool it with other people's:
+
+```bash
+lobe bench share                  # a LocalBench CSV and a submission file, from your latest bench
+lobe bench share --send           # also post it to leaderboard_url
+lobe board-server --port=7890     # host a board: a page, /results.json, and POST /submit
+```
+
+A submission holds model names, scores, first-try rates, your GPU and its VRAM: never your task text, file names or code. The board shows each model's median score per kind of work, how many runs it's based on, and which GPUs they came from. Run `lobe board-server` on any small server and point `leaderboard_url` in `lobe.config.json` at it.
 
 ### Tournaments
 
@@ -364,6 +413,30 @@ lobe night export     # just write the training data, to train your own way
 
 `train_command` and `convert_command` in `night` can point at any trainer; `{base}`, `{data}`, `{out}`, `{skill}` and `{adapter}` are filled in. Ollama models are supported now; for other backends, use `lobe night export`.
 
+### Brain packs
+
+Everything Lobe has learned about running local models well can go in one file someone else can import:
+
+```bash
+lobe pack export "Laravel on a 3090" --description="PHP and Blade work"
+lobe pack show laravel-on-a-3090.lobepack
+lobe pack import laravel-on-a-3090.lobepack
+```
+
+A `.lobepack` holds the model lineup and routing, the skill scores your leaderboard measured, lessons, slash commands, the design brief with its reference images, and night-shift adapters. You choose which parts go in (`--no-adapters` leaves out the big files). Importing shows what's inside first and never replaces what you have: models you already have are skipped, scores only fill gaps, and lessons and commands are added alongside yours. Adapters are recreated in your Ollama on top of the base model you have. It's also in the Improve drawer.
+
+### Your house as the cluster
+
+Have a second computer with a GPU? Run `lobe node` on it, then add it in Limits → Machines with the address and token it prints. Lobe reads its GPU, finds the models it has pulled, and from then on routes to them like any other: each machine has its own VRAM budget, so a planner on the laptop and a coder on the desktop can both be loaded at once. Its stats show next to yours. Only machines on your own network can be added.
+
+### Offline mode you can verify
+
+Turn on *Offline mode* in Limits, `lobe offline on`, or `"offline": true` in the config. Lobe then refuses any connection outside your network (model servers on the internet, GitHub, MCP servers that need the web), and agent commands run with networking off. The panel lists every connection Lobe has made since it started, which backends are local, and anything that would break the promise, so you can check rather than trust it.
+
+### Parallel steps
+
+When a plan has steps that don't depend on each other, use different models, touch different files, and fit in VRAM together (on one GPU or across machines), Lobe runs them at the same time, each in its own copy of the worktree, and folds the results back in as they finish. If two steps clash after all, the later one simply goes again on the updated code. Set `parallel_steps` (default 2) and `governor.max_concurrency` to control it.
+
 ## How a run works
 
 1. **Plan.** The planning lobe reads the task and the repo map, and returns up to 8 steps with kinds, files and dependencies.
@@ -407,9 +480,18 @@ crates/lobe-core/        The engine (library)
   src/tools.rs           Agent tools
   src/repomap.rs         Project outline; budget.rs: context compaction
   src/mcp.rs             Minimal stdio MCP client
+  src/runstore.rs        Saving runs so they survive restarts
+  src/setup.rs           Setup wizard: GPU, backends, lineup, downloads
+  src/net.rs             Offline mode and the connection report
+  src/docs.rs            Library docs from your lockfile and package caches
+  src/server.rs          Browser mode, phone access, `lobe node`, the leaderboard board (axum + SSE)
+  src/cluster.rs         Other machines' GPUs
+  src/pack.rs            Brain packs
+  src/compare.rs         Head-to-head harness and the built-in task suite
+  src/leaderboard.rs     Sharing and pooling leaderboard results
   src/backends/          OpenAI-compatible backend, demo backend
   tests/engine.rs        Routing, scheduling, sandbox, import, end-to-end run
-crates/lobe-cli/         The `lobe` command and browser mode (axum + SSE)
+crates/lobe-cli/         The `lobe` command
 src-tauri/               The desktop app
 ui/                      Vanilla HTML, CSS, JS (scan.js draws the brain)
 editors/vscode/          The VS Code extension
@@ -418,7 +500,6 @@ scripts/                 LoRA training and GGUF conversion for the night shift
 
 ## Roadmap
 
-- Parallel steps inside one run when two lobes fit in VRAM at once (runs can already go in parallel)
 - AMD GPUs (rocm-smi) in the monitor
 - JetBrains and Neovim plugins
 - Language-server lookups (go to definition, references) alongside tree-sitter
