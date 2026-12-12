@@ -34,7 +34,8 @@ It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HT
   - Output is constrained to a JSON schema where the backend supports it.
   - A repair layer fixes what small models get wrong: prose around the JSON, code fences, single quotes, trailing commas, Python `True`/`None`, `<think>` blocks, OpenAI-style function objects, and near-miss tool names. Anything it can't fix goes back to the model as a short, specific error.
 - **Context management.**
-  - A repo map lists files and their classes and functions, with no native dependencies.
+  - A repo map built with tree-sitter (Rust, Python, JavaScript, TypeScript, Go, Java, PHP, C, C++; other languages by pattern), ranked like Aider's so the files that matter for this task come first.
+  - Models can look up where anything is defined and used, and search code by what it does.
   - A shared task board means each model only sees what its step needs.
   - The fast model compacts the context automatically at 70% of the window.
 - **Safe by default.**
@@ -169,6 +170,126 @@ Every UI step gets the brief in its instructions. Every visual review and visual
 
 `sandbox.approval` decides when Lobe stops to ask: `"ask"` (every command not on the allowlist), `"allowlist"` (only unknown commands), or `"auto"` (never). `lobe run --yes` does the same for one run. Pair `"auto"` with `"mode": "bwrap"` or `"docker"` so agents can't touch anything outside the project.
 
+## Working with Lobe
+
+### Build, ask, follow up
+
+The box at the bottom has three modes:
+
+- **Build**: plan, edit, check. Tick *Check the plan before it starts* to edit, remove or add steps (or send the plan back with notes) before any model touches code.
+- **Ask**: answers questions about your project and changes nothing.
+- **Follow up**: after a run, continues on the same branch ("now add tests"). The changes view shows everything from both.
+
+While a run works, the same box sends it a message; every later step sees it. Runs wait in line (`parallel_runs` lets more than one work at once), and the strip above a run switches between them.
+
+```bash
+lobe run "add rate limiting to the login route" --review
+lobe ask "why does checkout round prices twice?"
+```
+
+### Project instructions and lessons
+
+Lobe reads `AGENTS.md` (the format most coding agents share), plus nested `AGENTS.md` files in folders a step works in. Without one, it uses `CLAUDE.md`, `.cursorrules`, `.clinerules`, `.windsurfrules` or `.github/copilot-instructions.md`, so a project set up for another tool works as is.
+
+Under a finished run, **Teach Lobe something for next time** adds a lesson ("tests go in tests/, not next to the code") that every later step follows. Lessons live in `.lobe/lessons.md`; `lobe learn "..."` adds one from the terminal.
+
+### Slash commands
+
+Type `/` for a list. Built in: `/review` (reviews the branch), `/explain`, `/tests`, `/fix`, `/docs`. Add your own as Markdown files in `.lobe/commands/` (or `.claude/commands/`), with `$ARGUMENTS` where the rest of the line goes and an optional first line `mode: ask`. With GitHub set up, `/issue 12` and `/pr 7` also work.
+
+### Pick what to merge
+
+The changes view has a *Keep* box on every change. Untick what you don't want; only the rest is staged in your project.
+
+### GitHub
+
+Through the `gh` command-line tool (`gh auth login` once), so Lobe never holds a token:
+
+- `/issue 12` or `lobe issue 12`: the issue and its discussion become the task.
+- **Open a pull request** under a finished run, or `--pr` on the command line: the run is squashed into one commit under your git name, pushed as `lobe/pr-<run>`, and opened with a summary of the steps (and `Closes #12` when it came from an issue).
+- `/pr 7` or `lobe review-pr 7`: reviews the pull request; **Post on the pull request** (or `--post`) adds the review to it.
+
+### VS Code
+
+`editors/vscode` is a small extension with no build step: start a task or a question from a selection, open a run's changes as side-by-side diffs, pick changes to merge, message a running task, and get notified when a run finishes. It also gives **inline completion** from a model Lobe already has loaded (`autocomplete.model` picks one) and never loads a model for a keystroke while a run works. See [its README](editors/vscode/README.md) to install it; it connects to `lobe serve` by itself through `.lobe/serve.json`.
+
+### Scheduled tasks
+
+**Improve → Scheduled tasks**, or in the config:
+
+```json
+"schedules": [{ "name": "Nightly lint", "task": "/fix lint warnings", "at": "03:00", "days": ["mon", "wed", "fri"] }]
+```
+
+A scheduled run works unattended (commands that need approval are refused) and waits up to an hour for the GPU if something else is running. Its changes stay on a branch for you to review.
+
+### Hooks
+
+Your commands at fixed points. `{file}`, `{files}`, `{command}`, `{state}` and `{branch}` are filled in.
+
+```json
+"hooks": {
+  "after_edit": ["npx prettier --write {file}"],
+  "after_step": ["cargo fmt"],
+  "before_command": ["./scripts/allow-command.sh {command}"],
+  "after_run": ["notify-send 'Lobe' 'Run {state}'"]
+}
+```
+
+A `before_command` hook that exits non-zero blocks the command, and its output tells the model why.
+
+## Keeping local models on track
+
+### Model check
+
+**Improve → Check my models**, or `lobe doctor`. Each turned-on model is loaded in turn and checked for:
+
+- the context size the server really uses, compared with your config;
+- whether it can make Lobe's tool calls (clean, needs repair, unreliable, broken);
+- its real speed;
+- known problems with its family (Qwen2.5 models often break tool calls; Qwen3-class models don't).
+
+Results show on each lobe. Ollama models now go through Ollama's own chat API, because its OpenAI-compatible endpoint ignores the context size and silently falls back to 4,096 tokens.
+
+### Faster settings
+
+**Improve → Faster settings**, or `lobe tune`, writes ready-to-use files to `.lobe/tune/`:
+
+- `llama-swap.yaml`: one llama-server per llama.cpp model with your context size, flash attention, an 8-bit KV cache, slot saving for the repo cache, and **speculative decoding**: with a small model from the same family when you set `"draft": "path/to/small.gguf"`, otherwise llama.cpp's draft-free n-gram mode, which suits code because code repeats itself. Set `"gguf"` on a model to fill in its file.
+- `ollama.env` and `ollama-windows.ps1`: Ollama server settings (flash attention, 8-bit KV cache, a context default big enough for agents). Ollama has no speculative decoding; run the coder through llama.cpp for that.
+
+### Code search
+
+Models get `find_symbol` (where something is defined and every use) and `find_code` (search by what code does). Search uses keywords out of the box; set a local embedding model to search by meaning too:
+
+```json
+"search": { "embed_model": "nomic-embed-text", "embed_backend": "ollama" }
+```
+
+`lobe map`, `lobe find "..."` and `lobe symbol <name>` show the same from the terminal.
+
+### Errors right after an edit
+
+After every write, Lobe runs a quick check for that file's language (`python -m py_compile`, `node --check`, `php -l`, `ruby -c`, `bash -n`, `gofmt -e`, JSON parsing) and, on projects that have them, `cargo check` or the project's own `tsc --noEmit`. Errors go straight back to the model in the same turn. Override per extension with `"diagnostics": {"commands": {"py": "ruff check {file}"}}`.
+
+### Loop guards and budgets
+
+A model that repeats the same call, or goes many turns without changing anything, is told so, then stopped. Whole runs stop at their budget, with a message saying which limit:
+
+```json
+"budget": { "max_minutes": 60, "max_tokens": 3000000, "max_kwh": null, "repeat_limit": 3, "stall_turns": 10 }
+```
+
+### A real browser
+
+Models have a `browser` tool that opens project pages (or localhost) in headless Chrome or Edge, clicks, types, presses keys and reads the page, and reports console errors. The vision check passes console errors to the reviewer too, and clicks through the flows you describe:
+
+```json
+"look": { "flows": [{ "name": "sign up", "steps": [{"click": "#signup"}, {"type": ["#email", "ada@example.com"]}, {"press": "Enter"}, {"shot": "after submit"}] }] }
+```
+
+Each `shot` is screenshotted and reviewed.
+
 ## Things only a local setup can do
 
 Your GPU is already paid for, so Lobe spends spare GPU time on getting better at *your* code. Everything here is in the **Improve** drawer of the app and in `lobe.config.json`. Lobe logs every run to `.lobe/` (transcripts, outcomes, finished tasks), and these features learn from that log.
@@ -266,6 +387,18 @@ crates/lobe-core/        The engine (library)
   src/repair.rs          Tool-call repair for small models
   src/look.rs            Screenshots, vision review + score, fix rounds, page comparison
   src/design.rs          Design brief and style references
+  src/context.rs         AGENTS.md and friends, lessons
+  src/symbols.rs         Tree-sitter repo map, ranking, symbol lookup
+  src/search.rs          Code search (BM25 + optional embeddings)
+  src/hooks.rs           Hooks and slash commands
+  src/schedules.rs       Scheduled tasks
+  src/doctor.rs          Model check
+  src/tune.rs            Faster backend settings
+  src/guard.rs           Loop guards and run budgets
+  src/diagnostics.rs     Error checks after each edit
+  src/patch.rs           Merging only the changes you pick
+  src/github.rs          Issues, pull requests, reviews (gh)
+  src/browser.rs         Headless browser over the DevTools protocol
   src/ledger.rs          Run log: transcripts, outcomes, finished tasks
   src/bench.rs           Personal leaderboard (replays your tasks)
   src/tournament.rs      Several models per step; checks or a judge pick
@@ -279,16 +412,16 @@ crates/lobe-core/        The engine (library)
 crates/lobe-cli/         The `lobe` command and browser mode (axum + SSE)
 src-tauri/               The desktop app
 ui/                      Vanilla HTML, CSS, JS (scan.js draws the brain)
+editors/vscode/          The VS Code extension
 scripts/                 LoRA training and GGUF conversion for the night shift
 ```
 
 ## Roadmap
 
-- tree-sitter repo map and local embeddings search
-- Per-hunk accept and reject in the diff view
-- Parallel steps when two lobes fit in VRAM at once
+- Parallel steps inside one run when two lobes fit in VRAM at once (runs can already go in parallel)
 - AMD GPUs (rocm-smi) in the monitor
-- Fill-in-the-middle autocomplete in an editor pane
+- JetBrains and Neovim plugins
+- Language-server lookups (go to definition, references) alongside tree-sitter
 - One-click LocalBench runs against the current model set
 - Night shift for llama.cpp and llama-swap models (Ollama only for now)
 - DPO on tournament pairs, not just SFT

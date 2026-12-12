@@ -86,14 +86,13 @@ pub async fn before_command(engine: &Engine, run: &Run, command: &str) -> Option
     (!failed.is_empty()).then(|| format!("A project hook blocked this command:\n{}", failed.join("\n")))
 }
 
-pub async fn after_run(engine: &Engine, run: &Run) {
+pub async fn after_run(engine: &Engine, run: &Run, state: &str) {
     let hooks = engine.cfg.read().unwrap().hooks.after_run.clone();
     if hooks.is_empty() {
         return;
     }
-    let state = run.state();
     let branch = run.sandbox.branch().unwrap_or_default();
-    run_hooks(engine, &run.sandbox, &run.id, "after_run", &hooks, &[("state", &state), ("branch", &branch)]).await;
+    run_hooks(engine, &run.sandbox, &run.id, "after_run", &hooks, &[("state", state), ("branch", &branch)]).await;
 }
 
 // ---- slash commands -----------------------------------------------------------

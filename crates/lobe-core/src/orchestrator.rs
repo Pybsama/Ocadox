@@ -32,8 +32,9 @@ pub async fn execute(engine: Arc<Engine>, run: Arc<Run>) {
         Err(e) if e.downcast_ref::<Stopped>().is_some() => "stopped",
         Err(_) => "failed",
     };
-    *run.state.lock().unwrap() = final_state.into();
-    crate::hooks::after_run(&engine, &run).await;
+    // Hooks and cleanup happen before the run reports its final state, so
+    // anything waiting on it sees the finished picture.
+    crate::hooks::after_run(&engine, &run, final_state).await;
     // A question leaves nothing to merge.
     if run.mode == "ask" {
         run.sandbox.discard().await;
