@@ -245,6 +245,10 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
                 step.status = "done".into();
                 step.checkpoint = run.sandbox.checkpoint(&format!("lobe {} ({}): {}", step.id, route.model, step.goal)).await;
                 done.push(step.clone());
+                run.board.lock().unwrap().set_step(step.clone());
+                // Look at what a UI step built, and have it fixed if something's off.
+                crate::look::look_and_fix(engine, run, &step).await;
+                continue;
             }
             Err(e) if e.downcast_ref::<Stopped>().is_some() => return Err(e),
             Err(e) => {

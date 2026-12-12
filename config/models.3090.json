@@ -116,6 +116,8 @@
     "worktrees": true
   },
 
+  "look": { "enabled": true, "url": null, "max_rounds": 2, "mobile": false },
+
   "checker": { "commands": [], "max_retries": 2 },
   "mcp": [],
   "max_turns": 16

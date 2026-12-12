@@ -63,6 +63,8 @@
     "worktrees": true
   },
 
+  "look": { "enabled": true, "url": null, "max_rounds": 2, "mobile": false },
+
   "checker": { "commands": ["composer test"], "max_retries": 2 },
 
   "mcp": [],

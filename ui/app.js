@@ -26,6 +26,7 @@
     run: null,
     steps: new Map(),
     routes: {},
+    looks: {},
     planner: null,
     streamStep: null,
     pendingApproval: null,
@@ -224,10 +225,22 @@
         <p class="step-goal">${esc(s.goal)}</p>
         <p class="step-meta">${kind}${s.model ? ` → <b>${esc(s.model)}</b>${s.adapter ? ' + ' + esc(s.adapter) : ''}` : ''}${s.files && s.files.length ? `. ${s.files.map(esc).join(', ')}` : ''}</p>
         ${s.summary ? `<p class="step-summary">${esc(s.summary)}</p>` : ''}
+        ${lookHtml(S.looks[s.id])}
         ${route ? `<details><summary>Why ${esc(route.model)}</summary>${esc(route.reason)}.
           ${route.candidates.length ? `<ul class="cands">${route.candidates.map(c => `<li>${esc(c.model)}: ${c.score} (${esc(c.note)})</li>`).join('')}</ul>` : ''}</details>` : ''}
       </li>`;
     }).join('');
+  }
+
+  function lookHtml(look) {
+    if (!look) return '';
+    const verdict = look.ok
+      ? `${esc(look.model)} looked at it and found no problems.`
+      : `${esc(look.model)} found ${look.issues.length} problem${look.issues.length === 1 ? '' : 's'} (round ${look.round}).`;
+    return `<figure class="look">
+      ${look.image ? `<button type="button" class="look-img" data-look="${esc(look.stepId)}" aria-label="Show this screenshot larger"><img src="${look.image}" alt="Screenshot of the page after ${esc(look.stepId)}"></button>` : ''}
+      <figcaption>${verdict}${look.issues.length ? `<ul>${look.issues.map(i => `<li>${esc(i.problem)}</li>`).join('')}</ul>` : ''}</figcaption>
+    </figure>`;
   }
 
   function activity(cls, html) {
@@ -265,7 +278,7 @@
       case 'run':
         if (e.runId !== S.runId) {
           if (!e.task) break;
-          S.runId = e.runId; S.steps = new Map(); S.routes = {};
+          S.runId = e.runId; S.steps = new Map(); S.routes = {}; S.looks = {};
           S.run = { id: e.runId, task: e.task, state: e.state, steps: [] };
           $('activity').innerHTML = '';
           showScan();
@@ -329,6 +342,12 @@
         Scan.spark(e.model);
         activity('a-repair', `<b>${e.fixed ? 'Auto-fixed' : 'Asked to retry'}</b> ${esc(e.model)}: ${esc(e.error)}`);
         break;
+      case 'look':
+        if (e.runId !== S.runId) break;
+        S.looks[e.stepId] = e;
+        activity(e.ok ? 'a-pass' : 'a-repair', `<b>${e.ok ? 'Looks right' : `Saw ${e.issues.length} problem${e.issues.length === 1 ? '' : 's'}`}</b> ${esc(e.model)} looked at ${esc(e.stepId)} (round ${e.round})${e.issues.length ? ': ' + esc(e.issues.map(i => i.problem).join(' ')) : '.'}`);
+        renderSteps();
+        break;
       case 'check':
         activity(e.ok ? 'a-pass' : 'a-fail', `<b>Check ${e.ok ? 'passed' : 'failed'}</b> ${esc(e.command)}${e.ok ? '' : '<br>' + esc(e.output.slice(-300))}`);
         break;
@@ -356,9 +375,10 @@
   function showStream(stepId, model, goal) {
     S.streamStep = stepId;
     $('streamBox').hidden = false;
-    $('streamHead').textContent = `${model} on ${stepId}${goal ? ': ' + goal : ''}`;
+    $('streamHead').textContent = `${model} on ${stepId}${goal ? ': ' + (goal.length > 140 ? goal.slice(0, 138) + '…' : goal) : ''}`;
     $('streamText').textContent = '';
-    $('scanActive').innerHTML = `<b>${esc(model)}</b>${esc(goal || '')}`;
+    const short = (goal || '').length > 90 ? goal.slice(0, 88).trimEnd() + '…' : (goal || '');
+    $('scanActive').innerHTML = `<b>${esc(model)}</b>${esc(short)}`;
   }
 
   function appendStream(t) {
@@ -421,7 +441,7 @@
       if (!task) { toast('Describe what you want built first.'); $('task').focus(); return; }
       S.runId = null;
       const r = await api('startRun', task);
-      S.runId = r.runId; S.steps = new Map(); S.routes = {};
+      S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {};
       S.run = { id: r.runId, task, state: 'planning', steps: [] };
       $('activity').innerHTML = '';
       $('task').value = '';
@@ -476,6 +496,17 @@
     $('alwaysBtn').addEventListener('click', () => answer(true, true));
     $('denyBtn').addEventListener('click', () => answer(false));
     $('reviewBtn').addEventListener('click', showChanges);
+    $('steps').addEventListener('click', ev => {
+      const b = ev.target.closest('[data-look]');
+      if (!b) return;
+      const l = S.looks[b.dataset.look];
+      $('viewerImg').src = l.image;
+      $('viewerCaption').textContent = `${l.stepId}, round ${l.round}: what ${l.model} saw at ${l.url}`;
+      $('viewer').hidden = false;
+      $('viewerClose').focus();
+    });
+    $('viewerClose').addEventListener('click', () => { $('viewer').hidden = true; });
+    document.addEventListener('keydown', ev => { if (ev.key === 'Escape') $('viewer').hidden = true; });
     $('backBtn').addEventListener('click', showScan);
     $('mergeBtn').addEventListener('click', async () => {
       const r = await api('merge', S.runId);

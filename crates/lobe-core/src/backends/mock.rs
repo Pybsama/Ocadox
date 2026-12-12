@@ -30,7 +30,9 @@ impl MockBackend {
         let last_user = messages.iter().rev().find(|m| m["role"] == "user").map(text_of).unwrap_or_default();
         let turn = messages.iter().filter(|m| m["role"] == "assistant").count();
 
-        let reply = if system.contains("[[lobe:plan]]") {
+        let reply = if system.contains("[[lobe:look]]") {
+            look(&last_user)
+        } else if system.contains("[[lobe:plan]]") {
             plan(&last_user)
         } else if system.contains("[[lobe:compact]]") {
             "Earlier steps listed the project files and wrote the first draft. Nothing failed.".to_string()
@@ -66,6 +68,32 @@ impl MockBackend {
     }
 }
 
+/// The first look at a page finds a problem; the next one is happy.
+fn look(prompt: &str) -> String {
+    static SEEN: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+    // The prompt arrives as JSON (text plus images); key on the task line only.
+    let key = prompt.split("Task: ").nth(1).and_then(|t| t.split("\\n").next()).unwrap_or(prompt).to_string();
+    let n = {
+        let mut g = SEEN.lock().unwrap();
+        let m = g.get_or_insert_with(HashMap::new);
+        let c = m.entry(key).or_insert(0);
+        *c += 1;
+        *c
+    };
+    if n == 1 {
+        json!({"ok": false, "issues": [
+            {"problem": "The heading is dark grey on a dark background and is hard to read.", "fix": "Make the heading text light and larger."},
+            {"problem": "The button has no padding and touches the text above it.", "fix": "Give the button padding and a margin above it."}
+        ]}).to_string()
+    } else {
+        json!({"ok": true, "issues": []}).to_string()
+    }
+}
+
+fn is_ui_task(prompt: &str) -> bool {
+    Regex::new(r"(?i)\b(ui|page|site|website|html|screen|landing|layout|design|frontend)\b").unwrap().is_match(prompt)
+}
+
 fn plan(prompt: &str) -> String {
     if prompt.contains("The checker failed") {
         return json!({"steps": [
@@ -73,13 +101,18 @@ fn plan(prompt: &str) -> String {
         ]})
         .to_string();
     }
+    let ui = is_ui_task(prompt);
     let mut steps = vec![
         json!({"id": "s1", "kind": "reason", "goal": "Look at the project and decide where the new code goes", "files": [], "depends_on": []}),
-        json!({"id": "s2", "kind": "code", "goal": "Write the main module", "files": ["lobe-demo/main.rs"], "depends_on": ["s1"]}),
+        if ui {
+            json!({"id": "s2", "kind": "code", "goal": "Build the page", "files": ["lobe-demo/index.html"], "depends_on": ["s1"]})
+        } else {
+            json!({"id": "s2", "kind": "code", "goal": "Write the main module", "files": ["lobe-demo/main.rs"], "depends_on": ["s1"]})
+        },
         json!({"id": "s3", "kind": "code", "goal": "Write a test for the main module", "files": ["lobe-demo/main_test.rs"], "depends_on": ["s2"]}),
         json!({"id": "s4", "kind": "fast", "goal": "Write a short changelog entry", "files": ["lobe-demo/CHANGELOG.md"], "depends_on": ["s2"]}),
     ];
-    if Regex::new(r"(?i)screenshot|\bui\b|image|design").unwrap().is_match(prompt) {
+    if Regex::new(r"(?i)screenshot|mockup|image").unwrap().is_match(prompt) {
         steps.insert(1, json!({"id": "v1", "kind": "vision", "goal": "Read the screenshot and list the UI elements to build", "files": [], "depends_on": []}));
     }
     // Brains love wrapping JSON in prose and fences; the repair layer handles it.
@@ -106,7 +139,9 @@ fn act(system: &str, last_user: &str, turn: usize) -> String {
         return json!({"tool": "finish", "args": {"summary": format!("Decided: new code goes in lobe-demo/. ({goal})")}}).to_string();
     }
     if !file.is_empty() && file != "none named" && turn == 1 {
-        let content = if file.ends_with(".md") {
+        let content = if file.ends_with(".html") {
+            page(goal.starts_with("Fix these visual problems"))
+        } else if file.ends_with(".md") {
             format!("# Notes\n\nWritten by a Lobe demo run: {goal}.\n")
         } else {
             format!("// {goal}\npub fn lobe_demo() -> &'static str {{\n    \"hello from a local model\"\n}}\n")
@@ -114,4 +149,30 @@ fn act(system: &str, last_user: &str, turn: usize) -> String {
         return json!({"tool": "write_file", "args": {"path": file, "content": content}}).to_string();
     }
     json!({"tool": "finish", "args": {"summary": format!("Done: {goal}{}", if file.is_empty() || file == "none named" { String::new() } else { format!(" ({file})") })}}).to_string()
+}
+
+/// The demo page: the first version has the problems the reviewer will spot.
+fn page(fixed: bool) -> String {
+    let (h1, btn) = if fixed {
+        ("color:#ece6d8;font-size:44px", "padding:12px 22px;margin-top:20px;border-radius:6px")
+    } else {
+        ("color:#2b3a73;font-size:30px", "padding:0;margin-top:0;border-radius:0")
+    };
+    format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Hello</title>
+<style>
+  body {{ margin:0; min-height:100vh; display:grid; place-items:center; background:#152048; font-family:system-ui,sans-serif; }}
+  main {{ max-width:520px; padding:32px; }}
+  h1 {{ margin:0 0 12px; {h1}; }}
+  p {{ color:#a6aed0; font-size:18px; line-height:1.5; margin:0; }}
+  button {{ display:inline-block; {btn}; border:0; background:#ffe45c; color:#2a1f00; font-size:16px; font-weight:600; }}
+</style></head>
+<body><main>
+  <h1>Hello from a local model</h1>
+  <p>This page was planned, written and checked by models running on your own GPU.</p>
+  <button>Say hello</button>
+</main></body></html>
+"#
+    )
 }

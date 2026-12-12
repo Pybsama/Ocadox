@@ -15,6 +15,7 @@ pub mod events;
 pub mod history;
 pub mod hw;
 pub mod localbench;
+pub mod look;
 pub mod mcp;
 pub mod orchestrator;
 pub mod proc;

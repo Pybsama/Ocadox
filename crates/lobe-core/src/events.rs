@@ -31,7 +31,12 @@ impl Bus {
         let t = e["type"].as_str().unwrap_or("");
         if t != "token" && t != "hw" {
             let mut r = self.recent.lock().unwrap();
-            r.push_back(e.clone());
+            // Screenshots are big; late joiners get the review without the picture.
+            let mut kept = e.clone();
+            if let Some(o) = kept.as_object_mut() {
+                o.remove("image");
+            }
+            r.push_back(kept);
             if r.len() > 600 {
                 r.pop_front();
             }

@@ -42,6 +42,7 @@ It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HT
   - Commands go through approval (ask, allowlist or auto).
   - Commands run in bubblewrap or Docker with the network off.
   - Nothing touches your checkout until you press *Merge*, which stages the changes without committing them.
+- **It looks at what it builds.** After a step that changes UI files (HTML, CSS, JSX, Vue, Svelte, PHP templates), Lobe opens the page in a hidden Chrome or Edge, takes a screenshot and shows it to the best vision model, along with the step's goal and any mockup images in the plan. Problems it sees go back to the coder that built the page, for up to two rounds. Every screenshot and finding shows up under its step; click one to see it full size.
 - **Checker loop.** Your test and lint commands run after each attempt. When they fail, the error goes back to the brain, which plans a fix.
 - **MCP tools.** Add any stdio MCP server, and its tools show up to the agents.
 - **LocalBench import.** Turn benchmark results into skill scores, so routing uses measured numbers instead of guesses.
@@ -144,6 +145,20 @@ lobe bench import results.json   # or .csv: model,category,score[,tok_s]
 
 Categories map to skills (`humaneval`, `mbpp` and `coding` → code; `math` and `reasoning` → reason; `tool_use` and `agentic` → plan; and so on). Scores from 0–1 are scaled to 0–100. The result is saved to `.lobe/scores.json` and overrides the config. If your export uses other field names, edit `FIELD_ALIASES` in `crates/lobe-core/src/localbench.rs`.
 
+### Visual checks
+
+On by default whenever a vision model is available and Chrome, Chromium or Edge is installed. In `lobe.config.json`:
+
+```json
+"look": { "enabled": true, "url": null, "max_rounds": 2, "mobile": false }
+```
+
+- `url`: open this instead of the step's HTML file, for apps served by a dev server (for example `http://localhost:5173`).
+- `mobile`: also review a phone-width screenshot.
+- `browser`: path to the browser, if it isn't found automatically.
+
+To build from a mockup, put the image in your project and name it in the task ("build this page from design/home.png"). The reviewer compares every screenshot against it.
+
 ### Autonomous runs
 
 `sandbox.approval` decides when Lobe stops to ask: `"ask"` (every command not on the allowlist), `"allowlist"` (only unknown commands), or `"auto"` (never). `lobe run --yes` does the same for one run. Pair `"auto"` with `"mode": "bwrap"` or `"docker"` so agents can't touch anything outside the project.
@@ -169,6 +184,7 @@ crates/lobe-core/        The engine (library)
   src/hw/                Monitor (nvidia-smi, /proc), governor, VRAM estimator
   src/sandbox.rs         Worktrees, checkpoints, approvals, bwrap/Docker
   src/repair.rs          Tool-call repair for small models
+  src/look.rs            Screenshots + vision review + fix rounds for UI steps
   src/tools.rs           Agent tools
   src/repomap.rs         Project outline; budget.rs: context compaction
   src/mcp.rs             Minimal stdio MCP client

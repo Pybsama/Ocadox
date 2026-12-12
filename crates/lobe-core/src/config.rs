@@ -145,6 +145,29 @@ impl Default for CheckerSpec {
     }
 }
 
+/// Visual checks: screenshot UI steps and have a vision model review them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LookSpec {
+    pub enabled: bool,
+    /// Path to Chrome, Chromium or Edge. Found automatically when unset.
+    pub browser: Option<String>,
+    /// Open this URL instead of the step's HTML file (for a dev server like http://localhost:5173).
+    pub url: Option<String>,
+    /// Review-and-fix rounds per UI step.
+    pub max_rounds: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Also check a phone-sized screenshot.
+    pub mobile: bool,
+}
+
+impl Default for LookSpec {
+    fn default() -> Self {
+        Self { enabled: true, browser: None, url: None, max_rounds: 2, width: 1280, height: 800, mobile: false }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerSpec {
     pub name: String,
@@ -168,6 +191,7 @@ pub struct Config {
     pub governor: GovernorLimits,
     pub sandbox: SandboxSpec,
     pub checker: CheckerSpec,
+    pub look: LookSpec,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -187,6 +211,7 @@ impl Default for Config {
             governor: GovernorLimits::default(),
             sandbox: SandboxSpec::default(),
             checker: CheckerSpec::default(),
+            look: LookSpec::default(),
             mcp: vec![],
             max_turns: 16,
             state_dir: ".lobe".into(),

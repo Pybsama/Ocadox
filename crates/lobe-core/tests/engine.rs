@@ -183,3 +183,35 @@ fn model_names_match_ollama_tags() {
     assert!(!has_model(&listed, "qwen3.6:27b"));
     assert!(has_model(&["*".to_string()], "anything"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ui_steps_are_screenshotted_reviewed_and_fixed() {
+    let cfg0 = lobe_core::config::LookSpec::default();
+    if lobe_core::look::find_browser(&cfg0).is_none() {
+        eprintln!("skipping: no Chrome, Chromium or Edge installed");
+        return;
+    }
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "checker": {"commands": []}})), true);
+    let mut rx = e.bus.subscribe();
+    e.start_run("build a landing page").unwrap();
+    let run: Arc<Run> = e.runs.lock().unwrap()[0].clone();
+    let mut looks = vec![];
+    let deadline = std::time::Instant::now() + Duration::from_secs(150);
+    while !["done", "failed", "stopped"].contains(&run.state().as_str()) {
+        assert!(std::time::Instant::now() < deadline, "timed out in state {}", run.state());
+        while let Ok(ev) = rx.try_recv() {
+            if ev["type"] == "look" {
+                looks.push(ev);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+    assert_eq!(looks.len(), 2, "one look that finds problems, one after the fix");
+    assert_eq!(looks[0]["ok"], json!(false));
+    assert!(looks[0]["image"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    assert_eq!(looks[1]["ok"], json!(true));
+    let page = std::fs::read_to_string(std::path::Path::new(&run.sandbox.root()).join("lobe-demo/index.html")).unwrap();
+    assert!(page.contains("font-size:44px"), "the coder applied the fix");
+}
