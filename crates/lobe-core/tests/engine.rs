@@ -857,3 +857,29 @@ async fn brain_pack_round_trip() {
     let again = b.call("packImport", vec![json!(file), json!({})]).await.unwrap();
     assert_eq!(again["models_added"].as_array().unwrap().len(), 0);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compare_runs_agents_against_hidden_checks() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    let task = lobe_core::compare::Task {
+        name: "greet".into(),
+        task: "Write hi into out.txt".into(),
+        check: "grep -q hi out.txt && test -f hidden.txt".into(),
+        files: vec![("README.md".into(), "start\n".into())],
+        hidden: vec![("hidden.txt".into(), "x".into())],
+    };
+    let agents = vec![
+        lobe_core::compare::agent("doer", Some("echo hi > out.txt # {task}")).unwrap(),
+        lobe_core::compare::agent("idle", Some("true")).unwrap(),
+    ];
+    assert!(lobe_core::compare::agent("nobody-knows-me", None).is_err());
+    let r = lobe_core::compare::compare(&e, &agents, &[task], 1, |_| {}).await.unwrap();
+    assert_eq!(r["totals"]["doer"]["passed"], 1, "{r}");
+    assert_eq!(r["totals"]["idle"]["passed"], 0);
+    assert!(lobe_core::compare::markdown(&r).contains("| greet | pass"));
+    let latest = e.call("compareLatest", vec![]).await.unwrap();
+    assert_eq!(latest["report"]["agents"], json!(["doer", "idle"]));
+    assert_eq!(lobe_core::compare::builtin().len(), 5);
+}

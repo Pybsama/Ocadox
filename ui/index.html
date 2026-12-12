@@ -306,6 +306,18 @@
         <button class="btn" id="benchBtn" type="button">Run leaderboard</button>
       </div>
       <div id="benchOut"></div>
+      <div class="imp-row">
+        <button class="btn btn-quiet" id="shareBtn" type="button">Export results</button>
+        <button class="btn btn-quiet" id="sendBtn" type="button">Send to shared board</button>
+      </div>
+      <p class="hint" id="shareOut">Exports a CSV LocalBench can import and a submission with model names, scores and your GPU. Never your task text or code. Sending needs leaderboard_url in lobe.config.json.</p>
+    </section>
+
+    <section class="imp" id="cmpSection" hidden>
+      <h3 class="sub-title">Head to head</h3>
+      <p class="hint" id="cmpWhen"></p>
+      <div id="cmpTable"></div>
+      <p class="hint">Run it again with <code>lobe compare --with=aider,opencode</code>.</p>
     </section>
 
     <section class="imp">

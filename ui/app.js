@@ -876,7 +876,7 @@
       $('oTSize').textContent = $('tSize').value;
       const n = S.state.replayable_tasks || 0;
       $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
-      loadNight();
+      loadNight(); loadCompare();
       api('benchLatest').then(r => { if (r) renderBoard(r); });
       $('improveClose').focus();
     } else {
@@ -920,6 +920,18 @@
 
   function readFile(file) {
     return new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = fail; r.readAsDataURL(file); });
+  }
+
+  async function loadCompare() {
+    const c = await api('compareLatest');
+    $('cmpSection').hidden = !c;
+    if (!c) return;
+    const r = c.report;
+    $('cmpWhen').textContent = `${r.tasks.length} tasks on ${r.gpu || 'this machine'}, ${new Date(r.at * 1000).toLocaleString()}. Each agent ran alone in a fresh folder; tests it never saw decided.`;
+    const cell = (a, t) => { const x = r.results.find(x => x.agent === a && x.task === t); return x ? `<td class="${x.pass ? 'ok' : 'bad'}">${x.pass ? 'Pass' : 'Fail'} <span class="hint">${x.seconds}s</span></td>` : '<td></td>'; };
+    $('cmpTable').innerHTML = `<table class="cmp"><thead><tr><th>Task</th>${r.agents.map(a => `<th>${esc(a)}</th>`).join('')}</tr></thead><tbody>
+      ${r.tasks.map(t => `<tr><td>${esc(t)}</td>${r.agents.map(a => cell(a, t)).join('')}</tr>`).join('')}
+      <tr><th>Total</th>${r.agents.map(a => `<th>${r.totals[a].passed} of ${r.totals[a].of}</th>`).join('')}</tr></tbody></table>`;
   }
 
   async function loadNight() {
@@ -1138,6 +1150,14 @@
     $('improveBtn').addEventListener('click', () => openImprove($('improve').hidden));
     $('improveClose').addEventListener('click', () => openImprove(false));
     document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('improve').hidden) openImprove(false); });
+    $('shareBtn').addEventListener('click', async () => {
+      const r = await tryApi('benchShare');
+      if (r) $('shareOut').textContent = `Saved ${r.csv} and ${r.json}.`;
+    });
+    $('sendBtn').addEventListener('click', async () => {
+      const r = await tryApi('benchSend');
+      if (r) $('shareOut').textContent = 'Sent to the shared board.';
+    });
     $('benchBtn').addEventListener('click', () => api('benchMine', $('benchSkill').value, [], +$('benchTasks').value));
     const saveT = () => api('setTournament', { enabled: $('tEnabled').checked, only_fixes: $('tFixes').checked, size: +$('tSize').value }).then(refreshSoon);
     $('tEnabled').addEventListener('change', saveT);

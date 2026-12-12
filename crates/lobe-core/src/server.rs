@@ -214,3 +214,87 @@ pub async fn node(port: u16, token_file: std::path::PathBuf) -> Result<()> {
     axum::serve(listener, app).await?;
     Ok(())
 }
+
+/// `lobe board-server`: a shared leaderboard anyone can host.
+///   POST /submit        a submission from `lobe bench share --send`
+///   GET  /results.json  every model, per kind of work, median score
+///   GET  /              the same as a page
+/// Submissions are appended to `data` (one JSON per line).
+pub fn board_router(data: std::path::PathBuf) -> Router {
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let load = {
+        let data = data.clone();
+        move || -> Vec<Value> { std::fs::read_to_string(&data).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() }
+    };
+    let load2 = load.clone();
+    Router::new()
+        .route(
+            "/submit",
+            post(move |body: axum::body::Bytes| {
+                let data = data.clone();
+                let lock = lock.clone();
+                async move {
+                    if body.len() > 64 * 1024 {
+                        return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error": "too big"}))).into_response();
+                    }
+                    let mut v: Value = match serde_json::from_slice(&body) {
+                        Ok(v) => v,
+                        Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "not JSON"}))).into_response(),
+                    };
+                    if let Err(e) = crate::leaderboard::validate(&v) {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response();
+                    }
+                    v["received"] = json!(crate::now_secs() as u64);
+                    let _g = lock.lock().await;
+                    use std::io::Write;
+                    let ok = std::fs::OpenOptions::new().create(true).append(true).open(&data).and_then(|mut f| writeln!(f, "{v}"));
+                    match ok {
+                        Ok(_) => Json(json!({"ok": true, "rows": v["rows"].as_array().map(|r| r.len())})).into_response(),
+                        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+                    }
+                }
+            }),
+        )
+        .route("/results.json", get(move || async move { Json(json!({"results": crate::leaderboard::aggregate(&load())})) }))
+        .route(
+            "/",
+            get(move || async move {
+                let subs = load2();
+                let rows = crate::leaderboard::aggregate(&subs);
+                let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                let mut body = String::new();
+                let mut cat = String::new();
+                for r in &rows {
+                    let c = r["category"].as_str().unwrap_or("");
+                    if c != cat {
+                        if !cat.is_empty() {
+                            body += "</tbody></table>";
+                        }
+                        cat = c.to_string();
+                        body += &format!("<h2>{}</h2><table><thead><tr><th>Model</th><th>Median score</th><th>Runs</th><th>GPUs</th></tr></thead><tbody>", esc(c));
+                    }
+                    let gpus: Vec<String> = r["gpus"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(esc)).collect();
+                    body += &format!("<tr><td>{}</td><td>{:.1}</td><td>{}</td><td>{}</td></tr>", esc(r["model"].as_str().unwrap_or("")), r["median"].as_f64().unwrap_or(0.0), r["runs"], gpus.join(", "));
+                }
+                if !cat.is_empty() {
+                    body += "</tbody></table>";
+                }
+                if rows.is_empty() {
+                    body = "<p>No results yet. Send some with <code>lobe bench share --send</code>.</p>".into();
+                }
+                axum::response::Html(format!(
+                    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Local model leaderboard</title>\
+                     <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#1d1b16}}table{{border-collapse:collapse;width:100%}}th,td{{text-align:left;padding:.35rem .6rem;border-bottom:1px solid #ddd}}td:nth-child(2),td:nth-child(3){{font-variant-numeric:tabular-nums}}</style>\
+                     <h1>Local model leaderboard</h1><p>Scores from <code>lobe bench mine</code>: real tasks replayed on people's own machines. {} submissions.</p>{body}",
+                    subs.len()
+                ))
+            }),
+        )
+}
+
+pub async fn board_server(port: u16, data: std::path::PathBuf) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
+    println!("Leaderboard on http://0.0.0.0:{port}  (data: {})", data.display());
+    axum::serve(listener, board_router(data)).await?;
+    Ok(())
+}

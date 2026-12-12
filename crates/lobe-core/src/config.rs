@@ -465,6 +465,9 @@ pub struct Config {
     pub offline: bool,
     /// Other computers whose GPUs Lobe can use. Backends name theirs with `machine`.
     pub machines: Vec<MachineSpec>,
+    /// Where `lobe bench share --send` posts results: a board you or a
+    /// friend host with `lobe board-server`. Empty: nothing is sent.
+    pub leaderboard_url: String,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -497,6 +500,7 @@ impl Default for Config {
             parallel_steps: 2,
             offline: false,
             machines: vec![],
+            leaderboard_url: String::new(),
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
             mcp: vec![],

@@ -26,7 +26,7 @@ use lobe_core::hw::vram;
 use lobe_core::{localbench, Config, Engine};
 use std::collections::HashMap;
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const DEMO_CONFIG: &str = include_str!("../../../config/demo.config.json");
 const EXAMPLE_CONFIG: &str = include_str!("../../../config/lobe.config.example.json");
@@ -249,9 +249,21 @@ async fn real_main() -> Result<()> {
                 println!("\nAdd --apply to use these as {skill} skill scores for routing.");
             }
         }
+        "bench" if a.pos.first().map(String::as_str) == Some("share") => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            engine.monitor.refresh().await;
+            let r = lobe_core::leaderboard::share(&engine, a.pos.get(1).map(Path::new))?;
+            println!("For LocalBench:  {}\nTo submit:       {}", r["csv"].as_str().unwrap_or(""), r["json"].as_str().unwrap_or(""));
+            println!("{}", color("2", "Only model names, scores, your GPU and VRAM are in them: no task text, files or code."));
+            if a.flags.contains_key("send") {
+                let b = lobe_core::leaderboard::send(&engine, &r["submission"]).await?;
+                println!("Sent. {}", b);
+            }
+        }
         "bench" => {
             if a.pos.first().map(String::as_str) != Some("import") || a.pos.len() < 2 {
-                bail!("Usage: lobe bench import <results.json|results.csv>  or  lobe bench mine [--skill=code] [--models=a,b] [--tasks=6] [--apply]");
+                bail!("Usage: lobe bench import <results.json|results.csv>  |  lobe bench mine [--skill=code] [--models=a,b] [--tasks=6] [--apply]  |  lobe bench share [report.json] [--send]");
             }
             let cfg = load_cfg(&a)?;
             let r = localbench::import(Path::new(&a.pos[1]), &cfg.state_dir())?;
@@ -346,6 +358,43 @@ async fn real_main() -> Result<()> {
                 }
                 _ => bail!("Usage: lobe pack export [name] [--description=...] [--no-adapters]   |   lobe pack show|import <file.lobepack> [--yes]"),
             }
+        }
+        "compare" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            engine.start();
+            engine.monitor.refresh().await;
+            engine.refresh_availability().await;
+            let mut names = vec!["lobe".to_string()];
+            if let Some(w) = a.flags.get("with") {
+                names.extend(w.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty() && x != "lobe"));
+            }
+            let mut custom: Vec<&str> = a.flags.keys().filter_map(|k| k.strip_prefix("agent-")).collect();
+            custom.sort();
+            for k in custom {
+                if !names.iter().any(|n| n == k) {
+                    names.push(k.to_string());
+                }
+            }
+            let agents = names.iter().map(|n| lobe_core::compare::agent(n, a.flags.get(&format!("agent-{n}")).map(String::as_str))).collect::<Result<Vec<_>>>()?;
+            let mut tasks = lobe_core::compare::suite(a.flags.get("suite").map(Path::new))?;
+            if let Some(n) = a.flags.get("tasks").and_then(|n| n.parse::<usize>().ok()) {
+                tasks.truncate(n);
+            }
+            let minutes = a.flags.get("minutes").and_then(|m| m.parse().ok()).unwrap_or(15);
+            println!("{} task(s) × {}. Each runs alone in a fresh folder; hidden tests decide.\n", tasks.len(), names.join(", "));
+            let r = lobe_core::compare::compare(&engine, &agents, &tasks, minutes, |r| {
+                let mark = if r["pass"] == true { color("32", "pass") } else { color("31", "fail") };
+                println!("  {:<12} {:<16} {mark} {}s", r["agent"].as_str().unwrap_or(""), r["task"].as_str().unwrap_or(""), r["seconds"]);
+            })
+            .await?;
+            println!("\n{}", lobe_core::compare::markdown(&r));
+            println!("{}", color("2", &format!("Saved to {}", engine.cfg.read().unwrap().state_dir().join("compare").display())));
+        }
+        "board-server" => {
+            let port = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7890);
+            let data = a.flags.get("data").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("leaderboard.jsonl"));
+            lobe_core::server::board_server(port, data).await?;
         }
         "node" => {
             let port: u16 = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7880);
@@ -459,6 +508,10 @@ async fn real_main() -> Result<()> {
   lobe setup                      find your GPU, pick models that fit, download them, write the config
   lobe node [--port=7880]         run on another computer to lend its GPU to your main Lobe
   lobe pack export|show|import    share your setup (lineup, scores, lessons, commands, brief, adapters)
+  lobe compare [--with=aider,opencode] [--agent-NAME='cmd {{task}}'] [--suite=dir] [--tasks=N] [--minutes=15]
+                                  the same tasks through Lobe and other agents; hidden tests decide
+  lobe bench share [--send]       your leaderboard as a LocalBench CSV and a submission (no task text or code)
+  lobe board-server [--port=7890] [--data=leaderboard.jsonl]   host a shared leaderboard
   lobe init [--preset=3090]       create lobe.config.json here
   lobe models                     list models with VRAM estimates
   lobe fit <model> [--ctx=N]      will it fit? longest context that fits

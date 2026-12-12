@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest",
 ];
 
 /// How to start a run.
@@ -441,6 +441,23 @@ impl Engine {
             "packExport" => {
                 let o = args.get(2).cloned().unwrap_or(json!({}));
                 crate::pack::export(self, &s(0), &s(1), crate::pack::Parts::from_json(&o))
+            }
+            "benchShare" => crate::leaderboard::share(self, None),
+            "benchSend" => {
+                let r = crate::leaderboard::share(self, None)?;
+                crate::leaderboard::send(self, &r["submission"]).await
+            }
+            "compareLatest" => {
+                let dir = self.cfg.read().unwrap().state_dir().join("compare");
+                let mut f: Vec<_> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+                f.sort();
+                match f.last() {
+                    Some(p) => {
+                        let r: Value = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+                        Ok(json!({"report": r, "markdown": crate::compare::markdown(&r)}))
+                    }
+                    None => Ok(Value::Null),
+                }
             }
             "packPreview" => crate::pack::preview(std::path::Path::new(&s(0))),
             "packImport" => {

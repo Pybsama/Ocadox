@@ -42,6 +42,13 @@ impl Monitor {
         self.last.lock().unwrap().clone()
     }
 
+    /// Take a sample now and keep it, for one-shot commands with no monitor loop.
+    pub async fn refresh(&self) -> Value {
+        let s = self.sample().await;
+        *self.last.lock().unwrap() = s.clone();
+        s
+    }
+
     pub async fn sample(&self) -> Value {
         let load: f64 = std::fs::read_to_string("/proc/loadavg")
             .ok()

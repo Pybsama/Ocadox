@@ -478,3 +478,7 @@ label.btn[hidden] { display: none; }
 #packForm input[type="text"] { width: 100%; background: var(--field); color: var(--bone); border: 1px solid var(--rule); padding: 6px var(--s2); font: inherit; font-size: var(--t-s); }
 .pack-card { border: 1px solid var(--rule-strong); padding: var(--s2) var(--s3); margin-top: var(--s2); }
 .pack-card p { margin: 2px 0; }
+table.cmp { border-collapse: collapse; width: 100%; font-size: var(--t-s); margin: var(--s2) 0; }
+table.cmp th, table.cmp td { text-align: left; padding: 4px var(--s2); border-bottom: 1px solid var(--rule); }
+table.cmp td.ok { color: var(--hot-1); }
+table.cmp td.bad { color: var(--bone-dim); }
