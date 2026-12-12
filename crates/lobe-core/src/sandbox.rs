@@ -234,7 +234,7 @@ impl Sandbox {
                 v.extend([sb.docker_image.clone(), s("bash"), s("-lc"), s(command)]);
                 v
             }
-            _ => vec![s("bash"), s("-lc"), s(command)],
+            _ => proc::shell(command),
         };
         (proc::run(&self.gov.wrap(argv), Some(&root), Duration::from_secs(timeout_secs)).await, false)
     }

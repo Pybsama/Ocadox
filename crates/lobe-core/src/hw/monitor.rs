@@ -18,10 +18,7 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn new(watch: Vec<String>, demo: bool) -> Self {
-        let cpu_count = std::fs::read_to_string("/proc/cpuinfo")
-            .map(|s| s.lines().filter(|l| l.starts_with("processor")).count())
-            .unwrap_or(1)
-            .max(1);
+        let cpu_count = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         Self { last: Mutex::new(json!({})), watch: Mutex::new(watch), demo, has_smi: proc::which("nvidia-smi").is_some(), cpu_count }
     }
 
@@ -57,7 +54,7 @@ impl Monitor {
             "cpu_count": self.cpu_count,
             "ram_used_gb": used,
             "ram_total_gb": total,
-            "busy_processes": self.busy(),
+            "busy_processes": self.busy().await,
             "gpu_apps": self.gpu_apps().await,
         })
     }
@@ -122,25 +119,17 @@ impl Monitor {
     }
 
     /// Which of the watched process names are running right now.
-    fn busy(&self) -> Vec<String> {
+    async fn busy(&self) -> Vec<String> {
         let want: Vec<String> = self.watch.lock().unwrap().iter().map(|s| s.to_lowercase()).collect();
         if want.is_empty() {
             return vec![];
         }
+        let names = process_names().await;
         let mut found = std::collections::BTreeSet::new();
-        if let Ok(rd) = std::fs::read_dir("/proc") {
-            for e in rd.flatten() {
-                let name = e.file_name();
-                if !name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
-                    continue;
-                }
-                if let Ok(comm) = std::fs::read_to_string(e.path().join("comm")) {
-                    let comm = comm.trim().to_lowercase();
-                    for w in &want {
-                        if !comm.is_empty() && comm.contains(w.as_str()) {
-                            found.insert(w.clone());
-                        }
-                    }
+        for n in &names {
+            for w in &want {
+                if !n.is_empty() && n.contains(w.as_str()) {
+                    found.insert(w.clone());
                 }
             }
         }
@@ -148,6 +137,27 @@ impl Monitor {
     }
 }
 
+/// Lowercased names of running processes.
+async fn process_names() -> Vec<String> {
+    if cfg!(windows) {
+        let r = proc::run_str(&["tasklist", "/FO", "CSV", "/NH"], None, 10).await;
+        return r.out.lines().filter_map(|l| l.split(',').next()).map(|n| n.trim_matches('"').to_lowercase()).collect();
+    }
+    let mut out = vec![];
+    if let Ok(rd) = std::fs::read_dir("/proc") {
+        for e in rd.flatten() {
+            if !e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(comm) = std::fs::read_to_string(e.path().join("comm")) {
+                out.push(comm.trim().to_lowercase());
+            }
+        }
+    }
+    out
+}
+
+/// (used, total) GB. Linux reads /proc/meminfo; elsewhere it reports zeros and the UI shows a dash.
 fn ram() -> (f64, f64) {
     let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let get = |key: &str| {

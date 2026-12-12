@@ -146,14 +146,15 @@ pub fn project_files(dir: &Path) -> Vec<String> {
     out
 }
 
-fn rel_of<'a>(root: &str, p: &'a str) -> &'a str {
-    p.strip_prefix(&format!("{}/", root.trim_end_matches('/'))).unwrap_or(p)
+/// `p` relative to `root`, always with forward slashes.
+pub fn rel_of(root: &str, p: &str) -> String {
+    Path::new(p).strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.to_string())
 }
 
 fn list_files(root: &str, rel: &str) -> Result<String, String> {
     let dir = resolve(root, if rel.is_empty() { "." } else { rel })?;
     let files = project_files(&dir);
-    let list: Vec<&str> = files.iter().map(|f| rel_of(root, f)).collect();
+    let list: Vec<String> = files.iter().map(|f| rel_of(root, f)).collect();
     if list.is_empty() {
         return Ok("(empty)".into());
     }
@@ -186,7 +187,8 @@ async fn search(root: &str, pattern: &str, rel: &str) -> Result<String, String> 
     if proc::which("rg").is_some() {
         let d = dir.to_string_lossy().into_owned();
         let r = proc::run_str(&["rg", "-n", "--max-count", "20", "-g", "!.lobe", "-e", pattern, &d], None, 20).await;
-        let out = r.out.replace(&format!("{}/", root.trim_end_matches('/')), "");
+        let r_root = root.trim_end_matches(['/', '\\']);
+        let out = r.out.replace(&format!("{r_root}/"), "").replace(&format!("{r_root}\\"), "");
         return Ok(if out.trim().is_empty() { "No matches.".into() } else { out });
     }
     let re = regex::Regex::new(pattern).map_err(|e| format!("Bad pattern: {e}"))?;

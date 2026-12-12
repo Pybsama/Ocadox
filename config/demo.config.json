@@ -18,6 +18,6 @@
   "routing": "scores",
   "governor": { "vram_budget_gb": 23, "max_concurrency": 1, "temp_limit_c": 83, "pause_when_running": [] },
   "sandbox": { "mode": "none", "approval": "ask", "worktrees": true, "network": false },
-  "checker": { "commands": ["test -f lobe-demo/NOTES.md || (echo 'lobe-demo/NOTES.md is missing' && exit 1)"], "max_retries": 2 },
+  "checker": { "commands": ["git ls-files --error-unmatch lobe-demo/NOTES.md"], "max_retries": 2 },
   "max_turns": 8
 }

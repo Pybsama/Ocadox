@@ -67,6 +67,20 @@ lobe run "add a greeting module" --demo
 
 ## Desktop app (Tauri)
 
+### Windows
+
+Install once: [Rust](https://rustup.rs) (the default MSVC toolchain), the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++", and [Git for Windows](https://git-scm.com/download/win). WebView2 is already part of Windows 10 and 11. Then, in PowerShell:
+
+```powershell
+git clone https://github.com/kennethyork/Lobe.git
+cd Lobe
+cargo run -p lobe-app -- --demo
+```
+
+On Windows, agent commands run in Git Bash if it's installed, otherwise in PowerShell. The bubblewrap sandbox and the CPU/RAM caps for commands are Linux-only; use `"mode": "docker"` (Docker Desktop) for isolation on Windows.
+
+### Linux
+
 On Debian or Ubuntu, install Tauri's system libraries once:
 
 ```bash
@@ -78,7 +92,7 @@ Then:
 ```bash
 cargo run -p lobe-app -- --demo                          # try it
 cargo run -p lobe-app -- --workspace=/path/to/repo       # real use, with lobe.config.json in the repo or ~/.config/lobe/
-cargo install tauri-cli --version "^2" && cargo tauri build   # .deb and AppImage in target/release/bundle/
+cargo install tauri-cli --version "^2"; cargo tauri build   # installers in target/release/bundle/ (.deb/AppImage on Linux, .msi/.exe on Windows)
 ```
 
 ## Set up your models

@@ -26,3 +26,24 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
       - name: Build desktop app
         run: cargo build -p lobe-app
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build CLI and desktop app
+        run: cargo build -p lobe-cli -p lobe-app
+      - name: Demo run in the terminal
+        shell: pwsh
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+          New-Item -ItemType Directory demo | Out-Null
+          Set-Location demo
+          git init -q
+          Set-Content README.md "demo"
+          git add .
+          git commit -qm init
+          ..\target\debug\lobe.exe run "add a greeting module" --demo --yes

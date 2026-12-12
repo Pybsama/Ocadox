@@ -26,10 +26,9 @@ fn patterns() -> Vec<(&'static [&'static str], Regex)> {
 pub fn build(root: &str, max_chars: usize) -> String {
     let pats = patterns();
     let files = project_files(Path::new(root));
-    let prefix = format!("{}/", root.trim_end_matches('/'));
     let mut lines = vec![];
     for f in &files {
-        let rel = f.strip_prefix(&prefix).unwrap_or(f);
+        let rel = crate::tools::rel_of(root, f);
         let ext = Path::new(f).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let mut syms = BTreeSet::new();
         let mut order = vec![];

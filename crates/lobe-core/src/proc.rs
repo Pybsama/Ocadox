@@ -72,12 +72,28 @@ fn clip(mut s: String) -> String {
 
 /// Find an executable on PATH.
 pub fn which(bin: &str) -> Option<String> {
-    let path = std::env::var("PATH").ok()?;
-    for dir in path.split(':') {
-        let p = std::path::Path::new(dir).join(bin);
-        if p.is_file() {
-            return Some(p.to_string_lossy().into_owned());
+    let path = std::env::var_os("PATH")?;
+    let exts: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd", ".bat"] } else { &[""] };
+    for dir in std::env::split_paths(&path) {
+        for ext in exts {
+            let p = dir.join(format!("{bin}{ext}"));
+            if p.is_file() {
+                return Some(p.to_string_lossy().into_owned());
+            }
         }
     }
     None
+}
+
+/// The shell agent commands run in: bash on Linux and macOS; on Windows, Git
+/// Bash if it's installed, otherwise PowerShell.
+pub fn shell(command: &str) -> Vec<String> {
+    if cfg!(windows) {
+        let git_bash = r"C:\Program Files\Git\bin\bash.exe";
+        if let Some(b) = which("bash").or_else(|| std::path::Path::new(git_bash).is_file().then(|| git_bash.to_string())) {
+            return vec![b, "-lc".into(), command.into()];
+        }
+        return vec!["powershell".into(), "-NoProfile".into(), "-Command".into(), command.into()];
+    }
+    vec!["bash".into(), "-lc".into(), command.into()]
 }

@@ -191,8 +191,8 @@ impl Default for Config {
 impl Config {
     /// Explicit path, ./lobe.config.json, or ~/.config/lobe/config.json.
     pub fn find(explicit: Option<&str>) -> Option<PathBuf> {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let xdg = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{home}/.config"));
+        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+        let xdg = std::env::var("XDG_CONFIG_HOME").or_else(|_| std::env::var("APPDATA")).unwrap_or_else(|_| format!("{home}/.config"));
         let mut c: Vec<PathBuf> = vec![];
         if let Some(e) = explicit {
             c.push(e.into());
