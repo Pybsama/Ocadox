@@ -3,6 +3,7 @@ name = "lobe-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Lobe's engine: a brain that routes coding work across local models, with VRAM-aware scheduling and hardware limits."
 
 [dependencies]

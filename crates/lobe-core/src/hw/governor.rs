@@ -108,7 +108,13 @@ impl Governor {
     }
 
     pub fn release(&self) {
-        let _ = self.in_flight.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(v.saturating_sub(1)));
+        let mut cur = self.in_flight.load(Ordering::SeqCst);
+        while cur > 0 {
+            match self.in_flight.compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     /// Wrap an agent command so it runs under CPU and memory caps.
