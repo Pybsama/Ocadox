@@ -437,7 +437,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
         // Fold in the steps that ran alongside, after the main step's checkpoint below.
         let mut folded: Vec<(Step, Option<String>)> = vec![];
         for r in side_results {
-            match r {
+            match r.map_err(|b| *b) {
                 Ok((s, patch)) => folded.push((s, Some(patch))),
                 Err((s, e)) if e.downcast_ref::<Stopped>().is_some() || e.downcast_ref::<crate::guard::OverBudget>().is_some() => {
                     run.board.lock().unwrap().set_step(s);
@@ -564,7 +564,7 @@ fn partners(engine: &Arc<Engine>, run: &Arc<Run>, main: &Step, main_model: &str,
 
 /// One step in its own worktree, alongside the main one. Returns the step
 /// and its changes as a patch against the run's current state.
-async fn side_step(engine: &Arc<Engine>, run: &Arc<Run>, mut step: Step, route: crate::router::Route) -> std::result::Result<(Step, String), (Step, anyhow::Error)> {
+async fn side_step(engine: &Arc<Engine>, run: &Arc<Run>, mut step: Step, route: crate::router::Route) -> std::result::Result<(Step, String), Box<(Step, anyhow::Error)>> {
     engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": step.id, "kind": step.kind, "model": route.model, "reason": format!("{} (in parallel)", route.reason), "candidates": route.candidates}));
     step.model = Some(route.model.clone());
     step.adapter = route.adapter.clone();
@@ -573,7 +573,7 @@ async fn side_step(engine: &Arc<Engine>, run: &Arc<Run>, mut step: Step, route: 
     run.board.lock().unwrap().set_step(step.clone());
     let sandbox = match run.sandbox.child(&format!("{}-par", step.id)).await {
         Ok(s) => s,
-        Err(e) => return Err((step, e)),
+        Err(e) => return Err(Box::new((step, e))),
     };
     let mut child = Run::new(run.id.clone(), run.task.clone(), sandbox, engine.bus.clone(), true);
     child.pins = run.pins.clone();
@@ -628,7 +628,7 @@ async fn side_step(engine: &Arc<Engine>, run: &Arc<Run>, mut step: Step, route: 
             step.summary = Some(summary);
             Ok((step, patch))
         }
-        Err(e) => Err((step, e)),
+        Err(e) => Err(Box::new((step, e))),
     }
 }
 
