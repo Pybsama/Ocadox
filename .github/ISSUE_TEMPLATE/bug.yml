@@ -1,0 +1,22 @@
+name: Bug report
+description: Something isn't working
+body:
+  - type: textarea
+    id: what
+    attributes: { label: What happened, description: What you did, what you expected, and what you got instead. }
+    validations: { required: true }
+  - type: input
+    id: gpu
+    attributes: { label: GPU and VRAM, placeholder: "RTX 3090, 24 GB" }
+  - type: input
+    id: backend
+    attributes: { label: Backend and version, placeholder: "llama.cpp b5000 via llama-swap / Ollama 0.x" }
+  - type: input
+    id: models
+    attributes: { label: Models and quants involved }
+  - type: input
+    id: os
+    attributes: { label: OS and PHP version, placeholder: "Debian 12, PHP 8.4" }
+  - type: textarea
+    id: config
+    attributes: { label: Relevant part of lobe.config.json, render: json }

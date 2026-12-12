@@ -1,0 +1,201 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Lobe\Bench\LocalBench;
+use Lobe\Bus;
+use Lobe\Config;
+use Lobe\Engine;
+use Lobe\Hw\VramEstimator;
+use Lobe\Loop;
+use Lobe\Sandbox;
+use Lobe\Web\Server;
+
+$root = dirname(__DIR__);
+require is_file("$root/vendor/autoload.php") ? "$root/vendor/autoload.php" : "$root/src/autoload.php";
+
+$argv0 = array_shift($argv);
+$cmd = array_shift($argv) ?? 'help';
+$flags = [];
+$args = [];
+foreach ($argv as $a) {
+    if (preg_match('/^--([\w-]+)(?:=(.*))?$/', $a, $m)) {
+        $flags[$m[1]] = $m[2] ?? true;
+    } else {
+        $args[] = $a;
+    }
+}
+
+$c = fn(string $code, string $s) => (getenv('NO_COLOR') || !stream_isatty(STDOUT)) ? $s : "\e[{$code}m$s\e[0m";
+
+function loadCfg(array $flags, string $root): Config
+{
+    $ws = isset($flags['workspace']) ? ['workspace' => (string) $flags['workspace']] : [];
+    if (isset($flags['demo'])) {
+        return Config::load("$root/config/demo.config.json", $ws + ['workspace' => getcwd()]);
+    }
+    $path = Config::find(is_string($flags['config'] ?? null) ? $flags['config'] : null);
+    if ($path === null) {
+        fwrite(STDERR, "No lobe.config.json found. Run `lobe init` to create one, or add --demo to try it without models.\n");
+        exit(1);
+    }
+    return Config::load($path, $ws);
+}
+
+switch ($cmd) {
+    case 'init':
+        $target = getcwd() . '/lobe.config.json';
+        if (is_file($target) && !isset($flags['force'])) {
+            fwrite(STDERR, "lobe.config.json already exists. Use --force to overwrite it.\n");
+            exit(1);
+        }
+        copy("$root/config/lobe.config.example.json", $target);
+        echo "Created lobe.config.json. Edit the backends and models to match what you run, then try `lobe models`.\n";
+        break;
+
+    case 'models':
+        $cfg = loadCfg($flags, $root);
+        $budget = (float) $cfg->data['governor']['vram_budget_gb'];
+        printf("%-16s %-8s %7s %7s %7s  %-5s %s\n", 'model', 'ctx', 'weights', 'kv', 'total', 'fits', 'skills');
+        foreach ($cfg->data['models'] as $m) {
+            $e = VramEstimator::estimate($m);
+            $skills = implode(' ', array_map(fn($k, $v) => "$k:$v", array_keys($m['skills']), $m['skills']));
+            printf("%-16s %-8d %6.1fG %6.1fG %6.1fG  %-5s %s%s\n", $m['id'], $m['ctx'], $e['weights'], $e['kv'], $e['total'], $e['total'] <= $budget ? 'yes' : $c('31', 'no'), $skills, !empty($m['resident']) ? '  (always loaded)' : '');
+        }
+        echo "\nVRAM budget: {$budget} GB. KV estimates marked exact only when layers, kv_heads and head_dim are set.\n";
+        break;
+
+    case 'fit':
+        $cfg = loadCfg($flags, $root);
+        $m = $cfg->model($args[0] ?? throw new InvalidArgumentException('Usage: lobe fit <model-id> [--ctx=N]'));
+        $ctx = isset($flags['ctx']) ? (int) $flags['ctx'] : null;
+        $e = VramEstimator::estimate($m, $ctx);
+        $budget = (float) $cfg->data['governor']['vram_budget_gb'];
+        printf("%s at %d tokens: %.1f GB weights + %.1f GB KV cache + %.1f GB overhead = %.1f GB (%s)\n", $m['id'], $ctx ?? $m['ctx'], $e['weights'], $e['kv'], $e['overhead'], $e['total'], $e['exact'] ? 'exact KV' : 'estimated KV');
+        printf("Longest context that fits in %.1f GB: %d tokens\n", $budget, VramEstimator::maxContext($m, $budget));
+        break;
+
+    case 'route':
+        $cfg = loadCfg($flags, $root);
+        $engine = new Engine($cfg, isset($flags['demo']));
+        foreach ($args ?: Config::SKILLS as $skill) {
+            $r = $engine->router->route($skill);
+            printf("%-7s → %s%s  (%s)\n", $skill, $r['model'], $r['adapter'] ? "+{$r['adapter']}" : '', $r['reason']);
+        }
+        break;
+
+    case 'bench':
+        if (($args[0] ?? '') !== 'import' || !isset($args[1])) {
+            fwrite(STDERR, "Usage: lobe bench import <results.json|results.csv>\n");
+            exit(1);
+        }
+        $cfg = loadCfg($flags, $root);
+        $r = LocalBench::import($args[1], $cfg->stateDir());
+        echo "Imported {$r['rows']} rows into " . $cfg->stateDir() . "/scores.json\n";
+        foreach ($r['scores'] as $model => $s) {
+            echo "  $model: " . json_encode($s['skills'] ?? []) . "\n";
+        }
+        if ($r['unmapped']) {
+            echo "Categories with no matching skill (ignored): " . implode(', ', $r['unmapped']) . "\n";
+        }
+        break;
+
+    case 'serve':
+        $cfg = loadCfg($flags, $root);
+        $engine = new Engine($cfg, isset($flags['demo']));
+        $server = new Server($engine, "$root/ui", (int) ($flags['port'] ?? 7878));
+        $engine->start();
+        echo "Lobe is running in browser mode.\nOpen: " . $c('1', $server->url()) . "\nWorkspace: {$cfg->data['workspace']}\nPress Ctrl+C to stop.\n";
+        while (true) {
+            Loop::tick();
+            usleep(3000);
+        }
+
+    case 'run':
+        $task = implode(' ', $args);
+        if ($task === '') {
+            fwrite(STDERR, "Usage: lobe run \"what to build\" [--demo] [--yes]\n");
+            exit(1);
+        }
+        $cfg = loadCfg($flags, $root);
+        $engine = new Engine($cfg, isset($flags['demo']));
+        $yes = isset($flags['yes']);
+        $current = null;
+        Bus::on(function (array $e) use (&$current, $c, $yes): void {
+            switch ($e['type']) {
+                case 'route':
+                    echo "\n" . $c('35', "◆ {$e['stepId']} → {$e['model']}") . $c('2', "  {$e['reason']}") . "\n";
+                    break;
+                case 'step':
+                    if (in_array($e['step']['status'], ['done', 'failed'], true)) {
+                        $mark = $e['step']['status'] === 'done' ? $c('32', '✓') : $c('31', '✗');
+                        echo "\n$mark {$e['step']['id']}: " . ($e['step']['summary'] ?? '') . "\n";
+                    }
+                    break;
+                case 'tool':
+                    echo $c('36', "  · {$e['tool']} ") . $c('2', substr(json_encode($e['args']), 0, 90)) . ($e['ok'] ? '' : $c('31', ' failed')) . "\n";
+                    break;
+                case 'repair':
+                    echo $c('33', "  ↺ repaired a bad reply from {$e['model']}: {$e['error']}") . "\n";
+                    break;
+                case 'model':
+                    echo $c('2', "  [{$e['id']} {$e['state']}" . (isset($e['gb']) ? sprintf(' %.1f GB', $e['gb']) : '') . ']') . "\n";
+                    break;
+                case 'check':
+                    echo ($e['ok'] ? $c('32', '  check passed: ') : $c('31', '  check failed: ')) . $e['command'] . "\n";
+                    break;
+                case 'note':
+                    echo $c('2', "  note: {$e['text']}") . "\n";
+                    break;
+                case 'governor':
+                    echo $c('33', $e['paused'] ? '  paused: ' . implode(', ', $e['reasons']) : '  resumed') . "\n";
+                    break;
+                case 'approval':
+                    if ($yes) {
+                        Sandbox::answer($e['id'], true);
+                        break;
+                    }
+                    echo $c('33', "\n  Allow command? ") . $e['command'] . ' [y/N/a=always] ';
+                    $ans = strtolower(trim((string) fgets(STDIN)));
+                    Sandbox::answer($e['id'], in_array($ans, ['y', 'yes', 'a'], true), $ans === 'a');
+                    break;
+                case 'run':
+                    echo "\n" . $c('1', "Run {$e['state']}") . (!empty($e['detail']) ? ": {$e['detail']}" : '') . "\n";
+                    break;
+                case 'log':
+                    if ($e['level'] !== 'info') {
+                        echo $c('33', "  {$e['level']}: {$e['text']}") . "\n";
+                    }
+                    break;
+            }
+        });
+        $engine->start();
+        $runId = $engine->startRun($task)['runId'];
+        $run = $engine->runs[$runId];
+        while (!in_array($run->state, ['done', 'failed', 'stopped'], true)) {
+            Loop::tick();
+            usleep(2000);
+        }
+        if ($run->sandbox->isWorktree) {
+            echo "\nChanges are on branch {$run->sandbox->branch}. Review with `git diff HEAD...{$run->sandbox->branch}`, merge with `git merge --squash {$run->sandbox->branch}`.\n";
+        }
+        exit($run->state === 'done' ? 0 : 1);
+
+    default:
+        echo <<<TXT
+        Lobe: a local-model brain that splits work across specialist models.
+
+          lobe init                       create lobe.config.json here
+          lobe models                     list models with VRAM estimates
+          lobe fit <model> [--ctx=N]      will it fit? longest context that fits
+          lobe route [skill...]           show which model each skill goes to
+          lobe bench import <file>        import LocalBench results as skill scores
+          lobe run "task" [--yes]         run a task in the terminal
+          lobe serve [--port=7878]        open the UI in your browser
+
+          Add --demo to any command to try it with a simulated GPU and scripted models.
+          Desktop app: php app.php [--demo]
+
+        TXT;
+}

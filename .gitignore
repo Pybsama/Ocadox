@@ -1,0 +1,6 @@
+/vendor/
+/.lobe/
+/build/
+/lobe.config.json
+composer.lock
+.phpunit.cache

@@ -1,0 +1,23 @@
+{
+  "_comment": "Demo mode: a simulated RTX 3090 and scripted models. Nothing here talks to a real GPU.",
+  "backends": [
+    { "id": "sim", "kind": "mock", "url": "mock://" }
+  ],
+  "models": [
+    { "id": "brain-7b", "backend": "sim", "model": "planner-7b", "params_b": 7, "file_gb": 4.4, "ctx": 8192, "kv_bits": 8, "resident": true, "tok_s": 70,
+      "skills": { "plan": 80, "reason": 58, "fast": 55 } },
+    { "id": "coder-24b", "backend": "sim", "model": "coder-24b", "params_b": 24, "file_gb": 12.5, "ctx": 16384, "kv_bits": 8, "tok_s": 34,
+      "skills": { "code": 86, "reason": 61 } },
+    { "id": "reasoner-14b", "backend": "sim", "model": "reasoner-14b", "params_b": 14, "file_gb": 9.0, "ctx": 16384, "kv_bits": 8, "tok_s": 48,
+      "skills": { "reason": 83, "code": 64, "plan": 71 } },
+    { "id": "eyes-7b", "backend": "sim", "model": "vision-7b", "params_b": 7, "file_gb": 5.1, "ctx": 8192, "vision": true, "tok_s": 55,
+      "skills": { "vision": 79 } },
+    { "id": "quick-1.5b", "backend": "sim", "model": "quick-1.5b", "params_b": 1.5, "file_gb": 1.1, "ctx": 8192, "resident": true, "tok_s": 140,
+      "skills": { "fast": 72 } }
+  ],
+  "routing": "scores",
+  "governor": { "vram_budget_gb": 23, "max_concurrency": 1, "temp_limit_c": 83, "pause_when_running": [] },
+  "sandbox": { "mode": "none", "approval": "ask", "worktrees": true, "network": false },
+  "checker": { "commands": ["test -f lobe-demo/NOTES.md || (echo 'lobe-demo/NOTES.md is missing' && exit 1)"], "max_retries": 2 },
+  "max_turns": 8
+}

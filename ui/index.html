@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lobe</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="wordmark">lobe</span>
+      <span class="workspace" id="workspace" title="Project folder"></span>
+      <span class="demo-tag" id="demoTag" hidden>Demo: simulated GPU and models</span>
+    </div>
+    <div class="vitals" id="vitals" aria-live="polite">
+      <div class="vital vital-vram">
+        <span class="vital-label">VRAM</span>
+        <span class="vital-value" id="vVram">–</span>
+        <span class="vram-bar" aria-hidden="true"><span id="vVramFill"></span><span id="vVramModels"></span></span>
+      </div>
+      <div class="vital"><span class="vital-label">GPU</span><span class="vital-value" id="vGpu">–</span></div>
+      <div class="vital"><span class="vital-label">Power</span><span class="vital-value" id="vPower">–</span></div>
+      <div class="vital"><span class="vital-label">CPU</span><span class="vital-value" id="vCpu">–</span></div>
+      <div class="vital"><span class="vital-label">RAM</span><span class="vital-value" id="vRam">–</span></div>
+    </div>
+    <div class="top-actions">
+      <button class="btn btn-quiet" id="pauseBtn" type="button">Pause models</button>
+      <button class="btn btn-quiet" id="limitsBtn" type="button" aria-expanded="false" aria-controls="limits">Limits</button>
+    </div>
+  </header>
+
+  <div class="paused-banner" id="pausedBanner" hidden></div>
+
+  <main class="layout">
+    <section class="col col-run" aria-labelledby="runHeading">
+      <h2 id="runHeading" class="col-title">Run</h2>
+      <div id="runEmpty" class="empty">
+        <p>Describe what you want built below. The brain splits it into steps and hands each one to the model that's best at it.</p>
+      </div>
+      <div id="runBody" hidden>
+        <p class="run-task" id="runTask"></p>
+        <p class="run-state" id="runState"></p>
+        <ol class="steps" id="steps"></ol>
+        <div class="run-finished" id="runFinished" hidden>
+          <p id="runFinishedText"></p>
+          <button class="btn btn-hot" id="reviewBtn" type="button">Review changes</button>
+        </div>
+        <h3 class="sub-title">Activity</h3>
+        <ul class="activity" id="activity"></ul>
+      </div>
+    </section>
+
+    <section class="col col-scan" aria-label="Brain scan">
+      <div class="scan-wrap" id="scanView">
+        <canvas id="scan" role="img" aria-label="Brain scan of model activity"></canvas>
+        <div class="scan-corner scan-tl" id="scanActive"></div>
+        <div class="scan-corner scan-bl" id="scanRouting"></div>
+        <div class="scan-legend" aria-hidden="true">
+          <span class="legend-ramp"></span>
+          <span>idle in VRAM</span><span>working</span>
+        </div>
+      </div>
+      <div class="stream" id="streamBox" hidden>
+        <div class="stream-head" id="streamHead"></div>
+        <pre class="stream-text" id="streamText"></pre>
+      </div>
+      <div class="changes" id="changesView" hidden>
+        <div class="changes-head">
+          <h2 class="col-title">Changes</h2>
+          <div class="changes-actions">
+            <button class="btn btn-hot" id="mergeBtn" type="button">Merge into project</button>
+            <button class="btn" id="undoBtn" type="button">Undo last step</button>
+            <button class="btn btn-danger" id="discardBtn" type="button">Discard run</button>
+            <button class="btn btn-quiet" id="backBtn" type="button">Back to scan</button>
+          </div>
+        </div>
+        <p class="changes-note" id="changesNote"></p>
+        <div class="diff" id="diff"></div>
+      </div>
+    </section>
+
+    <section class="col col-lobes" aria-labelledby="lobesHeading">
+      <h2 id="lobesHeading" class="col-title">Lobes</h2>
+      <div class="routing" role="radiogroup" aria-label="How steps are routed">
+        <button type="button" role="radio" data-mode="rules">Rules</button>
+        <button type="button" role="radio" data-mode="scores">Scores</button>
+        <button type="button" role="radio" data-mode="learned">Learned</button>
+      </div>
+      <p class="routing-help" id="routingHelp"></p>
+      <ul class="lobes" id="lobes"></ul>
+      <h3 class="sub-title">Pins</h3>
+      <p class="hint">Always send a kind of step to one model.</p>
+      <div class="pins" id="pins"></div>
+    </section>
+  </main>
+
+  <aside class="limits" id="limits" hidden aria-labelledby="limitsTitle">
+    <div class="limits-head">
+      <h2 class="col-title" id="limitsTitle">Limits</h2>
+      <button class="btn btn-quiet" id="limitsClose" type="button">Close</button>
+    </div>
+    <form id="limitsForm">
+      <label class="field">
+        <span>VRAM budget <output id="oVram"></output></span>
+        <input type="range" name="vram_budget_gb" min="2" max="48" step="0.5">
+        <small>The scheduler never loads past this. Models swap in and out to stay under it.</small>
+      </label>
+      <label class="field">
+        <span>GPU power cap <output id="oPower"></output></span>
+        <input type="range" name="gpu_power_limit_w" min="0" max="450" step="10">
+        <small>0 means no cap. Setting a cap needs root (nvidia-smi -pl).</small>
+      </label>
+      <label class="field">
+        <span>Pause above <output id="oTemp"></output></span>
+        <input type="range" name="temp_limit_c" min="60" max="95" step="1">
+        <small>New model work waits while the GPU is hotter than this.</small>
+      </label>
+      <label class="field">
+        <span>CPU for agent commands <output id="oCpu"></output></span>
+        <input type="range" name="cpu_quota_pct" min="0" max="3200" step="50">
+        <small>Percent of one core. 0 means no cap. Uses a systemd user scope.</small>
+      </label>
+      <label class="field">
+        <span>RAM for agent commands <output id="oRam"></output></span>
+        <input type="range" name="ram_max_gb" min="0" max="128" step="1">
+        <small>0 means no cap.</small>
+      </label>
+      <label class="field">
+        <span>Model requests at once <output id="oConc"></output></span>
+        <input type="range" name="max_concurrency" min="1" max="4" step="1">
+      </label>
+      <label class="field">
+        <span>Pause while these are running</span>
+        <input type="text" name="pause_when_running" placeholder="steam, blender, obs">
+        <small>Process names, separated by commas. Handy for games and renders.</small>
+      </label>
+      <button class="btn btn-hot" type="submit">Save limits</button>
+    </form>
+  </aside>
+
+  <footer class="composer">
+    <div class="approval" id="approval" hidden role="alertdialog" aria-labelledby="approvalTitle">
+      <p id="approvalTitle">An agent wants to run a command:</p>
+      <code id="approvalCmd"></code>
+      <div class="approval-actions">
+        <button class="btn btn-hot" id="allowBtn" type="button">Allow</button>
+        <button class="btn" id="alwaysBtn" type="button">Always allow</button>
+        <button class="btn btn-danger" id="denyBtn" type="button">Deny</button>
+      </div>
+    </div>
+    <form class="prompt" id="promptForm">
+      <label for="task" class="visually-hidden">Task</label>
+      <textarea id="task" rows="2" placeholder="What should the brain build?"></textarea>
+      <button class="btn btn-hot btn-run" id="runBtn" type="submit">Start run</button>
+    </form>
+    <p class="toast" id="toast" role="status" hidden></p>
+  </footer>
+
+  <script src="bridge.js"></script>
+  <script src="scan.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,480 @@
+(function () {
+  'use strict';
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const SKILLS = ['plan', 'code', 'reason', 'vision', 'fast'];
+  const SKILL_NAMES = { plan: 'Plan', code: 'Code', reason: 'Reason', vision: 'Vision', fast: 'Fast' };
+  const STATE_TEXT = { working: 'Working', loading: 'Loading into VRAM', resident: 'In VRAM, idle', unloaded: 'Not loaded' };
+  const RUN_TEXT = {
+    planning: 'The brain is planning…', running: 'Lobes are working…', checking: 'Running your checks…',
+    done: 'Finished.', failed: 'Stopped with an error.', stopped: 'Stopped.', merged: 'Merged into your project.', discarded: 'Discarded.',
+  };
+  const ROUTING_HELP = {
+    rules: 'Each kind of step goes to the model named in your config rules.',
+    scores: 'Each step goes to the model with the best skill score that fits, preferring ones already loaded.',
+    learned: 'Like scores, but adjusted by how often each model’s work passed your checks.',
+  };
+  const ACTIVE = ['planning', 'running', 'checking'];
+
+  const S = {
+    state: null,
+    modelState: {},
+    runId: null,
+    run: null,
+    steps: new Map(),
+    routes: {},
+    planner: null,
+    streamStep: null,
+    pendingApproval: null,
+  };
+
+  // ---------------------------------------------------------------------------
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => { t.hidden = true; }, 6000);
+  }
+
+  async function api(method, ...args) {
+    try { return await Lobe.call(method, ...args); }
+    catch (e) { toast(e.message); throw e; }
+  }
+
+  let refreshTimer = 0;
+  function refreshSoon() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 150); }
+
+  async function refresh() {
+    let st;
+    try { st = await Lobe.call('state'); } catch (e) { toast(e.message); return; }
+    S.state = st;
+    const segs = st.workspace.split('/').filter(Boolean);
+    $('workspace').textContent = segs.length > 2 ? '…/' + segs.slice(-2).join('/') : st.workspace;
+    $('workspace').title = st.workspace;
+    $('demoTag').hidden = !st.demo;
+    for (const m of st.models) {
+      const cur = S.modelState[m.id];
+      if (cur !== 'working' && cur !== 'loading') S.modelState[m.id] = m.loaded ? 'resident' : 'unloaded';
+    }
+    Scan.setModels(st.models);
+    for (const m of st.models) Scan.setState(m.id, S.modelState[m.id]);
+    renderVitals(st.hw, st.vram);
+    renderLobes();
+    renderPins();
+    renderRouting();
+    renderGovernor(st.governor);
+    if (!S.runId && st.runs.length) adoptRun(st.runs[st.runs.length - 1]);
+    if (st.pending.length && !S.pendingApproval) showApproval(st.pending[0]);
+  }
+
+  function adoptRun(run) {
+    S.runId = run.id; S.run = run;
+    S.steps = new Map(run.steps.map(s => [s.id, s]));
+    renderRun();
+  }
+
+  // ---- vitals -----------------------------------------------------------------
+  function renderVitals(hw, vr) {
+    hw = hw || {};
+    const g = hw.gpu;
+    const parts = S.state ? S.state.models.filter(m => m.loaded).map(m => ({ id: m.id, gb: m.vram.total })) : [];
+    const used = vr ? vr.used : 0, budget = vr ? vr.budget : 1;
+    $('vVram').textContent = `${used.toFixed(1)} of ${budget} GB`;
+    $('vVramFill').style.width = '0';
+    $('vVramModels').innerHTML = parts.map(p => {
+      const st = S.modelState[p.id];
+      const color = st === 'working' ? 'var(--hot-1)' : st === 'loading' ? 'var(--hot-2)' : 'var(--cold)';
+      return `<i title="${esc(p.id)} ${p.gb.toFixed(1)} GB" style="width:${(p.gb / budget) * 100}%;background:${color}"></i>`;
+    }).join('');
+    Scan.setVram(used, budget, parts);
+    $('vGpu').textContent = g ? `${Math.round(g.util_pct)}% at ${Math.round(g.temp_c)}°C` : 'No NVIDIA GPU found';
+    $('vPower').textContent = g ? `${Math.round(g.power_w)} of ${Math.round(g.power_limit_w)} W` : '–';
+    $('vCpu').textContent = hw.cpu_load != null ? `load ${hw.cpu_load.toFixed(1)} / ${hw.cpu_count} cores` : '–';
+    $('vRam').textContent = hw.ram_total_gb ? `${hw.ram_used_gb} of ${hw.ram_total_gb} GB` : '–';
+  }
+
+  // ---- lobes ------------------------------------------------------------------
+  function renderLobes() {
+    const st = S.state;
+    if (!st.models.length) {
+      $('lobes').innerHTML = '<li class="lobe"><p class="lobe-sub">No models yet. Add backends and models to lobe.config.json, then restart.</p></li>';
+      return;
+    }
+    $('lobes').innerHTML = st.models.map(m => {
+      const state = S.modelState[m.id] || 'unloaded';
+      const skills = SKILLS.filter(s => (m.skills[s] || 0) > 0);
+      const top = skills.reduce((a, s) => (m.skills[s] > (m.skills[a] || 0) ? s : a), skills[0]);
+      const hist = Object.entries(m.history || {}).map(([k, v]) => `${SKILL_NAMES[k] || k} ${v.pass}/${v.pass + v.fail}`).join(', ');
+      return `<li class="lobe" data-state="${state}">
+        <div class="lobe-head"><span class="lobe-name">${esc(m.id)}</span><span class="lobe-state">${STATE_TEXT[state]}${m.adapter ? ' (' + esc(m.adapter) + ')' : ''}</span></div>
+        <p class="lobe-sub">${esc(m.model)} on ${esc(m.backend)}. ${m.vram.total.toFixed(1)} GB at ${m.ctx.toLocaleString()} tokens${m.tok_s ? `, ${m.tok_s} tok/s` : ''}${m.resident_pref ? '. Always loaded' : ''}.</p>
+        ${m.fits ? '' : `<p class="lobe-sub warn">Doesn't fit the VRAM budget. Longest context that fits: ${m.max_ctx ? m.max_ctx.toLocaleString() + ' tokens' : 'none'}.</p>`}
+        <div class="skills">${skills.map(s => `<span>${SKILL_NAMES[s]}</span><span class="bar ${s === top ? 'best' : ''}"><i style="width:${Math.min(100, m.skills[s])}%"></i></span><span>${Math.round(m.skills[s])}</span>`).join('')}</div>
+        ${hist ? `<p class="lobe-sub">Passed checks: ${esc(hist)}</p>` : ''}
+        ${m.adapters.length ? `<p class="lobe-sub">Adapters: ${m.adapters.map(esc).join(', ')}</p>` : ''}
+        <div class="lobe-actions">
+          ${m.loaded ? `<button class="btn" data-unload="${esc(m.id)}" ${m.resident_pref || state === 'working' ? 'disabled' : ''}>Unload</button>`
+                     : `<button class="btn" data-load="${esc(m.id)}" ${m.fits ? '' : 'disabled'}>Load</button>`}
+        </div>
+      </li>`;
+    }).join('');
+  }
+
+  function renderPins() {
+    const st = S.state;
+    $('pins').innerHTML = SKILLS.map(s => `<label for="pin-${s}">${SKILL_NAMES[s]}</label>
+      <select id="pin-${s}" data-pin="${s}">
+        <option value="">Automatic</option>
+        ${st.models.map(m => `<option value="${esc(m.id)}" ${st.pins[s] === m.id ? 'selected' : ''}>${esc(m.id)}</option>`).join('')}
+      </select>`).join('');
+  }
+
+  function renderRouting() {
+    const mode = S.state.routing;
+    document.querySelectorAll('.routing button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === mode)));
+    $('routingHelp').textContent = ROUTING_HELP[mode];
+    $('scanRouting').textContent = `Routing by ${mode}. ${S.state.models.length} lobes configured.`;
+  }
+
+  // ---- governor -----------------------------------------------------------------
+  function renderGovernor(g) {
+    const banner = $('pausedBanner');
+    banner.hidden = !g.paused;
+    banner.textContent = g.paused ? `Model work is paused: ${g.reasons.join(', ')}.` : '';
+    $('pauseBtn').textContent = g.manual ? 'Resume models' : 'Pause models';
+    if ($('limits').hidden) fillLimits(g.limits);
+  }
+
+  function fillLimits(l) {
+    const f = $('limitsForm');
+    f.vram_budget_gb.value = l.vram_budget_gb;
+    f.gpu_power_limit_w.value = l.gpu_power_limit_w || 0;
+    f.temp_limit_c.value = l.temp_limit_c || 95;
+    f.cpu_quota_pct.value = l.cpu_quota_pct || 0;
+    f.ram_max_gb.value = l.ram_max_gb || 0;
+    f.max_concurrency.value = l.max_concurrency;
+    f.pause_when_running.value = (l.pause_when_running || []).join(', ');
+    updateOutputs();
+  }
+
+  function updateOutputs() {
+    const f = $('limitsForm');
+    $('oVram').textContent = `${f.vram_budget_gb.value} GB`;
+    $('oPower').textContent = +f.gpu_power_limit_w.value ? `${f.gpu_power_limit_w.value} W` : 'No cap';
+    $('oTemp').textContent = `${f.temp_limit_c.value}°C`;
+    $('oCpu').textContent = +f.cpu_quota_pct.value ? `${f.cpu_quota_pct.value}%` : 'No cap';
+    $('oRam').textContent = +f.ram_max_gb.value ? `${f.ram_max_gb.value} GB` : 'No cap';
+    $('oConc').textContent = f.max_concurrency.value;
+  }
+
+  function openLimits(open) {
+    $('limits').hidden = !open;
+    $('limitsBtn').setAttribute('aria-expanded', String(open));
+    if (open) { fillLimits(S.state.governor.limits); $('limitsForm').vram_budget_gb.focus(); }
+    else $('limitsBtn').focus();
+  }
+
+  // ---- run --------------------------------------------------------------------
+  function renderRun() {
+    const run = S.run;
+    $('runEmpty').hidden = !!run;
+    $('runBody').hidden = !run;
+    if (!run) return;
+    $('runTask').textContent = run.task;
+    $('runState').textContent = RUN_TEXT[run.state] + (run.detail ? ` ${run.detail}` : '');
+    renderSteps();
+    const finished = ['done', 'failed', 'stopped'].includes(run.state);
+    $('runFinished').hidden = !finished;
+    if (finished) {
+      $('runFinishedText').textContent = run.state === 'done'
+        ? (run.worktree === false ? 'The run edited your files in place.' : 'All steps finished. The changes are on their own branch until you merge them.')
+        : `The run ${run.state === 'stopped' ? 'was stopped' : 'failed'}. You can still review what it changed.`;
+    }
+    const active = ACTIVE.includes(run.state);
+    $('runBtn').textContent = active ? 'Stop run' : 'Start run';
+    $('runBtn').classList.toggle('btn-danger', active);
+    $('runBtn').classList.toggle('btn-hot', !active);
+  }
+
+  function renderSteps() {
+    $('steps').innerHTML = [...S.steps.values()].map(s => {
+      const route = S.routes[s.id];
+      const kind = SKILL_NAMES[s.kind] || s.kind;
+      return `<li class="step" data-status="${s.status}">
+        <p class="step-goal">${esc(s.goal)}</p>
+        <p class="step-meta">${kind}${s.model ? ` → <b>${esc(s.model)}</b>${s.adapter ? ' + ' + esc(s.adapter) : ''}` : ''}${s.files && s.files.length ? `. ${s.files.map(esc).join(', ')}` : ''}</p>
+        ${s.summary ? `<p class="step-summary">${esc(s.summary)}</p>` : ''}
+        ${route ? `<details><summary>Why ${esc(route.model)}</summary>${esc(route.reason)}.
+          ${route.candidates.length ? `<ul class="cands">${route.candidates.map(c => `<li>${esc(c.model)}: ${c.score} (${esc(c.note)})</li>`).join('')}</ul>` : ''}</details>` : ''}
+      </li>`;
+    }).join('');
+  }
+
+  function activity(cls, html) {
+    const li = document.createElement('li');
+    li.className = cls; li.innerHTML = html;
+    const list = $('activity');
+    list.prepend(li);
+    while (list.children.length > 150) list.lastChild.remove();
+  }
+
+  function setModel(id, state) {
+    if (!id) return;
+    S.modelState[id] = state;
+    Scan.setState(id, state);
+    const li = document.querySelector(`.lobe .lobe-name`) && [...document.querySelectorAll('.lobe')].find(el => el.querySelector('.lobe-name').textContent === id);
+    if (li) { li.dataset.state = state; li.querySelector('.lobe-state').textContent = STATE_TEXT[state]; }
+  }
+
+  // ---- events -------------------------------------------------------------------
+  function onEvent(e) {
+    switch (e.type) {
+      case 'hw':
+        if (S.state) { S.state.hw = e.sample; renderVitals(e.sample, S.state.vram); }
+        break;
+      case 'governor':
+        refreshSoon();
+        break;
+      case 'model':
+        if (e.state === 'loading') setModel(e.id, 'loading');
+        else if (e.state === 'resident' || e.state === 'adapter') { if (S.modelState[e.id] !== 'working') setModel(e.id, 'resident'); }
+        else if (e.state === 'unloaded') setModel(e.id, 'unloaded');
+        refreshSoon();
+        break;
+      case 'run':
+        if (e.runId !== S.runId) {
+          if (!e.task) break;
+          S.runId = e.runId; S.steps = new Map(); S.routes = {};
+          S.run = { id: e.runId, task: e.task, state: e.state, steps: [] };
+          $('activity').innerHTML = '';
+          showScan();
+        }
+        S.run.state = e.state; S.run.detail = e.detail || '';
+        if (e.task) S.run.task = e.task;
+        if (!ACTIVE.includes(e.state)) {
+          for (const [id, st] of Object.entries(S.modelState)) if (st === 'working') setModel(id, 'resident');
+          $('streamBox').hidden = true;
+          $('scanActive').innerHTML = '';
+        }
+        if (e.state === 'failed' && e.detail) activity('a-error', `<b>Run failed</b> ${esc(e.detail)}`);
+        renderRun();
+        refreshSoon();
+        break;
+      case 'plan':
+        if (e.runId !== S.runId) break;
+        for (const s of e.steps) S.steps.set(s.id, { ...(S.steps.get(s.id) || {}), ...s });
+        if (S.planner) setModel(S.planner, 'resident');
+        renderSteps();
+        break;
+      case 'step': {
+        if (e.runId !== S.runId) break;
+        const prev = S.steps.get(e.step.id);
+        S.steps.set(e.step.id, e.step);
+        if (e.step.status === 'working') {
+          setModel(e.step.model, 'working');
+          showStream(e.step.id, e.step.model, e.step.goal);
+        }
+        if ((e.step.status === 'done' || e.step.status === 'failed') && prev && prev.status === 'working') {
+          setModel(e.step.model, 'resident');
+        }
+        if (e.step.status === 'failed') activity('a-fail', `<b>${esc(e.step.id)} failed</b> ${esc(e.step.summary)}`);
+        renderSteps();
+        break;
+      }
+      case 'route':
+        if (e.runId !== S.runId) break;
+        S.routes[e.stepId] = e;
+        if (e.stepId === 'plan') {
+          S.planner = e.model;
+          setModel(e.model, 'working');
+          showStream('plan', e.model, 'Planning the steps');
+        } else {
+          Scan.pulse(S.planner, e.model);
+        }
+        activity('a-route', `<b>${esc(e.stepId)} → ${esc(e.model)}</b> ${esc(e.reason)}`);
+        renderSteps();
+        break;
+      case 'token':
+        if (e.runId !== S.runId) break;
+        if (S.streamStep !== e.stepId) showStream(e.stepId, e.model, '');
+        appendStream(e.text);
+        break;
+      case 'tool':
+        if (e.runId !== S.runId) break;
+        activity(e.ok ? 'a-tool' : 'a-fail', `<b>${esc(e.tool)}</b> ${esc(summarizeArgs(e.args))}${e.ok ? '' : ' failed: ' + esc(e.result)}`);
+        appendStream('\n');
+        break;
+      case 'repair':
+        Scan.spark(e.model);
+        activity('a-repair', `<b>${e.fixed ? 'Auto-fixed' : 'Asked to retry'}</b> ${esc(e.model)}: ${esc(e.error)}`);
+        break;
+      case 'check':
+        activity(e.ok ? 'a-pass' : 'a-fail', `<b>Check ${e.ok ? 'passed' : 'failed'}</b> ${esc(e.command)}${e.ok ? '' : '<br>' + esc(e.output.slice(-300))}`);
+        break;
+      case 'note':
+        activity('a-note', `<b>Note</b> ${esc(e.text)}`);
+        break;
+      case 'log':
+        if (e.level !== 'info') activity('a-error', `<b>${esc(e.level)}</b> ${esc(e.text)}`);
+        if (e.level === 'error') toast(e.text);
+        break;
+      case 'approval':
+        showApproval(e);
+        break;
+      case 'approval-done':
+        if (S.pendingApproval && S.pendingApproval.id === e.id) hideApproval();
+        break;
+    }
+  }
+
+  function summarizeArgs(a) {
+    if (!a || typeof a !== 'object') return '';
+    return a.path || a.command || a.pattern || a.text || a.summary || JSON.stringify(a).slice(0, 80);
+  }
+
+  function showStream(stepId, model, goal) {
+    S.streamStep = stepId;
+    $('streamBox').hidden = false;
+    $('streamHead').textContent = `${model} on ${stepId}${goal ? ': ' + goal : ''}`;
+    $('streamText').textContent = '';
+    $('scanActive').innerHTML = `<b>${esc(model)}</b>${esc(goal || '')}`;
+  }
+
+  function appendStream(t) {
+    const el = $('streamText');
+    el.textContent = (el.textContent + t).slice(-5000);
+    el.scrollTop = el.scrollHeight;
+  }
+
+  // ---- approvals ----------------------------------------------------------------
+  function showApproval(p) {
+    S.pendingApproval = p;
+    $('approvalCmd').textContent = p.command;
+    $('alwaysBtn').textContent = `Always allow ${p.command.trim().split(/\s+/)[0]}`;
+    $('approval').hidden = false;
+    $('allowBtn').focus();
+  }
+  function hideApproval() { S.pendingApproval = null; $('approval').hidden = true; }
+  async function answer(allow, always) {
+    const p = S.pendingApproval;
+    if (!p) return;
+    hideApproval();
+    await api('approve', p.id, allow, !!always);
+  }
+
+  // ---- changes ------------------------------------------------------------------
+  function showScan() { $('changesView').hidden = true; $('scanView').hidden = false; }
+
+  async function showChanges() {
+    if (!S.runId) return;
+    $('scanView').hidden = true; $('changesView').hidden = false;
+    $('diff').textContent = 'Loading…';
+    const r = await api('diff', S.runId);
+    renderDiff(r.diff);
+  }
+
+  function renderDiff(diff) {
+    const run = S.run || {};
+    $('changesNote').textContent = run.worktree === false
+      ? 'This run edited your files directly, so there is nothing to merge.'
+      : 'Merging stages the changes in your project without committing, so you can review them in your usual tools.';
+    if (!diff || !diff.trim()) { $('diff').innerHTML = '<p class="changes-note">No changes.</p>'; return; }
+    const files = diff.split(/^diff --git /m).filter(Boolean);
+    $('diff').innerHTML = files.map(f => {
+      const lines = f.split('\n');
+      const name = (lines[0].match(/ b\/(.+)$/) || [, lines[0]])[1];
+      const body = lines.slice(1).filter(l => !/^(index |--- |\+\+\+ |new file mode|deleted file mode)/.test(l)).map(l => {
+        const cls = l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : l.startsWith('@@') ? 'd-hunk' : '';
+        return `<span class="${cls}">${esc(l) || ' '}</span>`;
+      }).join('');
+      return `<section class="diff-file"><h4>${esc(name)}</h4><pre>${body}</pre></section>`;
+    }).join('');
+  }
+
+  // ---- wiring -------------------------------------------------------------------
+  function wire() {
+    $('promptForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (S.run && ACTIVE.includes(S.run.state)) { await api('stopRun', S.runId); return; }
+      const task = $('task').value.trim();
+      if (!task) { toast('Describe what you want built first.'); $('task').focus(); return; }
+      S.runId = null;
+      const r = await api('startRun', task);
+      S.runId = r.runId; S.steps = new Map(); S.routes = {};
+      S.run = { id: r.runId, task, state: 'planning', steps: [] };
+      $('activity').innerHTML = '';
+      $('task').value = '';
+      showScan();
+      renderRun();
+    });
+    $('task').addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) $('promptForm').requestSubmit();
+    });
+    $('pauseBtn').addEventListener('click', () => api('setGovernor', { paused: !S.state.governor.manual }).then(refresh));
+    $('limitsBtn').addEventListener('click', () => openLimits($('limits').hidden));
+    $('limitsClose').addEventListener('click', () => openLimits(false));
+    document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('limits').hidden) openLimits(false); });
+    $('limitsForm').addEventListener('input', updateOutputs);
+    $('limitsForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const f = ev.target;
+      const num = v => (+v ? +v : null);
+      await api('setGovernor', {
+        vram_budget_gb: +f.vram_budget_gb.value,
+        gpu_power_limit_w: num(f.gpu_power_limit_w.value),
+        temp_limit_c: +f.temp_limit_c.value,
+        cpu_quota_pct: num(f.cpu_quota_pct.value),
+        ram_max_gb: num(f.ram_max_gb.value),
+        max_concurrency: +f.max_concurrency.value,
+        pause_when_running: f.pause_when_running.value.split(',').map(s => s.trim()).filter(Boolean),
+      });
+      toast('Limits saved.');
+      openLimits(false);
+      refresh();
+    });
+    document.querySelector('.routing').addEventListener('click', ev => {
+      const b = ev.target.closest('button[data-mode]');
+      if (b) api('setRouting', b.dataset.mode).then(refresh);
+    });
+    $('lobes').addEventListener('click', ev => {
+      const l = ev.target.closest('[data-load]'), u = ev.target.closest('[data-unload]');
+      if (l) api('loadModel', l.dataset.load);
+      if (u) api('unloadModel', u.dataset.unload);
+    });
+    $('pins').addEventListener('change', ev => {
+      const s = ev.target.closest('select[data-pin]');
+      if (s) api('pin', s.dataset.pin, s.value || null).then(refresh);
+    });
+    $('allowBtn').addEventListener('click', () => answer(true));
+    $('alwaysBtn').addEventListener('click', () => answer(true, true));
+    $('denyBtn').addEventListener('click', () => answer(false));
+    $('reviewBtn').addEventListener('click', showChanges);
+    $('backBtn').addEventListener('click', showScan);
+    $('mergeBtn').addEventListener('click', async () => {
+      const r = await api('merge', S.runId);
+      toast(r.message);
+    });
+    $('undoBtn').addEventListener('click', async () => {
+      const r = await api('undo', S.runId);
+      if (!r.ok) toast('There are no more steps to undo.');
+      renderDiff(r.diff);
+    });
+    $('discardBtn').addEventListener('click', async () => {
+      await api('discard', S.runId);
+      toast('Run discarded. Its branch and worktree are gone.');
+      showScan();
+    });
+  }
+
+  // ---- start --------------------------------------------------------------------
+  Scan.init($('scan'));
+  wire();
+  if (!Lobe.hasToken()) {
+    toast('Open Lobe with the link printed in your terminal; it includes the access token.');
+  }
+  Lobe.on(onEvent);
+  Lobe.connect(ok => { if (!ok) toast('Lost connection to Lobe. Reconnecting…'); });
+  refresh();
+  setInterval(refresh, 8000);
+})();
