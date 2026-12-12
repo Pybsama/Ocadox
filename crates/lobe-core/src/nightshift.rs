@@ -236,6 +236,7 @@ async fn train_and_gate(shift: &Shift<'_>, engine: &Arc<Engine>, job: &Job<'_>) 
     cand.id = new_id.clone();
     cand.model = new_tag.clone();
     cand.trained_from = Some(base.id.clone());
+    cand.adapter_file = Some(d(&gguf));
     cand.train = None;
     cand.resident = false;
     cand.enabled = true;

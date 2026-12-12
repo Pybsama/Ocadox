@@ -92,6 +92,9 @@ pub struct ModelSpec {
     /// Lobe can train a LoRA adapter for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub train: Option<TrainSpec>,
+    /// A night-shift model's LoRA adapter (GGUF), so brain packs can carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_file: Option<String>,
     /// llama.cpp only, for `lobe tune`: the model's GGUF file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gguf: Option<String>,

@@ -801,3 +801,59 @@ async fn independent_steps_run_in_parallel() {
         assert!(diff.contains(f), "{f} is in the run's changes");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn brain_pack_round_trip() {
+    let mk = |patch: Value, drop_models: bool| {
+        let ws = tmp_repo();
+        let path = std::path::Path::new(&ws).join("lobe.config.json");
+        let mut raw: Value = serde_json::from_str(DEMO).unwrap();
+        if drop_models {
+            raw["models"] = json!([raw["models"][0].clone()]);
+        }
+        for (k, v) in patch.as_object().unwrap() {
+            raw[k] = v.clone();
+        }
+        std::fs::write(&path, raw.to_string()).unwrap();
+        let e = Engine::new(Config::load(&path, Some(&ws)).unwrap(), true);
+        (ws, e)
+    };
+    // The sender: lessons, a command, a brief with an image, scores, and a trained adapter.
+    let (ws_a, a) = mk(json!({}), false);
+    let pa = std::path::Path::new(&ws_a);
+    a.call("addLesson", vec![json!("Use tabs in Makefiles")]).await.unwrap();
+    std::fs::create_dir_all(pa.join(".lobe/commands")).unwrap();
+    std::fs::write(pa.join(".lobe/commands/ship.md"), "mode: ask\nIs this ready to ship? $ARGUMENTS").unwrap();
+    a.call("setDesign", vec![json!("# Brief\n- Accent: #ff9db5")]).await.unwrap();
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    a.call("addDesignImage", vec![json!("ref.png"), json!(png)]).await.unwrap();
+    std::fs::write(pa.join(".lobe/scores.json"), r#"{"coder-24b": {"skills": {"code": 91}}}"#).unwrap();
+    let gguf = pa.join("adapter.gguf");
+    std::fs::write(&gguf, b"GGUF-fake-adapter").unwrap();
+    let mut night = a.model("coder-24b").unwrap();
+    night.id = "coder-24b-night1".into();
+    night.trained_from = Some("coder-24b".into());
+    night.adapter_file = Some(gguf.to_string_lossy().into());
+    a.add_model(night);
+    let out = a.call("packExport", vec![json!("Demo pack"), json!("for testing"), json!({})]).await.unwrap();
+    let file = out["path"].as_str().unwrap().to_string();
+    assert_eq!(out["contents"]["adapters"], 1, "{out}");
+
+    // The receiver has only one model and nothing else.
+    let (ws_b, b) = mk(json!({}), true);
+    let prev = b.call("packPreview", vec![json!(file)]).await.unwrap();
+    assert_eq!(prev["name"], "Demo pack");
+    let r = b.call("packImport", vec![json!(file), json!({})]).await.unwrap();
+    assert!(r["models_added"].as_array().unwrap().len() >= 3, "{r}");
+    assert_eq!(r["adapters_added"], json!(["coder-24b-night1"]), "{r}");
+    assert!(b.model("coder-24b-night1").is_ok());
+    let pb = std::path::Path::new(&ws_b);
+    assert!(std::fs::read_to_string(pb.join(".lobe/lessons.md")).unwrap().contains("Use tabs in Makefiles"));
+    assert!(pb.join(".lobe/commands/ship.md").exists());
+    assert!(std::fs::read_to_string(pb.join(".lobe/design.md")).unwrap().contains("#ff9db5"));
+    assert!(pb.join(".lobe/design/ref.png").exists());
+    assert!(std::fs::read_to_string(pb.join(".lobe/scores.json")).unwrap().contains("91"));
+    // Importing again changes nothing.
+    let again = b.call("packImport", vec![json!(file), json!({})]).await.unwrap();
+    assert_eq!(again["models_added"].as_array().unwrap().len(), 0);
+}

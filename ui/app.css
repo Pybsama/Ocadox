@@ -475,3 +475,6 @@ label.btn[hidden] { display: none; }
 .mbar { height: 4px; background: var(--rule); margin: 4px 0; }
 .mbar span { display: block; height: 4px; background: var(--cold); }
 #machineForm input { width: 100%; background: var(--field); color: var(--bone); border: 1px solid var(--rule); padding: 6px var(--s2); font: inherit; font-size: var(--t-s); }
+#packForm input[type="text"] { width: 100%; background: var(--field); color: var(--bone); border: 1px solid var(--rule); padding: 6px var(--s2); font: inherit; font-size: var(--t-s); }
+.pack-card { border: 1px solid var(--rule-strong); padding: var(--s2) var(--s3); margin-top: var(--s2); }
+.pack-card p { margin: 2px 0; }

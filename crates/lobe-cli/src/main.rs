@@ -316,6 +316,37 @@ async fn real_main() -> Result<()> {
                 println!("{}\n{}", color("1", &format!("── {} ({})", f["name"].as_str().unwrap_or(""), f["path"].as_str().unwrap_or(""))), f["text"].as_str().unwrap_or(""));
             }
         }
+        "pack" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            let parts = lobe_core::pack::Parts { adapters: !a.flags.contains_key("no-adapters"), ..lobe_core::pack::Parts::all() };
+            match a.pos.first().map(String::as_str) {
+                Some("export") => {
+                    let r = lobe_core::pack::export(&engine, a.pos.get(1).map(String::as_str).unwrap_or(""), a.flags.get("description").map(String::as_str).unwrap_or(""), parts)?;
+                    println!("Wrote {} ({:.1} MB): {}", r["path"].as_str().unwrap_or(""), r["bytes"].as_f64().unwrap_or(0.0) / 1e6, r["contents"]);
+                }
+                Some("show") | Some("import") => {
+                    let Some(f) = a.pos.get(1) else { bail!("Usage: lobe pack show|import <file.lobepack>") };
+                    let p = lobe_core::pack::preview(Path::new(f))?;
+                    println!("{}\n{}\nContents: {}", color("1", p["name"].as_str().unwrap_or("")), p["description"].as_str().unwrap_or(""), p["contents"]);
+                    if a.pos[0] == "import" {
+                        if !a.flags.contains_key("yes") {
+                            print!("Import it? Nothing you have is replaced. [y/N] ");
+                            use std::io::Write;
+                            let _ = std::io::stdout().flush();
+                            let mut l = String::new();
+                            std::io::stdin().read_line(&mut l)?;
+                            if !matches!(l.trim().to_lowercase().as_str(), "y" | "yes") {
+                                return Ok(());
+                            }
+                        }
+                        let r = lobe_core::pack::import(&engine, Path::new(f), parts).await?;
+                        println!("{}", serde_json::to_string_pretty(&r)?);
+                    }
+                }
+                _ => bail!("Usage: lobe pack export [name] [--description=...] [--no-adapters]   |   lobe pack show|import <file.lobepack> [--yes]"),
+            }
+        }
         "node" => {
             let port: u16 = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7880);
             let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
@@ -427,6 +458,7 @@ async fn real_main() -> Result<()> {
 
   lobe setup                      find your GPU, pick models that fit, download them, write the config
   lobe node [--port=7880]         run on another computer to lend its GPU to your main Lobe
+  lobe pack export|show|import    share your setup (lineup, scores, lessons, commands, brief, adapters)
   lobe init [--preset=3090]       create lobe.config.json here
   lobe models                     list models with VRAM estimates
   lobe fit <model> [--ctx=N]      will it fit? longest context that fits

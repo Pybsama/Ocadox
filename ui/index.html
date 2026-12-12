@@ -319,6 +319,25 @@
     </section>
 
     <section class="imp">
+      <h3 class="sub-title">Brain packs</h3>
+      <p class="hint">Share your setup as one file: the model lineup, the scores your own leaderboard measured, lessons, commands, the design brief, and adapters the night shift trained. Importing never replaces what you have.</p>
+      <form id="packForm" class="sched-form">
+        <label class="field"><span>Name</span><input type="text" id="packName" placeholder="Laravel on a 3090"></label>
+        <label class="field"><span>Description</span><input type="text" id="packDesc" placeholder="What it's good at"></label>
+        <fieldset class="days" id="packParts"><legend>Include</legend>
+          <label><input type="checkbox" value="lineup" checked>Models</label><label><input type="checkbox" value="scores" checked>Scores</label><label><input type="checkbox" value="lessons" checked>Lessons</label><label><input type="checkbox" value="commands" checked>Commands</label><label><input type="checkbox" value="design" checked>Design brief</label><label><input type="checkbox" value="adapters" checked>Adapters</label>
+        </fieldset>
+        <button class="btn" type="submit">Export a pack</button>
+      </form>
+      <p class="hint" id="packOut"></p>
+      <div class="imp-row">
+        <label class="btn" for="packFile">Import a pack</label>
+        <input type="file" id="packFile" accept=".lobepack" class="visually-hidden">
+      </div>
+      <div id="packPreview"></div>
+    </section>
+
+    <section class="imp">
       <h3 class="sub-title">Night shift</h3>
       <p class="hint">While you sleep, trains an adapter for each model with a "train" section on the work that passed your checks, then keeps it only if it beats the current model on your own tasks.</p>
       <label class="check"><input type="checkbox" id="nEnabled"> Run every night between</label>

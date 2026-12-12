@@ -25,6 +25,8 @@ axum = { version = "0.8", optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
 tokio-tungstenite = { version = "0.27", default-features = false, features = ["connect"] }
+tar = "0.4"
+flate2 = "1"
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-python = "0.25"

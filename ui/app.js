@@ -1041,6 +1041,33 @@
     $('parRuns').addEventListener('input', () => { $('oPar').textContent = $('parRuns').value; });
     $('parRuns').addEventListener('change', () => tryApi('setParallel', +$('parRuns').value).then(refreshSoon));
     $('doctorBtn').addEventListener('click', () => tryApi('doctor', []));
+    const packParts = () => Object.fromEntries([...document.querySelectorAll('#packParts input')].map(i => [i.value, i.checked]));
+    $('packForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const r = await tryApi('packExport', $('packName').value, $('packDesc').value, packParts());
+      if (r) $('packOut').textContent = `Saved ${r.path} (${(r.bytes / 1e6).toFixed(1)} MB).`;
+    });
+    $('packFile').addEventListener('change', async ev => {
+      const f = ev.target.files[0];
+      ev.target.value = '';
+      if (!f) return;
+      if (f.size > 200e6) { toast('That pack is too big to upload here. Use lobe pack import <file> in a terminal.'); return; }
+      const up = await tryApi('packUpload', f.name, await readFile(f));
+      if (!up) return;
+      const p = await tryApi('packPreview', up.path);
+      if (!p) return;
+      const c = p.contents || {};
+      $('packPreview').innerHTML = `<div class="pack-card"><p><b>${esc(p.name)}</b></p><p class="hint">${esc(p.description || '')}</p>
+        <p class="hint">${[c.models && `${c.models} models`, c.scores && `${c.scores} scored models`, c.lessons && `${c.lessons} lessons`, c.commands && `${c.commands} commands`, c.design && 'a design brief', c.adapters && `${c.adapters} trained adapters`].filter(Boolean).join(', ') || 'Nothing inside.'}</p>
+        <button class="btn btn-hot" type="button" id="packGo">Import</button></div>`;
+      $('packGo').addEventListener('click', async () => {
+        const r = await tryApi('packImport', up.path, packParts());
+        if (!r) return;
+        const bits = [r.models_added && r.models_added.length && `${r.models_added.length} models`, r.scores_added && `${r.scores_added} scores`, r.lessons_added && `${r.lessons_added} lessons`, r.commands_added && r.commands_added.length && `${r.commands_added.length} commands`, r.design === 'added' && 'the design brief', r.adapters_added && r.adapters_added.length && `${r.adapters_added.length} adapters`].filter(Boolean);
+        $('packPreview').innerHTML = `<p class="hint">Added ${bits.join(', ') || 'nothing new: you already had all of it'}.${(r.models_skipped || []).length ? ' Skipped: ' + esc(r.models_skipped.join(', ')) + '.' : ''}${(r.adapter_notes || []).length ? ' ' + esc(r.adapter_notes.join(' ')) : ''}</p>`;
+        refresh();
+      });
+    });
     $('machineForm').addEventListener('submit', async ev => {
       ev.preventDefault();
       toast('Contacting the machine…');

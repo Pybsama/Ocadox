@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload",
 ];
 
 /// How to start a run.
@@ -438,6 +438,27 @@ impl Engine {
             "phone" => self.phone_access(args.first().and_then(Value::as_bool)).await,
             "network" => Ok(crate::net::report(self)),
             "machines" => Ok(crate::cluster::status(self)),
+            "packExport" => {
+                let o = args.get(2).cloned().unwrap_or(json!({}));
+                crate::pack::export(self, &s(0), &s(1), crate::pack::Parts::from_json(&o))
+            }
+            "packPreview" => crate::pack::preview(std::path::Path::new(&s(0))),
+            "packImport" => {
+                let o = args.get(1).cloned().unwrap_or(json!({}));
+                crate::pack::import(self, std::path::Path::new(&s(0)), crate::pack::Parts::from_json(&o)).await
+            }
+            "packUpload" => {
+                // From the app's file picker: save it under .lobe/packs, return the path.
+                let name: String = s(0).chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
+                let raw = s(1);
+                let b64 = raw.split_once(',').map(|x| x.1).unwrap_or(&raw);
+                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim()).map_err(|_| anyhow!("That file couldn't be read."))?;
+                let dir = self.cfg.read().unwrap().state_dir().join("packs");
+                std::fs::create_dir_all(&dir)?;
+                let p = dir.join(if name.ends_with(".lobepack") { name } else { format!("{name}.lobepack") });
+                std::fs::write(&p, bytes)?;
+                Ok(json!({"path": p.to_string_lossy()}))
+            }
             "addMachine" => crate::cluster::add(self, &s(0), &s(1)).await,
             "removeMachine" => {
                 crate::cluster::remove(self, &s(0))?;

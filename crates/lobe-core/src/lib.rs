@@ -33,6 +33,7 @@ pub mod mcp;
 pub mod net;
 pub mod nightshift;
 pub mod orchestrator;
+pub mod pack;
 pub mod patch;
 pub mod proc;
 pub mod repair;
