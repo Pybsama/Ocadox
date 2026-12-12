@@ -94,7 +94,7 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
                 if tool == "finish" {
                     return Ok(args.get("summary").and_then(Value::as_str).unwrap_or("Done.").to_string());
                 }
-                let (ok, result) = tools::call(run, &mcp, &tool, &args).await;
+                let (ok, result) = tools::call(engine, run, &mcp, &tool, &args).await;
                 engine.bus.emit(json!({"type": "tool", "runId": run.id, "stepId": step.id, "tool": tool, "args": preview(&args), "ok": ok, "result": result.chars().take(600).collect::<String>()}));
                 messages.push(json!({"role": "user", "content": format!("{}{result}", if ok { format!("Result of {tool}:\n") } else { format!("{tool} failed:\n") })}));
             }

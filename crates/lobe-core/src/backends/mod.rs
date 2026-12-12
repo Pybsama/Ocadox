@@ -91,6 +91,14 @@ impl Backend {
         }
     }
 
+    /// Embedding vectors for `texts` from an embedding model.
+    pub async fn embed(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        match self {
+            Backend::OpenAi(b) => b.embed(model, texts).await,
+            Backend::Mock(_) => Ok(texts.iter().map(|t| mock::embed(t)).collect()),
+        }
+    }
+
     /// Switch LoRA adapters: adapter index -> scale.
     pub async fn set_adapters(&self, model: &ModelSpec, scales: &[(u32, f64)]) -> Result<()> {
         match self {

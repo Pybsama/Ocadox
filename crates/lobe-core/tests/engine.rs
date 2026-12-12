@@ -408,3 +408,24 @@ async fn plan_review_instructions_ask_and_follow_up() {
     assert_eq!(tasks_before, tasks_after, "questions aren't logged as replayable tasks");
     assert!(!q.sandbox.is_worktree(), "the question's worktree is cleaned up");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_search_and_symbols() {
+    let ws = tmp_repo();
+    let p = std::path::Path::new(&ws);
+    std::fs::create_dir_all(p.join("src")).unwrap();
+    std::fs::write(p.join("src/auth.py"), "def check_password(user, attempt):\n    return hash_pw(attempt) == user.password_hash\n\ndef hash_pw(s):\n    return s[::-1]\n").unwrap();
+    std::fs::write(p.join("src/page.py"), "from auth import check_password\n\ndef render_home():\n    return '<h1>home</h1>'\n").unwrap();
+    // Keywords only, then with (demo) embeddings blended in.
+    for embed in [Value::Null, json!("demo-embed")] {
+        let e = Engine::new(demo_cfg(&ws, json!({"search": {"embed_model": embed}})), true);
+        let hits = e.call("findCode", vec![json!("where is the password checked")]).await.unwrap();
+        assert_eq!(hits[0]["path"], json!("src/auth.py"), "{hits}");
+    }
+    let cache = p.join(".lobe/index");
+    let out = lobe_core::symbols::find_symbol(&ws, Some(&cache), "check_password");
+    assert!(out.contains("src/auth.py:1"), "{out}");
+    assert!(out.contains("src/page.py:1"), "the import is a use: {out}");
+    assert!(cache.join("symbols.json").exists());
+    assert!(cache.join("embeddings.json").exists());
+}

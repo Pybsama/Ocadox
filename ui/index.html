@@ -195,6 +195,17 @@
     </section>
 
     <section class="imp">
+      <h3 class="sub-title">Code search</h3>
+      <p class="hint" id="indexInfo"></p>
+      <form class="imp-row" id="findForm">
+        <label for="findText" class="visually-hidden">What the code does</label>
+        <input type="text" id="findText" placeholder="What the code does, e.g. where prices get rounded">
+        <button class="btn" type="submit">Find</button>
+      </form>
+      <ol class="find-hits" id="findHits"></ol>
+    </section>
+
+    <section class="imp">
       <h3 class="sub-title">Design brief</h3>
       <p class="hint">UI steps follow it, and every visual check and visual tournament is judged against it. <span id="designWhere"></span></p>
       <label for="designText" class="visually-hidden">Design brief (Markdown)</label>

@@ -182,6 +182,31 @@ impl OpenAiBackend {
         Ok(())
     }
 
+    pub async fn embed(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let r = self
+            .req(reqwest::Method::POST, "/v1/embeddings")
+            .json(&json!({"model": model, "input": texts}))
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+        if !r.status().is_success() {
+            bail!("{} couldn't embed with {model}: {}", self.spec.id, r.status());
+        }
+        let j: Value = r.json().await?;
+        let mut rows: Vec<(usize, Vec<f32>)> = j["data"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .enumerate()
+                    .map(|(i, d)| (d["index"].as_u64().map(|x| x as usize).unwrap_or(i), d["embedding"].as_array().map(|v| v.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect()).unwrap_or_default()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        rows.sort_by_key(|r| r.0);
+        Ok(rows.into_iter().map(|r| r.1).collect())
+    }
+
     async fn post(&self, path: &str, body: Value) -> Result<String> {
         let r = self
             .req(reqwest::Method::POST, path)

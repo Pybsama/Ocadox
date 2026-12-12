@@ -11,10 +11,12 @@ use std::sync::Arc;
 
 const MAX_RESULT: usize = 6000;
 
-const BUILTIN: [(&str, &str, &str, &[&str]); 8] = [
+const BUILTIN: [(&str, &str, &str, &[&str]); 10] = [
     ("list_files", "List files under a folder (recursive, skips .git and build folders).", r#"{"path": "."}"#, &[]),
     ("read_file", "Read a file. Optional 1-based line range.", r#"{"path": "src/main.rs", "start": 1, "end": 120}"#, &["path"]),
     ("search", "Search file contents with a regular expression.", r#"{"pattern": "fn login", "path": "."}"#, &["pattern"]),
+    ("find_symbol", "Where a function, class or type is defined, and every place it's used.", r#"{"name": "login"}"#, &["name"]),
+    ("find_code", "Find code by what it does, when you don't know its name.", r#"{"query": "where passwords are checked"}"#, &["query"]),
     ("write_file", "Create or overwrite a whole file.", r#"{"path": "src/new.rs", "content": "..."}"#, &["path", "content"]),
     ("edit_file", "Replace one exact snippet in a file. \"find\" must match exactly once.", r#"{"path": "src/a.rs", "find": "old text", "replace": "new text"}"#, &["path", "find", "replace"]),
     ("run_command", "Run a shell command in the project (sandboxed, may need approval).", r#"{"command": "cargo test"}"#, &["command"]),
@@ -56,7 +58,7 @@ pub fn describe(specs: &[ToolInfo]) -> String {
 }
 
 /// Run a tool. Returns (ok, result text).
-pub async fn call(run: &Run, mcp: &[Arc<McpClient>], tool: &str, args: &Map<String, Value>) -> (bool, String) {
+pub async fn call(engine: &crate::engine::Engine, run: &Run, mcp: &[Arc<McpClient>], tool: &str, args: &Map<String, Value>) -> (bool, String) {
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let n = |k: &str| args.get(k).and_then(Value::as_u64);
     let root = run.sandbox.root();
@@ -64,6 +66,12 @@ pub async fn call(run: &Run, mcp: &[Arc<McpClient>], tool: &str, args: &Map<Stri
         "list_files" => list_files(&root, &s("path")),
         "read_file" => read_file(&root, &s("path"), n("start").unwrap_or(1), n("end")),
         "search" => search(&root, &s("pattern"), &s("path")).await,
+        "find_symbol" => {
+            let cache = engine.cfg.read().unwrap().state_dir().join("index");
+            let (r, name) = (root.clone(), s("name"));
+            Ok(tokio::task::spawn_blocking(move || crate::symbols::find_symbol(&r, Some(&cache), &name)).await.unwrap_or_default())
+        }
+        "find_code" => Ok(crate::search::find_text(engine, &root, &s("query")).await),
         "write_file" => write_file(&root, &s("path"), &s("content")),
         "edit_file" => edit_file(&root, &s("path"), &s("find"), &s("replace")),
         "run_command" => Ok(run_command(run, &s("command")).await),

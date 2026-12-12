@@ -64,6 +64,15 @@ impl Scheduler {
         Ok(self.cfg.read().unwrap().model(id)?.clone())
     }
 
+    /// The backend that serves embeddings: the named one, else the first real one, else the demo one.
+    pub fn embed_backend(&self, id: Option<&str>) -> Option<Arc<Backend>> {
+        if let Some(id) = id {
+            return self.backends.get(id).cloned();
+        }
+        let cfg = self.cfg.read().unwrap();
+        cfg.backends.iter().find(|b| b.kind != "mock").or_else(|| cfg.backends.first()).and_then(|b| self.backends.get(&b.id).cloned())
+    }
+
     pub fn backend_for(&self, m: &ModelSpec) -> Arc<Backend> {
         self.backends[&m.backend].clone()
     }

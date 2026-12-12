@@ -26,12 +26,13 @@ pub mod nightshift;
 pub mod orchestrator;
 pub mod proc;
 pub mod repair;
-pub mod repomap;
 pub mod run;
 pub mod router;
 pub mod sandbox;
 pub mod scheduler;
+pub mod search;
 pub mod specialist;
+pub mod symbols;
 pub mod tools;
 pub mod tournament;
 

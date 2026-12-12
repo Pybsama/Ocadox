@@ -280,6 +280,15 @@
     })).filter(s => s.goal.trim());
   }
 
+  // ---- code search ----------------------------------------------------------------------
+  async function loadIndex() {
+    const st = await tryApi('indexStatus');
+    if (!st) return;
+    const parsed = st.by_parser['tree-sitter'] || 0, regex = st.by_parser.regex || 0;
+    $('indexInfo').textContent = `${st.files} files, ${st.symbols.toLocaleString()} definitions (${parsed} files read with a real parser${regex ? `, ${regex} with patterns` : ''}). ` +
+      (st.embed_model ? `Searching by meaning with ${st.embed_model} plus keywords.` : 'Searching by keywords. Set search.embed_model to a local embedding model, like nomic-embed-text, to search by meaning too.');
+  }
+
   // ---- project memory ---------------------------------------------------------------
   function renderLessons(list) {
     $('lessons').innerHTML = list.length
@@ -629,6 +638,7 @@
       $('tPick').checked = t.pick === 'you';
       loadDesign();
       loadMemory();
+      loadIndex();
       $('oTSize').textContent = $('tSize').value;
       const n = S.state.replayable_tasks || 0;
       $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
@@ -754,6 +764,17 @@
       if (!t) return;
       const r = await tryApi('addLesson', t);
       if (r) { $('teachText').value = ''; toast('Remembered. Every step in this project will follow it.'); if (!$('improve').hidden) renderLessons(r.lessons); }
+    });
+    $('findForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const q = $('findText').value.trim();
+      if (!q) return;
+      $('findHits').innerHTML = '<li class="hint">Searching…</li>';
+      const hits = await tryApi('findCode', q);
+      if (!hits) { $('findHits').innerHTML = ''; return; }
+      $('findHits').innerHTML = hits.length
+        ? hits.map(h => `<li><b>${esc(h.path)}:${h.start}–${h.end}</b><pre>${esc(h.text.split('\n').slice(1, 7).join('\n'))}</pre></li>`).join('')
+        : '<li class="hint">Nothing matched. Try other words.</li>';
     });
     $('lessonForm').addEventListener('submit', async ev => {
       ev.preventDefault();

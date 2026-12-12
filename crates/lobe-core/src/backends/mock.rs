@@ -222,3 +222,13 @@ fn mock_logprobs(reply: &str) -> Vec<(String, f64)> {
     }
     out
 }
+
+/// A pretend embedding: hashed bag of words, so similar texts land close.
+pub fn embed(text: &str) -> Vec<f32> {
+    let mut v = vec![0f32; 64];
+    for w in crate::search::terms(text) {
+        let h = crate::symbols::fnv(w.as_bytes());
+        v[(h % 64) as usize] += 1.0;
+    }
+    v
+}

@@ -9,6 +9,8 @@
 //!   lobe night [export]             run the night shift now (or just export training data)
 //!   lobe run "task" [--yes] [--review]  run a task in the terminal
 //!   lobe ask "question"             answer a question about the project, change nothing
+//!   lobe map [--focus="text"]       the ranked project outline models see
+//!   lobe find "what it does"        search code by meaning;  lobe symbol <name>: definitions and uses
 //!   lobe learn "lesson"             teach Lobe a rule for this project (lobe learn --list)
 //!   lobe serve [--port=7878]        open the UI in your browser
 //!
@@ -269,6 +271,21 @@ async fn real_main() -> Result<()> {
             a.flags.insert("mode".into(), "ask".into());
             run(&a).await?
         }
+        "map" | "find" | "symbol" => {
+            let cfg = load_cfg(&a)?;
+            let ws = cfg.workspace.clone();
+            let cache = cfg.state_dir().join("index");
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            match a.cmd.as_str() {
+                "map" => {
+                    let focus = a.flags.get("focus").cloned().unwrap_or_default();
+                    let max = a.flags.get("chars").and_then(|c| c.parse().ok()).unwrap_or(6000);
+                    print!("{}", lobe_core::symbols::index(&ws, Some(&cache)).map(&focus, max));
+                }
+                "symbol" => print!("{}", lobe_core::symbols::find_symbol(&ws, Some(&cache), &a.pos.join(" "))),
+                _ => print!("{}", lobe_core::search::find_text(&engine, &ws, &a.pos.join(" ")).await),
+            }
+        }
         "learn" => {
             let cfg = load_cfg(&a)?;
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
@@ -301,6 +318,9 @@ async fn real_main() -> Result<()> {
   lobe run \"task\" [--yes]         run a task in the terminal (--review: check the plan first)
   lobe ask \"question\"             answer a question about the project, change nothing
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
+  lobe map [--focus=\"text\"]       the ranked project outline the models see
+  lobe find \"what it does\"        search code by meaning
+  lobe symbol <name>              where something is defined and used
   lobe serve [--port=7878]        open the UI in your browser
 
   Add --demo to any command to try it with a simulated GPU and scripted models.

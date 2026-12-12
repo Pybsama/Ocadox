@@ -347,3 +347,8 @@ label.btn[hidden] { display: none; }
 .lessons .btn { font-size: var(--t-xs); padding: 2px 6px; }
 #lessonForm input { flex: 1; min-width: 0; }
 .activity li.a-you b { color: var(--hot-1); }
+#findText { flex: 1; min-width: 0; background: var(--field); color: var(--bone); border: 1px solid var(--rule); padding: 6px var(--s2); font: inherit; font-size: var(--t-s); }
+.find-hits { list-style: none; padding: 0; margin: var(--s2) 0 0; font-size: var(--t-xs); }
+.find-hits li { margin-bottom: var(--s2); }
+.find-hits b { font-weight: 500; color: var(--bone); }
+.find-hits pre { font: 11px/1.45 var(--code); background: var(--field); border: 1px solid var(--rule); padding: var(--s1) var(--s2); margin: 2px 0 0; overflow-x: auto; color: var(--bone-dim); }

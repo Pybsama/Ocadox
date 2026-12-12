@@ -13,7 +13,7 @@ use crate::board::Step;
 use crate::config::SKILLS;
 use crate::engine::Engine;
 use crate::run::{Run, Stopped};
-use crate::{repair, repomap, specialist};
+use crate::{repair, specialist};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -44,7 +44,9 @@ pub async fn execute(engine: Arc<Engine>, run: Arc<Run>) {
 async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
     run.sandbox.prepare().await?;
     let root = run.sandbox.root();
-    let map = tokio::task::spawn_blocking(move || repomap::build(&root, 6000)).await?;
+    let cache = engine.cfg.read().unwrap().state_dir().join("index");
+    let focus = run.task.clone();
+    let map = tokio::task::spawn_blocking(move || crate::symbols::index(&root, Some(&cache)).map(&focus, 6000)).await?;
     run.board.lock().unwrap().repo_map = map;
 
     if run.mode == "ask" {

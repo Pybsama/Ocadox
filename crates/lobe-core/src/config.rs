@@ -232,6 +232,97 @@ impl Default for TournamentSpec {
     }
 }
 
+/// Code search by meaning.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchSpec {
+    /// A local embedding model (e.g. "nomic-embed-text" on Ollama). Without one, search uses keywords only.
+    pub embed_model: Option<String>,
+    /// Which backend serves it. Defaults to the first non-demo backend.
+    pub embed_backend: Option<String>,
+    /// Most chunks to embed per search (the rest use keywords).
+    pub max_chunks: usize,
+}
+
+impl Default for SearchSpec {
+    fn default() -> Self {
+        Self { embed_model: None, embed_backend: None, max_chunks: 4000 }
+    }
+}
+
+/// Your commands, run at fixed points. {file} and {files} are filled in.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HooksSpec {
+    /// After a model writes or edits a file, e.g. "npx prettier --write {file}".
+    pub after_edit: Vec<String>,
+    /// After each finished step, e.g. "cargo fmt".
+    pub after_step: Vec<String>,
+    /// Before any command a model runs. A non-zero exit blocks the command;
+    /// the command is in $LOBE_COMMAND.
+    pub before_command: Vec<String>,
+    /// After a run finishes. $LOBE_RUN_STATE is done, failed or stopped.
+    pub after_run: Vec<String>,
+}
+
+/// A task that runs by itself at a set time.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleSpec {
+    pub name: String,
+    pub task: String,
+    /// Local time, "HH:MM".
+    pub at: String,
+    /// mon..sun; empty means every day.
+    pub days: Vec<String>,
+    pub enabled: bool,
+    /// "build" or "ask".
+    pub mode: String,
+}
+
+impl Default for ScheduleSpec {
+    fn default() -> Self {
+        Self { name: String::new(), task: String::new(), at: "03:00".into(), days: vec![], enabled: true, mode: "build".into() }
+    }
+}
+
+/// Stops runs that go off the rails.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BudgetSpec {
+    pub max_minutes: Option<f64>,
+    pub max_tokens: Option<u64>,
+    pub max_kwh: Option<f64>,
+    /// The same tool call this many times in a row means the model is stuck.
+    pub repeat_limit: u32,
+    /// This many turns in a row without a file change or a new finding is a stall.
+    pub stall_turns: u32,
+}
+
+impl Default for BudgetSpec {
+    fn default() -> Self {
+        Self { max_minutes: Some(60.0), max_tokens: Some(3_000_000), max_kwh: None, repeat_limit: 3, stall_turns: 10 }
+    }
+}
+
+/// Quick error checks after every edit, fed straight back to the model.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiagnosticsSpec {
+    pub enabled: bool,
+    /// Per file extension, overriding the built-in checks. {file} is filled in; "" turns one off.
+    pub commands: BTreeMap<String, String>,
+    /// Also run project-wide type checks (cargo check, tsc --noEmit) when the project has them.
+    pub project: bool,
+    pub timeout_secs: u64,
+}
+
+impl Default for DiagnosticsSpec {
+    fn default() -> Self {
+        Self { enabled: true, commands: BTreeMap::new(), project: true, timeout_secs: 120 }
+    }
+}
+
 /// Doubt highlighting: mark written lines the model was unsure about.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -307,6 +398,14 @@ pub struct Config {
     pub tournament: TournamentSpec,
     pub doubt: DoubtSpec,
     pub night: NightSpec,
+    pub search: SearchSpec,
+    pub hooks: HooksSpec,
+    pub schedules: Vec<ScheduleSpec>,
+    pub budget: BudgetSpec,
+    pub diagnostics: DiagnosticsSpec,
+    /// How many runs may work at once (each in its own worktree). More than
+    /// one only helps when their models fit in VRAM together.
+    pub parallel_runs: usize,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -329,6 +428,12 @@ impl Default for Config {
             look: LookSpec::default(),
             energy: EnergySpec::default(),
             tournament: TournamentSpec::default(),
+            search: SearchSpec::default(),
+            hooks: HooksSpec::default(),
+            schedules: vec![],
+            budget: BudgetSpec::default(),
+            diagnostics: DiagnosticsSpec::default(),
+            parallel_runs: 1,
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
             mcp: vec![],

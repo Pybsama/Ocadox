@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode",
 ];
 
 /// How to start a run.
@@ -274,6 +274,15 @@ impl Engine {
                 let opts = RunOpts::from_json(args.get(1).unwrap_or(&Value::Null));
                 let run = self.start_run_opts(&s(0), opts)?;
                 Ok(json!({"runId": run.id}))
+            }
+            "indexStatus" => {
+                let me = self.clone();
+                Ok(tokio::task::spawn_blocking(move || crate::search::status(&me)).await?)
+            }
+            "findCode" => {
+                let ws = self.cfg.read().unwrap().workspace.clone();
+                let hits = crate::search::find(self, &ws, &s(0), 10).await;
+                Ok(json!(hits.iter().map(|(c, sc)| json!({"path": c.path, "start": c.start, "end": c.end, "score": sc, "text": c.text})).collect::<Vec<_>>()))
             }
             "lessons" => Ok(json!({"lessons": crate::context::lessons(self)})),
             "addLesson" => Ok(json!({"lessons": crate::context::add_lesson(self, &s(0))?})),
