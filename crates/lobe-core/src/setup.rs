@@ -236,7 +236,7 @@ mod tests {
         for m in &small {
             assert!(crate::hw::vram::estimate(m, None).total <= 8.0 * 0.92, "{} doesn't fit 8 GB", m.id);
         }
-        assert!(big.iter().any(|m| m.skills.get("vision").is_some()), "a vision model for the look step");
+        assert!(big.iter().any(|m| m.skills.contains_key("vision")), "a vision model for the look step");
         assert!(big.iter().any(|m| m.resident), "an always-loaded helper");
         for vram in [8.0, 12.0, 24.0] {
             let l = lineup(vram);
