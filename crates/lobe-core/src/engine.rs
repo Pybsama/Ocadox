@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete",
 ];
 
 /// How to start a run.
@@ -387,6 +387,59 @@ impl Engine {
                     }
                 }
                 Ok(json!({"ok": ok, "diff": r.sandbox.diff().await}))
+            }
+            "complete" => {
+                let a = args.first().cloned().unwrap_or(json!({}));
+                let spec = self.cfg.read().unwrap().autocomplete.clone();
+                if !spec.enabled {
+                    return Ok(json!({"text": "", "why": "Autocomplete is turned off (autocomplete.enabled)."}));
+                }
+                let resident = self.scheduler.resident();
+                let busy = self.runs.lock().unwrap().iter().any(|r| r.active());
+                // Never swap models for a keystroke while a run is working.
+                let pick = match &spec.model {
+                    Some(m) => Some(m.clone()),
+                    None => {
+                        let cfg = self.cfg.read().unwrap();
+                        let mut c: Vec<(&crate::config::ModelSpec, f64)> = cfg
+                            .models
+                            .iter()
+                            .filter(|m| m.enabled && resident.contains_key(&m.id))
+                            .map(|m| (m, m.skills.get("fast").copied().unwrap_or(0.0).max(m.skills.get("code").copied().unwrap_or(0.0) * 0.9)))
+                            .collect();
+                        c.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap_or(std::cmp::Ordering::Equal));
+                        c.first().map(|x| x.0.id.clone())
+                    }
+                };
+                let Some(id) = pick else { return Ok(json!({"text": "", "why": "No model is loaded to complete with. Set autocomplete.model, or keep a fast model resident."})) };
+                if busy && !resident.contains_key(&id) {
+                    return Ok(json!({"text": "", "why": "A run is using the GPU."}));
+                }
+                let m = self.model(&id)?;
+                let tail = |t: &str, n: usize| t.chars().rev().take(n).collect::<Vec<_>>().into_iter().rev().collect::<String>();
+                let prefix = tail(a["prefix"].as_str().unwrap_or(""), 6000);
+                let suffix: String = a["suffix"].as_str().unwrap_or("").chars().take(2000).collect();
+                let text = self.scheduler.backend_for(&m).complete(&m, &prefix, &suffix, spec.max_tokens).await?;
+                Ok(json!({"text": text, "model": id}))
+            }
+            "hunks" => {
+                let r = self.run(&s(0))?;
+                Ok(json!(crate::patch::parse(&r.sandbox.diff().await)))
+            }
+            "mergeHunks" => {
+                let r = self.run(&s(0))?;
+                let chosen: Vec<(String, usize)> = args
+                    .get(1)
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|x| Some((x[0].as_str()?.to_string(), x[1].as_u64()? as usize))).collect())
+                    .unwrap_or_default();
+                let (ok, message) = r.sandbox.merge_hunks(&chosen).await;
+                if ok {
+                    self.outcome_for_steps(&r, "merged");
+                    *r.state.lock().unwrap() = "merged".into();
+                    self.bus.emit(json!({"type": "run", "runId": r.id, "state": "merged", "detail": message}));
+                }
+                Ok(json!({"ok": ok, "message": message}))
             }
             "merge" => {
                 let r = self.run(&s(0))?;

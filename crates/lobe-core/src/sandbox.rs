@@ -264,6 +264,36 @@ impl Sandbox {
         }
     }
 
+    /// Bring only the chosen hunks (path, index) into your project, staged.
+    pub async fn merge_hunks(&self, chosen: &[(String, usize)]) -> (bool, String) {
+        if !self.is_worktree() {
+            return (false, "This run edited your files in place, so there's nothing to pick from.".into());
+        }
+        self.checkpoint("lobe: final changes").await;
+        let files = crate::patch::parse(&self.diff().await);
+        let patch = crate::patch::select(&files, chosen);
+        if patch.trim().is_empty() {
+            return (false, "Pick at least one change to merge.".into());
+        }
+        let tmp = std::env::temp_dir().join(format!("lobe-pick-{:08x}.patch", rand::random::<u32>()));
+        if std::fs::write(&tmp, &patch).is_err() {
+            return (false, "Couldn't write the patch to a temporary file.".into());
+        }
+        let ws = self.workspace();
+        let t = tmp.to_string_lossy().to_string();
+        let mut r = git(&["apply", "--3way", "--index", &t], &ws).await;
+        if r.code != 0 {
+            r = git(&["apply", "--index", &t], &ws).await;
+        }
+        let _ = std::fs::remove_file(&tmp);
+        if r.code == 0 {
+            let n = chosen.len();
+            (true, format!("Merged {n} change{}. They're staged in your project for you to review and commit.", if n == 1 { "" } else { "s" }))
+        } else {
+            (false, format!("Those changes don't apply cleanly to your project: {}", if r.err.trim().is_empty() { r.out.trim() } else { r.err.trim() }))
+        }
+    }
+
     pub async fn discard(&self) {
         let st = self.state.lock().unwrap().clone();
         if !st.worktree {

@@ -91,6 +91,14 @@ impl Backend {
         }
     }
 
+    /// Fill in the middle: the code that goes between `prefix` and `suffix`.
+    pub async fn complete(&self, model: &ModelSpec, prefix: &str, suffix: &str, max_tokens: u32) -> Result<String> {
+        match self {
+            Backend::OpenAi(b) => b.complete(model, prefix, suffix, max_tokens).await,
+            Backend::Mock(_) => Ok(mock::complete(prefix)),
+        }
+    }
+
     /// Embedding vectors for `texts` from an embedding model.
     pub async fn embed(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         match self {

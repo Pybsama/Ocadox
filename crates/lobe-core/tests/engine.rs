@@ -516,3 +516,32 @@ async fn diagnostics_and_budget() {
     assert_eq!(run.state(), "failed");
     assert!(run.error.lock().unwrap().clone().unwrap_or_default().contains("tokens"), "a budget stops the run with a reason");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_some_changes_and_complete() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}})), true);
+    e.start();
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    let files = e.call("hunks", vec![json!(run.id)]).await.unwrap();
+    let paths: Vec<&str> = files.as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
+    assert!(paths.contains(&"lobe-demo/main.rs") && paths.contains(&"lobe-demo/CHANGELOG.md"), "{paths:?}");
+    let r = e.call("mergeHunks", vec![json!(run.id), json!([["lobe-demo/main.rs", 0]])]).await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let p = std::path::Path::new(&ws);
+    assert!(p.join("lobe-demo/main.rs").exists(), "the picked file is in the project");
+    assert!(!p.join("lobe-demo/CHANGELOG.md").exists(), "the rest is left out");
+    let staged = Command::new("git").args(["diff", "--cached", "--name-only"]).current_dir(&ws).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "lobe-demo/main.rs");
+
+    // Autocomplete uses a model that's already loaded.
+    for _ in 0..100 {
+        if !e.scheduler.resident().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let c = e.call("complete", vec![json!({"prefix": "pub fn add", "suffix": "\n"})]).await.unwrap();
+    assert!(c["text"].as_str().unwrap().contains("a + b"), "{c}");
+}

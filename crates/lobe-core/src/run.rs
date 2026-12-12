@@ -45,6 +45,8 @@ pub struct Run {
     pub plan_answer: Mutex<Option<Value>>,
     /// Where the task came from, when not typed: "follow-up", "issue #12", "schedule: nightly lint".
     pub source: Option<String>,
+    /// Ask mode's answer.
+    pub answer: Mutex<Option<String>>,
     /// Let in by the run queue (counts toward parallel_runs).
     pub admitted: AtomicBool,
 }
@@ -88,6 +90,7 @@ impl Run {
             plan_answer: Mutex::new(None),
             source: None,
             admitted: AtomicBool::new(false),
+            answer: Mutex::new(None),
         }
     }
 
@@ -124,6 +127,8 @@ impl Run {
             "review": self.review,
             "source": self.source,
             "messages": b.messages,
+            "answer": *self.answer.lock().unwrap(),
+            "root": self.sandbox.root(),
         })
     }
 }

@@ -28,6 +28,7 @@ pub mod look;
 pub mod mcp;
 pub mod nightshift;
 pub mod orchestrator;
+pub mod patch;
 pub mod proc;
 pub mod repair;
 pub mod run;

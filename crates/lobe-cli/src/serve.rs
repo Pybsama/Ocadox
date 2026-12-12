@@ -45,6 +45,9 @@ const FILES: &[(&str, &str, &[u8])] = &[
 pub async fn serve(engine: Arc<Engine>, port: u16) -> Result<()> {
     let token: String = (0..24).map(|_| format!("{:x}", rand::random::<u8>() % 16)).collect();
     let ws = engine.cfg.read().unwrap().workspace.clone();
+    // Editors (the VS Code extension) find the server and token here.
+    let info = engine.cfg.read().unwrap().state_dir().join("serve.json");
+    let _ = std::fs::write(&info, serde_json::to_string_pretty(&json!({"url": format!("http://127.0.0.1:{port}"), "port": port, "token": token, "pid": std::process::id()})).unwrap_or_default());
     let state = AppState { engine, token: token.clone() };
     let app = Router::new()
         .route("/events", get(events))

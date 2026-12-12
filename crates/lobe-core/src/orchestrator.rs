@@ -140,6 +140,7 @@ async fn answer(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
     let s = run.board.lock().unwrap().step("a1").cloned();
     match s {
         Some(s) if s.status == "done" => {
+            *run.answer.lock().unwrap() = s.summary.clone();
             engine.bus.emit(json!({"type": "answer", "runId": run.id, "model": s.model, "text": s.summary.unwrap_or_default()}));
             Ok(())
         }

@@ -240,3 +240,17 @@ pub fn embed(text: &str) -> Vec<f32> {
     }
     v
 }
+
+/// A pretend completion: finish the current line plausibly.
+pub fn complete(prefix: &str) -> String {
+    let line = prefix.rsplit('\n').next().unwrap_or("");
+    if line.trim_start().starts_with("fn ") || line.trim_start().starts_with("pub fn ") {
+        "(a: i32, b: i32) -> i32 {\n    a + b\n}".into()
+    } else if line.trim_start().starts_with("def ") {
+        "(a, b):\n    return a + b".into()
+    } else if line.trim().is_empty() {
+        "// TODO".into()
+    } else {
+        ";".into()
+    }
+}

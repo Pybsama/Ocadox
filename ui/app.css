@@ -394,3 +394,9 @@ label.btn[hidden] { display: none; }
 .tune-file { margin-top: var(--s3); }
 .tune-file .imp-row { justify-content: space-between; }
 .tune-file pre { font: 11px/1.45 var(--code); background: var(--field); border: 1px solid var(--rule); padding: var(--s2); overflow-x: auto; white-space: pre; max-height: 220px; }
+
+/* Picking changes */
+.hunk { position: relative; }
+.keep { display: inline-flex; gap: 6px; align-items: center; font-size: var(--t-xs); color: var(--bone-dim); margin: var(--s1) 0 2px; cursor: pointer; }
+.diff-file h4 .keep { margin-left: var(--s3); font-weight: 400; }
+.hunk:has(input:not(:checked)) pre { opacity: 0.4; }

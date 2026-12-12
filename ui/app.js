@@ -711,18 +711,41 @@
       : 'Merging stages the changes in your project without committing, so you can review them in your usual tools.';
     if (!diff || !diff.trim()) { $('diff').innerHTML = '<p class="changes-note">No changes.</p>'; return; }
     const files = diff.split(/^diff --git /m).filter(Boolean);
+    const pickable = run.worktree !== false && !run.closed;
     $('diff').innerHTML = files.map(f => {
       const lines = f.split('\n');
       const name = (lines[0].match(/ b\/(.+)$/) || [, lines[0]])[1];
       const unsure = new Set((doubts[name] || []).map(t => t.trim()));
-      const body = lines.slice(1).filter(l => !/^(index |--- |\+\+\+ |new file mode|deleted file mode)/.test(l)).map(l => {
-        let cls = l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : l.startsWith('@@') ? 'd-hunk' : '';
+      const whole = lines.some(l => /^(new file mode|deleted file mode|rename |Binary files)/.test(l));
+      const line = l => {
+        let cls = l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : '';
         if (l.startsWith('+') && unsure.has(l.slice(1).trim())) { cls += ' d-doubt'; anyDoubt = true; }
         return `<span class="${cls}"${cls.includes('d-doubt') ? ' title="The model was unsure about this line"' : ''}>${esc(l) || ' '}</span>`;
-      }).join('');
-      return `<section class="diff-file"><h4>${esc(name)}</h4><pre>${body}</pre></section>`;
+      };
+      // One block per hunk, each with its own "keep" box, numbered like the server counts them.
+      const blocks = [];
+      let cur = null;
+      for (const l of lines.slice(1)) {
+        if (/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity |rename )/.test(l)) continue;
+        if (l.startsWith('@@')) { cur = { head: l, body: [] }; blocks.push(cur); continue; }
+        if (cur) cur.body.push(l);
+      }
+      const box = (i, label) => pickable ? `<label class="keep"><input type="checkbox" checked data-hunk="${esc(name)}" data-i="${i}"> ${label}</label>` : '';
+      const html = blocks.map((b, i) => `<div class="hunk">${whole ? '' : box(i, 'Keep')}<pre><span class="d-hunk">${esc(b.head)}</span>${b.body.map(line).join('')}</pre></div>`).join('');
+      return `<section class="diff-file"><h4>${esc(name)}${whole ? box(0, whole && lines.some(l => l.startsWith('deleted file')) ? 'Delete this file' : 'Keep this file') : ''}</h4>${html}</section>`;
     }).join('');
     $('doubtLegend').hidden = !anyDoubt;
+    updateMergeLabel();
+  }
+
+  function pickedHunks() {
+    const all = [...document.querySelectorAll('#diff [data-hunk]')];
+    return { all: all.length, picked: all.filter(b => b.checked).map(b => [b.dataset.hunk, +b.dataset.i]) };
+  }
+  function updateMergeLabel() {
+    const { all, picked } = pickedHunks();
+    $('mergeBtn').textContent = !all || picked.length === all ? 'Merge into project' : `Merge ${picked.length} of ${all} changes`;
+    $('mergeBtn').disabled = all > 0 && picked.length === 0;
   }
 
   // ---- improve drawer -------------------------------------------------------------
@@ -1045,8 +1068,10 @@
     $('viewerClose').addEventListener('click', () => { $('viewer').hidden = true; });
     document.addEventListener('keydown', ev => { if (ev.key === 'Escape') $('viewer').hidden = true; });
     $('backBtn').addEventListener('click', showScan);
+    $('diff').addEventListener('change', ev => { if (ev.target.matches('[data-hunk]')) updateMergeLabel(); });
     $('mergeBtn').addEventListener('click', async () => {
-      const r = await api('merge', S.runId);
+      const { all, picked } = pickedHunks();
+      const r = all && picked.length < all ? await api('mergeHunks', S.runId, picked) : await api('merge', S.runId);
       toast(r.message);
       if (r.ok !== false && S.run) { S.run.closed = true; renderComposer(); }
     });

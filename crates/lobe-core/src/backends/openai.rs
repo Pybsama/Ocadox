@@ -245,6 +245,25 @@ impl OpenAiBackend {
         Ok(())
     }
 
+    pub async fn complete(&self, model: &ModelSpec, prefix: &str, suffix: &str, max_tokens: u32) -> Result<String> {
+        let (path, body) = match self.spec.kind.as_str() {
+            "ollama" => (
+                "/api/generate".to_string(),
+                json!({"model": model.model, "prompt": prefix, "suffix": suffix, "stream": false, "keep_alive": "30m",
+                       "options": {"num_ctx": model.ctx.min(8192), "num_predict": max_tokens, "temperature": 0.2}}),
+            ),
+            "llamacpp" => ("/infill".to_string(), json!({"input_prefix": prefix, "input_suffix": suffix, "n_predict": max_tokens, "temperature": 0.2})),
+            "llama-swap" => (format!("/upstream/{}/infill", model.model), json!({"input_prefix": prefix, "input_suffix": suffix, "n_predict": max_tokens, "temperature": 0.2})),
+            _ => ("/v1/completions".to_string(), json!({"model": model.model, "prompt": prefix, "suffix": suffix, "max_tokens": max_tokens, "temperature": 0.2})),
+        };
+        let r = self.req(reqwest::Method::POST, &path).json(&body).timeout(Duration::from_secs(20)).send().await.map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+        if !r.status().is_success() {
+            bail!("{} couldn't complete with {}: {}", self.spec.id, model.model, r.status());
+        }
+        let j: Value = r.json().await?;
+        Ok(j["response"].as_str().or_else(|| j["content"].as_str()).or_else(|| j["choices"][0]["text"].as_str()).unwrap_or("").to_string())
+    }
+
     pub async fn embed(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         let r = self
             .req(reqwest::Method::POST, "/v1/embeddings")

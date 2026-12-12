@@ -238,6 +238,22 @@ impl Default for TournamentSpec {
     }
 }
 
+/// Inline code completion for editors (the VS Code extension).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutocompleteSpec {
+    pub enabled: bool,
+    /// Which model completes. Unset: an already-loaded fast or code model.
+    pub model: Option<String>,
+    pub max_tokens: u32,
+}
+
+impl Default for AutocompleteSpec {
+    fn default() -> Self {
+        Self { enabled: true, model: None, max_tokens: 64 }
+    }
+}
+
 /// Code search by meaning.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -405,6 +421,7 @@ pub struct Config {
     pub doubt: DoubtSpec,
     pub night: NightSpec,
     pub search: SearchSpec,
+    pub autocomplete: AutocompleteSpec,
     pub hooks: HooksSpec,
     pub schedules: Vec<ScheduleSpec>,
     pub budget: BudgetSpec,
@@ -435,6 +452,7 @@ impl Default for Config {
             energy: EnergySpec::default(),
             tournament: TournamentSpec::default(),
             search: SearchSpec::default(),
+            autocomplete: AutocompleteSpec::default(),
             hooks: HooksSpec::default(),
             schedules: vec![],
             budget: BudgetSpec::default(),

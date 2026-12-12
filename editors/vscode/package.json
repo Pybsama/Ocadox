@@ -1,0 +1,40 @@
+{
+  "name": "lobe",
+  "displayName": "Lobe",
+  "description": "Run Lobe (local-model agents) from VS Code: tasks from your selection, review and merge changes hunk by hunk, and inline completion from a model on your own GPU.",
+  "version": "0.1.0",
+  "publisher": "kennethyork",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/kennethyork/Lobe" },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Machine Learning", "Programming Languages", "Other"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "lobe.startTask", "title": "Lobe: Start a task" },
+      { "command": "lobe.askSelection", "title": "Lobe: Ask about the selection" },
+      { "command": "lobe.taskFromSelection", "title": "Lobe: Do something with the selection" },
+      { "command": "lobe.showChanges", "title": "Lobe: Show the run's changes" },
+      { "command": "lobe.merge", "title": "Lobe: Merge changes into the project" },
+      { "command": "lobe.message", "title": "Lobe: Tell the running task something" },
+      { "command": "lobe.openApp", "title": "Lobe: Open the app" },
+      { "command": "lobe.reconnect", "title": "Lobe: Reconnect" }
+    ],
+    "menus": {
+      "editor/context": [
+        { "command": "lobe.taskFromSelection", "when": "editorHasSelection", "group": "lobe@1" },
+        { "command": "lobe.askSelection", "when": "editorHasSelection", "group": "lobe@2" }
+      ]
+    },
+    "configuration": {
+      "title": "Lobe",
+      "properties": {
+        "lobe.url": { "type": "string", "default": "", "description": "Address of `lobe serve`. Leave empty to read .lobe/serve.json in your project." },
+        "lobe.token": { "type": "string", "default": "", "description": "Session token printed by `lobe serve`. Leave empty to read .lobe/serve.json." },
+        "lobe.autocomplete": { "type": "boolean", "default": true, "description": "Inline completion from a model Lobe already has loaded. It never loads a model just for this while a task is running." },
+        "lobe.autocompleteDelay": { "type": "number", "default": 300, "description": "Milliseconds to wait after you stop typing before asking for a completion." }
+      }
+    }
+  }
+}
