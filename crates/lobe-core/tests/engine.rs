@@ -215,3 +215,80 @@ async fn ui_steps_are_screenshotted_reviewed_and_fixed() {
     let page = std::fs::read_to_string(std::path::Path::new(&run.sandbox.root()).join("lobe-demo/index.html")).unwrap();
     assert!(page.contains("font-size:44px"), "the coder applied the fix");
 }
+
+async fn wait_done(run: &Arc<Run>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(150);
+    while run.receipt.lock().unwrap().is_none() || run.active() {
+        assert!(std::time::Instant::now() < deadline, "timed out in state {}", run.state());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn receipt_doubts_and_task_log() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto"}, "look": {"enabled": false}})), true);
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    assert_eq!(run.state(), "done");
+    let r = run.receipt.lock().unwrap().clone().unwrap();
+    assert!(r["tokens_out"].as_u64().unwrap() > 0);
+    assert!(r["cloud_cost"].as_f64().unwrap() > 0.0);
+    // The demo coder is "unsure" about its return line.
+    let flagged = e.flagged(&run);
+    assert!(flagged["lobe-demo/main.rs"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("return")), "{flagged}");
+    assert_eq!(lobe_core::bench::tasks(&e, 10).len(), 1, "finished task is logged for replays");
+    assert!(std::path::Path::new(&ws).join(".lobe/transcripts").join(&run.id).join("s2.json").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tournament_picks_and_applies_a_winner() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto"}, "look": {"enabled": false}, "checker": {"commands": []}, "tournament": {"enabled": true, "size": 2}})), true);
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+    let mut winners = vec![];
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "tournament" && ev["state"] == "winner" {
+            winners.push(ev["model"].as_str().unwrap().to_string());
+        }
+    }
+    assert!(!winners.is_empty());
+    assert_eq!(winners[0], "reasoner-14b", "the demo judge picks attempt 2");
+    let wt = Command::new("git").args(["worktree", "list"]).current_dir(&ws).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&wt.stdout).lines().count(), 2, "contestant worktrees are cleaned up");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn night_shift_trains_benchmarks_and_promotes() {
+    let ws = tmp_repo();
+    let mut raw: Value = serde_json::from_str(DEMO).unwrap();
+    for m in raw["models"].as_array_mut().unwrap() {
+        if m["id"] == "coder-24b" {
+            m["train"] = json!({"hf_base": "example/coder", "skills": ["code"]});
+        }
+    }
+    raw["sandbox"] = json!({"approval": "auto"});
+    raw["look"] = json!({"enabled": false});
+    raw["night"] = json!({"min_examples": 1, "bench_tasks": 1, "train_command": "mkdir -p {out}", "convert_command": "touch {out}"});
+    let e = Engine::new(Config::from_json(raw, None, Some(&ws)).unwrap(), true);
+
+    // One real task, merged: its code steps become verified examples.
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    assert_eq!(run.state(), "done");
+    assert_eq!(e.call("merge", vec![json!(run.id)]).await.unwrap()["ok"], json!(true));
+
+    let summary = lobe_core::nightshift::run_once(&e).await.unwrap();
+    let rep = &summary["reports"][0];
+    assert!(rep["examples"].as_u64().unwrap() >= 1, "{summary}");
+    assert_eq!(rep["result"], json!("promoted"), "{summary}");
+    assert!(rep["new_score"].as_f64().unwrap() > rep["old_score"].as_f64().unwrap());
+    let cfg = e.cfg.read().unwrap();
+    let night = cfg.model("coder-24b-night1").expect("new model in the lineup");
+    assert_eq!(night.trained_from.as_deref(), Some("coder-24b"));
+    assert!(night.skills["code"] > cfg.model("coder-24b").unwrap().skills["code"], "routing now prefers it");
+}

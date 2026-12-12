@@ -119,8 +119,9 @@
       list.sort((a, b) => a.id.localeCompare(b.id));
       list.forEach((l, i) => {
         const n = list.length;
-        const ang = n === 1 ? 0 : (i / n) * Math.PI * 2;
-        const off = n === 1 ? 0 : Math.min(0.1 + 0.035 * n, 0.3);
+        // Start at the top so two models stack vertically and their labels don't collide.
+        const ang = n === 1 ? 0 : (i / n) * Math.PI * 2 - Math.PI / 2;
+        const off = n === 1 ? 0 : Math.min(0.16 + 0.03 * n, 0.32);
         l.x = geo.cx + (ax + Math.cos(ang) * off) * geo.rx;
         l.y = geo.cy + (ay + Math.sin(ang) * off) * geo.ry;
       });

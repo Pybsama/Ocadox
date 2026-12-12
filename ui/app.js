@@ -27,6 +27,8 @@
     steps: new Map(),
     routes: {},
     looks: {},
+    tourneys: {},
+    replays: new Set(),
     planner: null,
     streamStep: null,
     pendingApproval: null,
@@ -211,10 +213,37 @@
         ? (run.worktree === false ? 'The run edited your files in place.' : 'All steps finished. The changes are on their own branch until you merge them.')
         : `The run ${run.state === 'stopped' ? 'was stopped' : 'failed'}. You can still review what it changed.`;
     }
+    renderReceipt(run.receipt);
     const active = ACTIVE.includes(run.state);
     $('runBtn').textContent = active ? 'Stop run' : 'Start run';
     $('runBtn').classList.toggle('btn-danger', active);
     $('runBtn').classList.toggle('btn-hot', !active);
+  }
+
+  function money(cur, v) {
+    if (v == null) return null;
+    return cur + (v < 0.01 ? v.toFixed(4) : v.toFixed(2));
+  }
+
+  function renderReceipt(r) {
+    const el = $('receipt');
+    if (!r) { el.hidden = true; return; }
+    const cur = r.currency || '$';
+    const secs = Math.round(r.seconds || 0);
+    const toks = (r.tokens_in || 0) + (r.tokens_out || 0);
+    const local = r.cost != null ? `${money(cur, r.cost)} for ${r.kwh.toFixed(3)} kWh at ${cur}${r.price_per_kwh}/kWh` : 'No GPU power reading on this machine';
+    el.innerHTML = `
+      <dt>Time</dt><dd>${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s</dd>
+      <dt>Tokens</dt><dd>${toks.toLocaleString()} (${(r.tokens_out || 0).toLocaleString()} written)</dd>
+      <dt>Electricity</dt><dd>${esc(local)}</dd>
+      <dt>Same tokens via a cloud API</dt><dd class="save">${money(cur, r.cloud_cost)} at ${cur}${r.cloud_input_per_mtok} in / ${cur}${r.cloud_output_per_mtok} out per million</dd>`;
+    el.hidden = false;
+  }
+
+  function tourneyHtml(t) {
+    if (!t) return '';
+    const entries = (t.entries || []).map(e => `<li>${esc(e.model)}: ${e.finished ? 'finished' : 'didn\'t finish'}${e.passed === true ? ', checks pass' : e.passed === false ? ', checks fail' : ''}, +${e.added} −${e.removed}</li>`).join('');
+    return `<div class="tourney">Tournament between ${t.models.map(esc).join(', ')}${t.winner ? `. <b>${esc(t.winner)} won</b>: ${esc(t.why)}` : '…'}${entries ? `<ul>${entries}</ul>` : ''}</div>`;
   }
 
   function renderSteps() {
@@ -225,6 +254,7 @@
         <p class="step-goal">${esc(s.goal)}</p>
         <p class="step-meta">${kind}${s.model ? ` → <b>${esc(s.model)}</b>${s.adapter ? ' + ' + esc(s.adapter) : ''}` : ''}${s.files && s.files.length ? `. ${s.files.map(esc).join(', ')}` : ''}</p>
         ${s.summary ? `<p class="step-summary">${esc(s.summary)}</p>` : ''}
+        ${tourneyHtml(S.tourneys[s.id])}
         ${lookHtml(S.looks[s.id])}
         ${route ? `<details><summary>Why ${esc(route.model)}</summary>${esc(route.reason)}.
           ${route.candidates.length ? `<ul class="cands">${route.candidates.map(c => `<li>${esc(c.model)}: ${c.score} (${esc(c.note)})</li>`).join('')}</ul>` : ''}</details>` : ''}
@@ -261,6 +291,8 @@
 
   // ---- events -------------------------------------------------------------------
   function onEvent(e) {
+    if (e.type === 'run' && e.replay) S.replays.add(e.runId);
+    if (e.runId && S.replays.has(e.runId)) return;
     switch (e.type) {
       case 'hw':
         if (S.state) { S.state.hw = e.sample; renderVitals(e.sample, S.state.vram); }
@@ -278,7 +310,7 @@
       case 'run':
         if (e.runId !== S.runId) {
           if (!e.task) break;
-          S.runId = e.runId; S.steps = new Map(); S.routes = {}; S.looks = {};
+          S.runId = e.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
           S.run = { id: e.runId, task: e.task, state: e.state, steps: [] };
           $('activity').innerHTML = '';
           showScan();
@@ -341,6 +373,33 @@
       case 'repair':
         Scan.spark(e.model);
         activity('a-repair', `<b>${e.fixed ? 'Auto-fixed' : 'Asked to retry'}</b> ${esc(e.model)}: ${esc(e.error)}`);
+        break;
+      case 'receipt':
+        if (e.runId !== S.runId || !S.run) break;
+        S.run.receipt = e.receipt;
+        renderRun();
+        break;
+      case 'tournament': {
+        if (e.runId !== S.runId) break;
+        const t = S.tourneys[e.stepId] || (S.tourneys[e.stepId] = { models: [], entries: [] });
+        if (e.state === 'start') { t.models = e.models; activity('a-route', `<b>Tournament for ${esc(e.stepId)}</b> ${esc(e.models.join(' vs '))}`); }
+        if (e.state === 'entry') t.entries.push(e.entry);
+        if (e.state === 'winner') { t.winner = e.model; t.why = e.why; activity('a-pass', `<b>${esc(e.model)} won ${esc(e.stepId)}</b> ${esc(e.why)}`); }
+        renderSteps();
+        break;
+      }
+      case 'doubt':
+        if (e.runId !== S.runId) break;
+        activity('a-repair', `<b>Unsure</b> ${esc(e.model)} flagged ${e.lines.length} line${e.lines.length === 1 ? '' : 's'} in ${esc(e.path)} for a second look`);
+        break;
+      case 'cache':
+        activity('a-note', `<b>${e.action === 'restored' ? 'Restored' : 'Saved'}</b> ${esc(e.model)}'s project context${e.action === 'restored' ? ', so it skipped re-reading the repo' : ' for next time'}`);
+        break;
+      case 'bench':
+        onBench(e);
+        break;
+      case 'night':
+        onNight(e);
         break;
       case 'look':
         if (e.runId !== S.runId) break;
@@ -411,10 +470,13 @@
     $('scanView').hidden = true; $('changesView').hidden = false;
     $('diff').textContent = 'Loading…';
     const r = await api('diff', S.runId);
-    renderDiff(r.diff);
+    renderDiff(r.diff, r.doubts);
   }
 
-  function renderDiff(diff) {
+  function renderDiff(diff, doubts) {
+    doubts = doubts || S.lastDoubts || {};
+    S.lastDoubts = doubts;
+    let anyDoubt = false;
     const run = S.run || {};
     $('changesNote').textContent = run.worktree === false
       ? 'This run edited your files directly, so there is nothing to merge.'
@@ -424,12 +486,82 @@
     $('diff').innerHTML = files.map(f => {
       const lines = f.split('\n');
       const name = (lines[0].match(/ b\/(.+)$/) || [, lines[0]])[1];
+      const unsure = new Set((doubts[name] || []).map(t => t.trim()));
       const body = lines.slice(1).filter(l => !/^(index |--- |\+\+\+ |new file mode|deleted file mode)/.test(l)).map(l => {
-        const cls = l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : l.startsWith('@@') ? 'd-hunk' : '';
-        return `<span class="${cls}">${esc(l) || ' '}</span>`;
+        let cls = l.startsWith('+') ? 'd-add' : l.startsWith('-') ? 'd-del' : l.startsWith('@@') ? 'd-hunk' : '';
+        if (l.startsWith('+') && unsure.has(l.slice(1).trim())) { cls += ' d-doubt'; anyDoubt = true; }
+        return `<span class="${cls}"${cls.includes('d-doubt') ? ' title="The model was unsure about this line"' : ''}>${esc(l) || ' '}</span>`;
       }).join('');
       return `<section class="diff-file"><h4>${esc(name)}</h4><pre>${body}</pre></section>`;
     }).join('');
+    $('doubtLegend').hidden = !anyDoubt;
+  }
+
+  // ---- improve drawer -------------------------------------------------------------
+  function openImprove(open) {
+    $('improve').hidden = !open;
+    $('improveBtn').setAttribute('aria-expanded', String(open));
+    if (open) {
+      $('limits').hidden = true;
+      const t = S.state.tournament || {};
+      $('tEnabled').checked = !!t.enabled;
+      $('tFixes').checked = !!t.only_fixes;
+      $('tSize').value = t.size || 3;
+      $('oTSize').textContent = $('tSize').value;
+      const n = S.state.replayable_tasks || 0;
+      $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
+      loadNight();
+      api('benchLatest').then(r => { if (r) renderBoard(r); });
+      $('improveClose').focus();
+    } else {
+      $('improveBtn').focus();
+    }
+  }
+
+  function renderBoard(report) {
+    const rows = (report.models || []).map(m => `<tr><td>${esc(m.model)}</td><td class="num">${m.score.toFixed(1)}</td><td class="num">${m.passed}/${report.tasks}</td><td class="num">${m.first_try}</td><td class="num">${Math.round(m.avg_seconds)}s</td></tr>`).join('');
+    $('benchOut').innerHTML = `<table class="board-table"><thead><tr><th>${esc(SKILL_NAMES[report.skill] || report.skill)} on ${report.tasks} of your tasks</th><th class="num">Score</th><th class="num">Passed</th><th class="num">First try</th><th class="num">Avg time</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="imp-row"><button class="btn" id="benchApplyBtn" type="button">Use these scores for routing</button></div>`;
+    $('benchApplyBtn').addEventListener('click', async () => { await api('benchApply'); toast('Routing now uses your leaderboard scores.'); refresh(); });
+  }
+
+  function onBench(e) {
+    if (e.state === 'running') { $('benchOut').innerHTML = `<p class="hint">Replaying your tasks with ${esc(e.models.join(', '))}…</p>`; $('benchBtn').disabled = true; }
+    if (e.state === 'progress') {
+      const p = document.createElement('p'); p.className = 'hint';
+      p.textContent = `${e.model}, task ${e.index + 1}: ${e.result.state === 'done' ? (e.result.score >= 1 ? 'passed first try' : 'passed after fixes') : 'failed'}`;
+      $('benchOut').appendChild(p);
+    }
+    if (e.state === 'done') { renderBoard(e.report); $('benchBtn').disabled = false; refreshSoon(); }
+    if (e.state === 'failed') { $('benchOut').innerHTML = `<p class="hint">${esc(e.error)}</p>`; $('benchBtn').disabled = false; }
+  }
+
+  async function loadNight() {
+    const n = await api('nightStatus');
+    $('nEnabled').checked = !!n.config.enabled;
+    $('nStart').value = n.config.start;
+    $('nEnd').value = n.config.end;
+    $('nTrainable').textContent = n.trainable.length
+      ? `Models it will train: ${n.trainable.join(', ')}. Needs ${n.config.min_examples} verified examples per model first.`
+      : 'No model has a "train" section yet. Add "train": {"hf_base": "<Hugging Face id>"} to a model in lobe.config.json.';
+    $('nightBtn').disabled = !!n.job;
+    const last = (n.history || []).slice(-3).reverse();
+    $('nightHistory').innerHTML = last.map(h => (h.reports || []).map(r => `<p class="night-report"><b>${esc(r.model)}</b> (${esc(r.skill)}): ${
+      r.result === 'promoted' ? `promoted ${esc(r.candidate)}, ${r.new_score.toFixed(1)} vs ${r.old_score.toFixed(1)} on your tasks`
+      : r.result === 'kept' ? `kept the current model; the new adapter scored ${r.new_score.toFixed(1)} vs ${r.old_score.toFixed(1)}`
+      : esc(r.why || r.result)}</p>`).join('')).join('');
+  }
+
+  function onNight(e) {
+    const log = $('nightLog');
+    if (e.state === 'running') { log.textContent = ''; log.hidden = false; $('nightBtn').disabled = true; }
+    if (e.state === 'progress' && e.text) { log.hidden = false; log.textContent += e.text + '\n'; log.scrollTop = log.scrollHeight; }
+    if (e.state === 'done' || e.state === 'failed') {
+      $('nightBtn').disabled = false;
+      if (e.error) log.textContent += e.error + '\n';
+      if (!$('improve').hidden) loadNight();
+      refreshSoon();
+    }
   }
 
   // ---- wiring -------------------------------------------------------------------
@@ -441,7 +573,7 @@
       if (!task) { toast('Describe what you want built first.'); $('task').focus(); return; }
       S.runId = null;
       const r = await api('startRun', task);
-      S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {};
+      S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
       S.run = { id: r.runId, task, state: 'planning', steps: [] };
       $('activity').innerHTML = '';
       $('task').value = '';
@@ -452,7 +584,21 @@
       if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) $('promptForm').requestSubmit();
     });
     $('pauseBtn').addEventListener('click', () => api('setGovernor', { paused: !S.state.governor.manual }).then(refresh));
-    $('limitsBtn').addEventListener('click', () => openLimits($('limits').hidden));
+    $('limitsBtn').addEventListener('click', () => { $('improve').hidden = true; openLimits($('limits').hidden); });
+    $('improveBtn').addEventListener('click', () => openImprove($('improve').hidden));
+    $('improveClose').addEventListener('click', () => openImprove(false));
+    document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('improve').hidden) openImprove(false); });
+    $('benchBtn').addEventListener('click', () => api('benchMine', $('benchSkill').value, [], +$('benchTasks').value));
+    const saveT = () => api('setTournament', { enabled: $('tEnabled').checked, only_fixes: $('tFixes').checked, size: +$('tSize').value }).then(refreshSoon);
+    $('tEnabled').addEventListener('change', saveT);
+    $('tFixes').addEventListener('change', saveT);
+    $('tSize').addEventListener('input', () => { $('oTSize').textContent = $('tSize').value; });
+    $('tSize').addEventListener('change', saveT);
+    const saveN = () => api('setNight', { enabled: $('nEnabled').checked, start: $('nStart').value, end: $('nEnd').value });
+    $('nEnabled').addEventListener('change', saveN);
+    $('nStart').addEventListener('change', saveN);
+    $('nEnd').addEventListener('change', saveN);
+    $('nightBtn').addEventListener('click', () => api('nightNow'));
     $('limitsClose').addEventListener('click', () => openLimits(false));
     document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('limits').hidden) openLimits(false); });
     $('limitsForm').addEventListener('input', updateOutputs);

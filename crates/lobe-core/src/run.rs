@@ -1,9 +1,10 @@
 //! Everything belonging to one run of a task.
 
 use crate::board::Board;
+use crate::events::Bus;
 use crate::sandbox::Sandbox;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub struct Run {
@@ -17,6 +18,21 @@ pub struct Run {
     pub attempt: AtomicU32,
     pub planner: Mutex<Option<String>>,
     pub started: f64,
+    /// Tokens sent to and received from models during this run.
+    pub tokens_in: AtomicU64,
+    pub tokens_out: AtomicU64,
+    /// GPU energy attributed to this run, in joules, and whether power was ever measured.
+    pub energy_j: Mutex<f64>,
+    pub power_seen: AtomicBool,
+    pub receipt: Mutex<Option<Value>>,
+    /// Lines models wrote, with probabilities: {step, model, path, lines: [[text, p], ...]}.
+    pub doubts: Mutex<Vec<Value>>,
+    /// Benchmark replays don't record themselves as tasks or training data.
+    pub is_replay: bool,
+    /// Pins for this run only (benchmarks pin the model under test).
+    pub pins: std::collections::BTreeMap<String, String>,
+    /// Checker commands for this run only (replays use the task's own checks).
+    pub checks: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -30,6 +46,30 @@ impl std::fmt::Display for Stopped {
 impl std::error::Error for Stopped {}
 
 impl Run {
+    pub fn new(id: String, task: String, sandbox: Sandbox, bus: Bus, is_replay: bool) -> Self {
+        Self {
+            board: Mutex::new(Board::new(id.clone(), task.clone(), bus)),
+            id,
+            task,
+            sandbox,
+            state: Mutex::new("planning".into()),
+            error: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            attempt: AtomicU32::new(0),
+            planner: Mutex::new(None),
+            started: crate::now_secs(),
+            tokens_in: AtomicU64::new(0),
+            tokens_out: AtomicU64::new(0),
+            energy_j: Mutex::new(0.0),
+            power_seen: AtomicBool::new(false),
+            receipt: Mutex::new(None),
+            doubts: Mutex::new(vec![]),
+            is_replay,
+            pins: Default::default(),
+            checks: None,
+        }
+    }
+
     pub fn check_stopped(&self) -> anyhow::Result<()> {
         if self.stop.load(Ordering::SeqCst) {
             return Err(Stopped.into());
@@ -39,6 +79,10 @@ impl Run {
 
     pub fn state(&self) -> String {
         self.state.lock().unwrap().clone()
+    }
+
+    pub fn active(&self) -> bool {
+        matches!(self.state().as_str(), "planning" | "running" | "checking")
     }
 
     pub fn summary(&self) -> Value {
@@ -53,6 +97,7 @@ impl Run {
             "steps": b.steps,
             "notes": b.notes,
             "started": self.started,
+            "receipt": *self.receipt.lock().unwrap(),
         })
     }
 }

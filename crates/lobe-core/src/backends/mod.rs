@@ -21,6 +21,8 @@ pub struct ChatOpts {
     pub temperature: Option<f64>,
     pub max_tokens: Option<u32>,
     pub on_token: Option<TokenFn>,
+    /// Ask for per-token log probabilities (for doubt highlighting).
+    pub logprobs: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +30,8 @@ pub struct ChatResult {
     pub text: String,
     pub tokens: u64,
     pub seconds: f64,
+    /// (token text, log probability) when requested and supported.
+    pub logprobs: Vec<(String, f64)>,
 }
 
 pub enum Backend {
@@ -72,6 +76,18 @@ impl Backend {
         match self {
             Backend::OpenAi(b) => b.list_models().await,
             Backend::Mock(_) => Ok(vec!["*".into()]),
+        }
+    }
+
+    /// Save or restore llama-server's prompt cache for slot 0 (`action` is
+    /// "save" or "restore"). Needs llama-server started with --slot-save-path.
+    pub async fn slot(&self, model: &ModelSpec, action: &str, filename: &str) -> Result<()> {
+        match self {
+            Backend::OpenAi(b) => b.slot(model, action, filename).await,
+            Backend::Mock(_) => {
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                Ok(())
+            }
         }
     }
 

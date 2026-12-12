@@ -68,6 +68,26 @@ pub struct ModelSpec {
     /// Set false to keep a model in the config without routing to it.
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// llama.cpp only: save and restore this model's prompt cache between sessions
+    /// (needs llama-server started with --slot-save-path).
+    #[serde(default)]
+    pub slot_cache: bool,
+    /// Night shift: the Hugging Face weights this model was quantized from, so
+    /// Lobe can train a LoRA adapter for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub train: Option<TrainSpec>,
+    /// Set by the night shift on models it created: the model they were trained from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trained_from: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrainSpec {
+    /// e.g. "Qwen/Qwen3.5-9B"
+    pub hf_base: String,
+    /// Which kinds of steps to learn from. Defaults to the model's best skill.
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -168,6 +188,91 @@ impl Default for LookSpec {
     }
 }
 
+/// The electricity receipt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnergySpec {
+    /// What you pay per kWh.
+    pub price_per_kwh: f64,
+    pub currency: String,
+    /// A cloud API price to compare against, per million tokens. Set these to
+    /// the API you'd otherwise use; the defaults are only a reference point.
+    pub cloud_input_per_mtok: f64,
+    pub cloud_output_per_mtok: f64,
+}
+
+impl Default for EnergySpec {
+    fn default() -> Self {
+        Self { price_per_kwh: 0.15, currency: "$".into(), cloud_input_per_mtok: 3.0, cloud_output_per_mtok: 15.0 }
+    }
+}
+
+/// Tournament mode: several models attempt the same step; checks or a judge pick the winner.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TournamentSpec {
+    pub enabled: bool,
+    /// How many models compete.
+    pub size: usize,
+    /// Which kinds of steps get a tournament.
+    pub kinds: Vec<String>,
+    /// Only hold tournaments for fix steps (after a check failed).
+    pub only_fixes: bool,
+}
+
+impl Default for TournamentSpec {
+    fn default() -> Self {
+        Self { enabled: false, size: 3, kinds: vec!["code".into()], only_fixes: false }
+    }
+}
+
+/// Doubt highlighting: mark written lines the model was unsure about.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DoubtSpec {
+    pub enabled: bool,
+    /// A line is flagged when its least likely token is below this probability.
+    pub threshold: f64,
+}
+
+impl Default for DoubtSpec {
+    fn default() -> Self {
+        Self { enabled: true, threshold: 0.35 }
+    }
+}
+
+/// Night shift: overnight LoRA training gated by your own benchmark.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NightSpec {
+    pub enabled: bool,
+    /// Local time window, 24-hour "HH:MM".
+    pub start: String,
+    pub end: String,
+    /// Don't train until there are at least this many verified examples for a skill.
+    pub min_examples: usize,
+    /// Runs the trainer. {base} {data} {out} {skill} are filled in.
+    pub train_command: String,
+    /// Turns the adapter into something the backend can load. {adapter} {out} {base}.
+    pub convert_command: String,
+    /// How many past tasks the benchmark gate replays.
+    pub bench_tasks: usize,
+}
+
+impl Default for NightSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start: "01:00".into(),
+            end: "06:00".into(),
+            min_examples: 20,
+            train_command: "python scripts/train_lora.py --base {base} --data {data} --out {out}".into(),
+            convert_command: "python scripts/convert_lora.py --adapter {adapter} --base {base} --out {out}".into(),
+            bench_tasks: 8,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerSpec {
     pub name: String,
@@ -192,6 +297,10 @@ pub struct Config {
     pub sandbox: SandboxSpec,
     pub checker: CheckerSpec,
     pub look: LookSpec,
+    pub energy: EnergySpec,
+    pub tournament: TournamentSpec,
+    pub doubt: DoubtSpec,
+    pub night: NightSpec,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -212,6 +321,10 @@ impl Default for Config {
             sandbox: SandboxSpec::default(),
             checker: CheckerSpec::default(),
             look: LookSpec::default(),
+            energy: EnergySpec::default(),
+            tournament: TournamentSpec::default(),
+            doubt: DoubtSpec::default(),
+            night: NightSpec::default(),
             mcp: vec![],
             max_turns: 16,
             state_dir: ".lobe".into(),

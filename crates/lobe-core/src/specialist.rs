@@ -16,6 +16,20 @@ use std::sync::Arc;
 const MAX_BAD_REPLIES: u32 = 3;
 
 pub async fn work(engine: &Engine, run: &Arc<Run>, step: &Step) -> Result<String> {
+    let mut transcript: Vec<Value> = vec![];
+    let r = work_inner(engine, run, step, &mut transcript).await;
+    if !run.is_replay {
+        engine.ledger.transcript(&run.id, &step.id, &json!({
+            "run": run.id, "step": step.id, "kind": step.kind, "goal": step.goal,
+            "model": step.model, "adapter": step.adapter, "files": step.files,
+            "ok": r.is_ok(), "summary": r.as_ref().map(|s| s.clone()).unwrap_or_else(|e| e.to_string()),
+            "messages": transcript,
+        }));
+    }
+    r
+}
+
+async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &mut Vec<Value>) -> Result<String> {
     let model_id = step.model.clone().unwrap_or_default();
     let model = engine.model(&model_id)?;
     let mcp = engine.mcp_clients();
@@ -24,7 +38,7 @@ pub async fn work(engine: &Engine, run: &Arc<Run>, step: &Step) -> Result<String
     let names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
 
     let mut messages = vec![
-        json!({"role": "system", "content": system_prompt(step, &tools::describe(&specs))}),
+        json!({"role": "system", "content": system_prompt(run, &tools::describe(&specs))}),
         json!({"role": "user", "content": first_message(run, step, model.vision)}),
     ];
     let schema = json!({
@@ -32,6 +46,10 @@ pub async fn work(engine: &Engine, run: &Arc<Run>, step: &Step) -> Result<String
         "properties": {"tool": {"type": "string", "enum": names}, "args": {"type": "object"}},
         "required": ["tool", "args"],
     });
+
+    let system_text = messages[0]["content"].as_str().unwrap_or("").to_string();
+    let restored = engine.slot_restore(&model, &system_text, &run.id).await;
+    let mut saved = restored;
 
     let mut bad = 0;
     let max_turns = engine.cfg.read().unwrap().max_turns;
@@ -46,6 +64,12 @@ pub async fn work(engine: &Engine, run: &Arc<Run>, step: &Step) -> Result<String
         }
 
         let reply = engine.chat_streaming(&model, &messages, Some(schema.clone()), &run.id, &step.id).await?;
+        *transcript = messages.clone();
+        transcript.push(json!({"role": "assistant", "content": reply.text}));
+        if !saved {
+            engine.slot_save(&model, &system_text, &run.id).await;
+            saved = true;
+        }
         match repair::tool_call(&reply.text, &rspecs) {
             Err(e) => {
                 bad += 1;
@@ -64,6 +88,9 @@ pub async fn work(engine: &Engine, run: &Arc<Run>, step: &Step) -> Result<String
                     engine.bus.emit(json!({"type": "repair", "runId": run.id, "stepId": step.id, "model": model_id, "error": "Fixed malformed JSON in the reply", "fixed": true}));
                 }
                 messages.push(json!({"role": "assistant", "content": json!({"tool": tool, "args": args}).to_string()}));
+                if (tool == "write_file" || tool == "edit_file") && engine.cfg.read().unwrap().doubt.enabled {
+                    note_doubts(engine, run, step, &model_id, &args, &reply);
+                }
                 if tool == "finish" {
                     return Ok(args.get("summary").and_then(Value::as_str).unwrap_or("Done.").to_string());
                 }
@@ -76,7 +103,19 @@ pub async fn work(engine: &Engine, run: &Arc<Run>, step: &Step) -> Result<String
     bail!("{model_id} used all {max_turns} turns without finishing the step.")
 }
 
-fn system_prompt(step: &Step, tools: &str) -> String {
+/// The system prompt holds only what's the same for every step of a project:
+/// the team preamble, the tools, the rules and the project outline. Keeping it
+/// stable lets backends reuse the processed prompt (and lets Lobe save it to
+/// disk for llama.cpp), so a model doesn't re-read the repo for every step.
+fn system_prompt(run: &Run, tools: &str) -> String {
+    let b = run.board.lock().unwrap();
+    format!(
+        "You are one part of a team of local models working on a software project.\n\nTools:\n{tools}\nRules:\n- Reply with exactly ONE JSON object: {{\"tool\": \"<name>\", \"args\": {{...}}}}. No prose, no code fences.\n- Read a file before editing it. Prefer edit_file for small changes, write_file for new files.\n- Stay inside this step. Leave notes for later steps with the note tool.\n- When the step is done, call finish with a short summary.\n\nProject outline:\n{}\n",
+        if b.repo_map.is_empty() { "(empty project)" } else { &b.repo_map }
+    )
+}
+
+fn first_message(run: &Run, step: &Step, vision: bool) -> Value {
     let role = match step.kind.as_str() {
         "code" => "You write and edit code. Make the smallest correct change. Match the existing style.",
         "reason" => "You investigate and decide. Read code, run safe commands, and leave clear notes for the coders. Edit only when the step asks for it.",
@@ -84,21 +123,14 @@ fn system_prompt(step: &Step, tools: &str) -> String {
         "fast" => "You do quick writing jobs: docs, changelogs, commit messages, small summaries.",
         _ => "You complete the step.",
     };
-    format!(
-        "You are one part of a team of local models working on a software project.\nYour role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n\nTools:\n{tools}\nRules:\n- Reply with exactly ONE JSON object: {{\"tool\": \"<name>\", \"args\": {{...}}}}. No prose, no code fences.\n- Read a file before editing it. Prefer edit_file for small changes, write_file for new files.\n- Stay inside this step. Leave notes for later steps with the note tool.\n- When the step is done, call finish with a short summary.\n",
-        step.kind,
-        step.goal,
-        if step.files.is_empty() { "none named".to_string() } else { step.files.join(", ") }
-    )
-}
-
-fn first_message(run: &Run, step: &Step, vision: bool) -> Value {
     let text = {
         let b = run.board.lock().unwrap();
         format!(
-            "{}\nProject outline:\n{}\n\nStart on step {}.",
+            "Your role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n\n{}\nStart on step {}.",
+            step.kind,
+            step.goal,
+            if step.files.is_empty() { "none named".to_string() } else { step.files.join(", ") },
             b.brief(&step.id),
-            if b.repo_map.is_empty() { "(empty project)" } else { &b.repo_map },
             step.id
         )
     };
@@ -134,4 +166,21 @@ fn preview(args: &serde_json::Map<String, Value>) -> Value {
         }
     }
     Value::Object(o)
+}
+
+/// Remember how sure the model was about each line it just wrote, and tell the UI
+/// which ones fall below its threshold.
+fn note_doubts(engine: &Engine, run: &Run, step: &Step, model: &str, args: &serde_json::Map<String, Value>, reply: &crate::backends::ChatResult) {
+    let Some(path) = args.get("path").and_then(Value::as_str) else { return };
+    let Some(lines) = crate::doubt::lines_from_reply(&reply.text, &reply.logprobs) else { return };
+    let t = engine.calibration.threshold(model, engine.cfg.read().unwrap().doubt.threshold);
+    let flagged: Vec<&str> = lines.iter().filter(|l| l.p < t && !l.text.trim().is_empty()).map(|l| l.text.as_str()).collect();
+    let rec = json!({
+        "step": step.id, "model": model, "path": path,
+        "lines": lines.iter().take(400).map(|l| json!([l.text, (l.p * 1000.0).round() / 1000.0])).collect::<Vec<_>>(),
+    });
+    run.doubts.lock().unwrap().push(rec);
+    if !flagged.is_empty() {
+        engine.bus.emit(json!({"type": "doubt", "runId": run.id, "stepId": step.id, "model": model, "path": path, "lines": flagged, "threshold": t}));
+    }
 }

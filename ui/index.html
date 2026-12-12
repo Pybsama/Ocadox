@@ -27,6 +27,7 @@
     </div>
     <div class="top-actions">
       <button class="btn btn-quiet" id="pauseBtn" type="button">Pause models</button>
+      <button class="btn btn-quiet" id="improveBtn" type="button" aria-expanded="false" aria-controls="improve">Improve</button>
       <button class="btn btn-quiet" id="limitsBtn" type="button" aria-expanded="false" aria-controls="limits">Limits</button>
     </div>
   </header>
@@ -45,6 +46,7 @@
         <ol class="steps" id="steps"></ol>
         <div class="run-finished" id="runFinished" hidden>
           <p id="runFinishedText"></p>
+          <dl class="receipt" id="receipt" hidden></dl>
           <button class="btn btn-hot" id="reviewBtn" type="button">Review changes</button>
         </div>
         <h3 class="sub-title">Activity</h3>
@@ -84,6 +86,7 @@
           </div>
         </div>
         <p class="changes-note" id="changesNote"></p>
+        <p class="changes-note doubt-legend" id="doubtLegend" hidden><span class="doubt-mark">?</span> marks lines the model was least sure about. Check those first.</p>
         <div class="diff" id="diff"></div>
       </div>
     </section>
@@ -149,6 +152,49 @@
       </label>
       <button class="btn btn-hot" type="submit">Save limits</button>
     </form>
+  </aside>
+
+  <aside class="limits improve" id="improve" hidden aria-labelledby="improveTitle">
+    <div class="limits-head">
+      <h2 class="col-title" id="improveTitle">Improve</h2>
+      <button class="btn btn-quiet" id="improveClose" type="button">Close</button>
+    </div>
+
+    <section class="imp">
+      <h3 class="sub-title">Leaderboard on your own tasks</h3>
+      <p class="hint">Replays your recent finished tasks from where they started, once per model, and scores who passes your checks. <span id="replayCount"></span></p>
+      <div class="imp-row">
+        <label for="benchSkill" class="visually-hidden">Kind of work</label>
+        <select id="benchSkill"><option value="code">Code</option><option value="reason">Reason</option><option value="fast">Fast</option><option value="vision">Vision</option></select>
+        <label for="benchTasks" class="visually-hidden">How many tasks</label>
+        <select id="benchTasks"><option value="3">Last 3 tasks</option><option value="6" selected>Last 6 tasks</option><option value="12">Last 12 tasks</option></select>
+        <button class="btn" id="benchBtn" type="button">Run leaderboard</button>
+      </div>
+      <div id="benchOut"></div>
+    </section>
+
+    <section class="imp">
+      <h3 class="sub-title">Tournaments</h3>
+      <p class="hint">Several models attempt the same step; your checks (or a judge) pick the winner. Costs more GPU time, never money.</p>
+      <label class="check"><input type="checkbox" id="tEnabled"> Hold tournaments for code steps</label>
+      <label class="check"><input type="checkbox" id="tFixes"> Only for fixes after a failed check</label>
+      <label class="field"><span>Models per tournament <output id="oTSize"></output></span><input type="range" id="tSize" min="2" max="5" step="1"></label>
+    </section>
+
+    <section class="imp">
+      <h3 class="sub-title">Night shift</h3>
+      <p class="hint">While you sleep, trains an adapter for each model with a "train" section on the work that passed your checks, then keeps it only if it beats the current model on your own tasks.</p>
+      <label class="check"><input type="checkbox" id="nEnabled"> Run every night between</label>
+      <div class="imp-row">
+        <label for="nStart" class="visually-hidden">Start time</label><input type="time" id="nStart">
+        <span>and</span>
+        <label for="nEnd" class="visually-hidden">End time</label><input type="time" id="nEnd">
+      </div>
+      <p class="hint" id="nTrainable"></p>
+      <button class="btn" id="nightBtn" type="button">Run it now</button>
+      <pre class="night-log" id="nightLog" hidden></pre>
+      <div id="nightHistory"></div>
+    </section>
   </aside>
 
   <footer class="composer">

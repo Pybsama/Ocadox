@@ -62,6 +62,17 @@ impl Router {
         enabled && self.availability.read().unwrap().get(id).map(|s| s == "ready").unwrap_or(true)
     }
 
+    /// Route with extra pins that win over everything (a benchmark testing one model).
+    pub fn route_with(&self, skill: &str, pins: &std::collections::BTreeMap<String, String>) -> Result<Route> {
+        if let Some(m) = pins.get(skill) {
+            if !self.usable(m) {
+                bail!("{m} isn't available (not downloaded, backend offline, or turned off).");
+            }
+            return Ok(Route { model: m.clone(), adapter: None, reason: format!("Under test for {skill}"), candidates: vec![] });
+        }
+        self.route(skill)
+    }
+
     pub fn route(&self, skill: &str) -> Result<Route> {
         let (pin, rule, mode) = {
             let c = self.cfg.read().unwrap();
@@ -118,6 +129,15 @@ impl Router {
                 })
                 .collect(),
         })
+    }
+
+    /// Usable (model, adapter) pairs for a skill, best first. Used by tournaments.
+    pub fn ranked(&self, skill: &str) -> Vec<(String, Option<String>)> {
+        let mode = self.cfg.read().unwrap().routing.clone();
+        let mut c = self.candidates(skill, &mode);
+        c.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        let mut seen = std::collections::HashSet::new();
+        c.into_iter().filter(|x| seen.insert(x.model.clone())).map(|x| (x.model, x.adapter)).collect()
     }
 
     fn candidates(&self, skill: &str, mode: &str) -> Vec<Cand> {

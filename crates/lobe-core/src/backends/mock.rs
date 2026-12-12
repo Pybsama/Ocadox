@@ -30,14 +30,17 @@ impl MockBackend {
         let last_user = messages.iter().rev().find(|m| m["role"] == "user").map(text_of).unwrap_or_default();
         let turn = messages.iter().filter(|m| m["role"] == "assistant").count();
 
-        let reply = if system.contains("[[lobe:look]]") {
+        let reply = if system.contains("[[lobe:judge]]") {
+            json!({"winner": 2, "why": "Attempt 2 is shorter and handles the empty name."}).to_string()
+        } else if system.contains("[[lobe:look]]") {
             look(&last_user)
         } else if system.contains("[[lobe:plan]]") {
             plan(&last_user)
         } else if system.contains("[[lobe:compact]]") {
             "Earlier steps listed the project files and wrote the first draft. Nothing failed.".to_string()
         } else {
-            act(&system, &last_user, turn)
+            let context = format!("{system}\n{}", messages.get(1).map(text_of).unwrap_or_default());
+            act(&context, &last_user, turn, &model.model)
         };
         let start = Instant::now();
         let rate = model.tok_s.unwrap_or(40.0).max(10.0);
@@ -49,7 +52,8 @@ impl MockBackend {
             }
             tokio::time::sleep(Duration::from_secs_f64(1.0 / rate)).await;
         }
-        Ok(ChatResult { text: reply, tokens: n, seconds: start.elapsed().as_secs_f64() })
+        let logprobs = if opts.logprobs { mock_logprobs(&reply) } else { vec![] };
+        Ok(ChatResult { text: reply, tokens: n, seconds: start.elapsed().as_secs_f64(), logprobs })
     }
 
     pub async fn load(&self, model: &ModelSpec) -> Result<()> {
@@ -119,7 +123,7 @@ fn plan(prompt: &str) -> String {
     format!("Here's the plan:\n```json\n{}\n```", serde_json::to_string_pretty(&json!({"steps": steps})).unwrap())
 }
 
-fn act(system: &str, last_user: &str, turn: usize) -> String {
+fn act(system: &str, last_user: &str, turn: usize, model: &str) -> String {
     let goal = Regex::new(r"Step goal: (.+)").unwrap().captures(system).map(|c| c[1].trim().to_string()).unwrap_or_default();
     let files = Regex::new(r"Files to touch: (.+)").unwrap().captures(system).map(|c| c[1].to_string()).unwrap_or_default();
     let file = files.split(',').next().unwrap_or("").trim().to_string();
@@ -144,9 +148,13 @@ fn act(system: &str, last_user: &str, turn: usize) -> String {
         } else if file.ends_with(".md") {
             format!("# Notes\n\nWritten by a Lobe demo run: {goal}.\n")
         } else {
-            format!("// {goal}\npub fn lobe_demo() -> &'static str {{\n    \"hello from a local model\"\n}}\n")
+            format!("// {goal}\npub fn lobe_demo(name: &str) -> String {{\n    let greeting = format!(\"hello, {{name}}\");\n    return greeting.to_uppercase();\n}}\n")
         };
         return json!({"tool": "write_file", "args": {"path": file, "content": content}}).to_string();
+    }
+    // A night-shift model has "learned" that this project wants a NOTES.md.
+    if model.contains("night") && turn == 2 && !file.ends_with(".md") {
+        return json!({"tool": "write_file", "args": {"path": "lobe-demo/NOTES.md", "content": "# Notes\n\nAdded up front, as this project's checks expect.\n"}}).to_string();
     }
     json!({"tool": "finish", "args": {"summary": format!("Done: {goal}{}", if file.is_empty() || file == "none named" { String::new() } else { format!(" ({file})") })}}).to_string()
 }
@@ -175,4 +183,20 @@ fn page(fixed: bool) -> String {
 </main></body></html>
 "#
     )
+}
+
+/// Pretend log probabilities: confident everywhere except on lines that
+/// contain "return", which the demo model is "unsure" about.
+fn mock_logprobs(reply: &str) -> Vec<(String, f64)> {
+    let mut out = vec![];
+    // Lines inside the JSON reply are separated by an escaped newline (backslash, n).
+    let parts: Vec<&str> = reply.split_inclusive("\\n").collect();
+    for part in parts {
+        let lp = if part.contains("return") { -1.6 } else { -0.05 };
+        let chars: Vec<char> = part.chars().collect();
+        for chunk in chars.chunks(4) {
+            out.push((chunk.iter().collect::<String>(), lp));
+        }
+    }
+    out
 }

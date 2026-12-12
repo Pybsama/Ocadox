@@ -1,0 +1,158 @@
+//! Your own leaderboard: `lobe bench mine`.
+//!
+//! Every finished task is logged with the commit it started from and the
+//! checks it had to pass. A benchmark replays those tasks from their original
+//! commits with one model pinned to a kind of work, unattended, and scores it:
+//!
+//!   finished with checks passing on the first try  = 1.0
+//!   finished, but needed fix rounds                = 0.6
+//!   failed or stopped                              = 0
+//!
+//! The night shift uses the same replay to decide whether a freshly trained
+//! adapter is better than what you have.
+
+use crate::engine::Engine;
+use crate::run::Run;
+use anyhow::{bail, Result};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub task: String,
+    pub base: String,
+    pub checks: Vec<String>,
+}
+
+/// Past tasks worth replaying, newest first, one per (task, base).
+pub fn tasks(engine: &Engine, limit: usize) -> Vec<Task> {
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for t in engine.ledger.read_jsonl("tasks.jsonl").into_iter().rev() {
+        let (Some(task), Some(base)) = (t["task"].as_str(), t["base"].as_str()) else { continue };
+        if !seen.insert(format!("{task}\u{0}{base}")) {
+            continue;
+        }
+        let checks = t["checks"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default();
+        out.push(Task { task: task.into(), base: base.into(), checks });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+/// Replay one task with `pins`, wait for it, score it, clean up.
+pub async fn replay(engine: &Arc<Engine>, t: &Task, pins: &BTreeMap<String, String>) -> Value {
+    let run = match engine.start_run_with(&t.task, Some(t.base.clone()), true, pins.clone(), Some(t.checks.clone())) {
+        Ok(r) => r,
+        Err(e) => return json!({"task": t.task, "score": 0.0, "state": "failed", "error": e.to_string()}),
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(60 * 30);
+    while run.receipt.lock().unwrap().is_none() || run.active() {
+        if std::time::Instant::now() > deadline {
+            run.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let result = score(&run);
+    run.sandbox.discard().await;
+    engine.runs.lock().unwrap().retain(|r| r.id != run.id);
+    result
+}
+
+fn score(run: &Run) -> Value {
+    let state = run.state();
+    let fixes = run.attempt.load(std::sync::atomic::Ordering::SeqCst);
+    let score = match (state.as_str(), fixes) {
+        ("done", 0) => 1.0,
+        ("done", _) => 0.6,
+        _ => 0.0,
+    };
+    let r = run.receipt.lock().unwrap().clone().unwrap_or(json!({}));
+    json!({
+        "task": run.task, "state": state, "fix_rounds": fixes, "score": score,
+        "seconds": r["seconds"], "tokens": r["tokens_in"].as_u64().unwrap_or(0) + r["tokens_out"].as_u64().unwrap_or(0),
+        "error": *run.error.lock().unwrap(),
+    })
+}
+
+/// Benchmark `models` on `skill` over your last `limit` tasks.
+/// `progress` is called with (model, task index, result) as results come in.
+pub async fn mine(engine: &Arc<Engine>, skill: &str, models: &[String], limit: usize, progress: impl Fn(&str, usize, &Value)) -> Result<Value> {
+    let items = tasks(engine, limit);
+    if items.is_empty() {
+        bail!("There are no finished tasks to replay yet. Run a few tasks first; each one that finishes becomes a test.");
+    }
+    let mut rows = vec![];
+    for m in models {
+        let mut pins = BTreeMap::new();
+        pins.insert(skill.to_string(), m.clone());
+        let mut results = vec![];
+        for (i, t) in items.iter().enumerate() {
+            let r = replay(engine, t, &pins).await;
+            progress(m, i, &r);
+            results.push(r);
+        }
+        let n = results.len() as f64;
+        let total: f64 = results.iter().map(|r| r["score"].as_f64().unwrap_or(0.0)).sum();
+        rows.push(json!({
+            "model": m,
+            "score": (total / n * 1000.0).round() / 10.0,
+            "passed": results.iter().filter(|r| r["state"] == "done").count(),
+            "first_try": results.iter().filter(|r| r["score"].as_f64() == Some(1.0)).count(),
+            "avg_seconds": (results.iter().filter_map(|r| r["seconds"].as_f64()).sum::<f64>() / n).round(),
+            "tokens": results.iter().filter_map(|r| r["tokens"].as_u64()).sum::<u64>(),
+            "results": results,
+        }));
+    }
+    rows.sort_by(|a, b| b["score"].as_f64().partial_cmp(&a["score"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+    let report = json!({"skill": skill, "tasks": items.len(), "at": crate::now_secs(), "models": rows});
+    let dir = engine.cfg.read().unwrap().state_dir().join("bench");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("latest.json"), serde_json::to_string_pretty(&report)?);
+    let _ = std::fs::write(dir.join(format!("mine-{skill}-{}.json", crate::now_secs() as u64)), serde_json::to_string_pretty(&report)?);
+    Ok(report)
+}
+
+/// Write benchmark scores into .lobe/scores.json so routing uses them.
+pub fn apply(engine: &Engine, report: &Value) -> Result<()> {
+    let skill = report["skill"].as_str().unwrap_or("code").to_string();
+    let p = engine.cfg.read().unwrap().state_dir().join("scores.json");
+    let mut scores: serde_json::Map<String, Value> = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    for row in report["models"].as_array().into_iter().flatten() {
+        let (Some(m), Some(s)) = (row["model"].as_str(), row["score"].as_f64()) else { continue };
+        let e = scores.entry(m.to_string()).or_insert_with(|| json!({}));
+        if !e["skills"].is_object() {
+            e["skills"] = json!({});
+        }
+        e["skills"][&skill] = json!(s);
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(&Value::Object(scores))?)?;
+    // Apply to the live config too.
+    let mut cfg = engine.cfg.write().unwrap();
+    for row in report["models"].as_array().into_iter().flatten() {
+        if let (Some(m), Some(s)) = (row["model"].as_str(), row["score"].as_f64()) {
+            if let Some(model) = cfg.models.iter_mut().find(|x| x.id == m) {
+                model.skills.insert(skill.clone(), s);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The models worth testing for a skill: usable ones that claim it, best first.
+pub fn candidates(engine: &Engine, skill: &str, max: usize) -> Vec<String> {
+    let cfg = engine.cfg.read().unwrap().clone();
+    let budget = engine.scheduler.budget();
+    let mut v: Vec<(String, f64)> = cfg
+        .models
+        .iter()
+        .filter(|m| engine.router.usable(&m.id) && crate::hw::vram::estimate(m, None).total <= budget)
+        .filter_map(|m| m.skills.get(skill).filter(|s| **s > 0.0).map(|s| (m.id.clone(), *s)))
+        .collect();
+    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    v.into_iter().take(max).map(|x| x.0).collect()
+}

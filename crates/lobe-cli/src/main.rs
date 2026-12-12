@@ -6,6 +6,7 @@
 //!   lobe route [skill...]           show which model each kind of step goes to
 //!   lobe bench import <file>        import LocalBench results as skill scores
 //!   lobe pull [--only=a,b] [--yes]  download missing Ollama models
+//!   lobe night [export]             run the night shift now (or just export training data)
 //!   lobe run "task" [--yes]         run a task in the terminal
 //!   lobe serve [--port=7878]        open the UI in your browser
 //!
@@ -57,7 +58,7 @@ fn color(code: &str, s: &str) -> String {
 
 fn load_cfg(a: &Args) -> Result<Config> {
     let ws = a.flags.get("workspace").map(String::as_str);
-    if a.flags.contains_key("demo") {
+    if a.flags.contains_key("demo") && !a.flags.contains_key("config") {
         let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
         return Config::from_json(serde_json::from_str(DEMO_CONFIG)?, None, Some(ws.unwrap_or(&cwd)));
     }
@@ -134,6 +135,40 @@ async fn real_main() -> Result<()> {
             }
         }
         "pull" => pull(&a).await?,
+        "night" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            engine.refresh_availability().await;
+            if a.pos.first().map(String::as_str) == Some("export") {
+                let skill = a.flags.get("skill").cloned().unwrap_or_else(|| "code".into());
+                let dir = engine.cfg.read().unwrap().state_dir().join("night").join("export");
+                let (n, p) = lobe_core::nightshift::export(&engine, &skill, &dir)?;
+                println!("Wrote {n} verified {skill} examples and {p} tournament pairs to {}", dir.display());
+                return Ok(());
+            }
+            let mut rx = engine.bus.subscribe();
+            let printer = tokio::spawn(async move {
+                while let Ok(e) = rx.recv().await {
+                    if e["type"] == "night" {
+                        if let Some(t) = e["text"].as_str() {
+                            println!("{t}");
+                        }
+                    }
+                }
+            });
+            let summary = lobe_core::nightshift::run_once(&engine).await;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            printer.abort();
+            let summary = summary?;
+            println!("\nNight shift report:");
+            for r in summary["reports"].as_array().into_iter().flatten() {
+                println!("  {} ({}): {}", r["model"].as_str().unwrap_or(""), r["skill"].as_str().unwrap_or(""), match r["result"].as_str().unwrap_or("") {
+                    "promoted" => format!("promoted {} ({:.1} vs {:.1})", r["candidate"].as_str().unwrap_or(""), r["new_score"].as_f64().unwrap_or(0.0), r["old_score"].as_f64().unwrap_or(0.0)),
+                    "kept" => format!("kept the current model ({:.1} vs {:.1} for the new adapter)", r["old_score"].as_f64().unwrap_or(0.0), r["new_score"].as_f64().unwrap_or(0.0)),
+                    _ => r["why"].as_str().unwrap_or("").to_string(),
+                });
+            }
+        }
         "fit" => {
             let cfg = load_cfg(&a)?;
             let Some(id) = a.pos.first() else { bail!("Usage: lobe fit <model-id> [--ctx=N]") };
@@ -163,9 +198,49 @@ async fn real_main() -> Result<()> {
                 println!("{s:<7} → {}{adapter}  ({})", r.model, r.reason);
             }
         }
+        "bench" if a.pos.first().map(String::as_str) == Some("mine") => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            engine.refresh_availability().await;
+            let skill = a.flags.get("skill").cloned().unwrap_or_else(|| "code".into());
+            let limit: usize = a.flags.get("tasks").and_then(|t| t.parse().ok()).unwrap_or(6);
+            let models: Vec<String> = match a.flags.get("models") {
+                Some(m) => m.split(',').map(|x| x.trim().to_string()).collect(),
+                None => lobe_core::bench::candidates(&engine, &skill, 4),
+            };
+            let n = lobe_core::bench::tasks(&engine, limit).len();
+            println!("Replaying your last {n} task(s) with each of: {}. Commands not on your allowlist are refused, since nobody is watching.\n", models.join(", "));
+            let report = lobe_core::bench::mine(&engine, &skill, &models, limit, |m, i, r| {
+                let mark = match r["score"].as_f64().unwrap_or(0.0) {
+                    x if x >= 1.0 => color("32", "pass"),
+                    x if x > 0.0 => color("33", "pass after fixes"),
+                    _ => color("31", "fail"),
+                };
+                println!("  {m:<22} task {}: {mark}  {}", i + 1, r["task"].as_str().unwrap_or(""));
+            })
+            .await?;
+            println!("\n{:<22} {:>6} {:>8} {:>10} {:>9}", format!("{skill} leaderboard"), "score", "passed", "first try", "avg time");
+            for row in report["models"].as_array().into_iter().flatten() {
+                println!(
+                    "{:<22} {:>6.1} {:>6}/{:<2} {:>9} {:>8.0}s",
+                    row["model"].as_str().unwrap_or(""),
+                    row["score"].as_f64().unwrap_or(0.0),
+                    row["passed"].as_u64().unwrap_or(0),
+                    n,
+                    row["first_try"].as_u64().unwrap_or(0),
+                    row["avg_seconds"].as_f64().unwrap_or(0.0)
+                );
+            }
+            if a.flags.contains_key("apply") {
+                lobe_core::bench::apply(&engine, &report)?;
+                println!("\nSaved these as {skill} skill scores in .lobe/scores.json; routing uses them from now on.");
+            } else {
+                println!("\nAdd --apply to use these as {skill} skill scores for routing.");
+            }
+        }
         "bench" => {
             if a.pos.first().map(String::as_str) != Some("import") || a.pos.len() < 2 {
-                bail!("Usage: lobe bench import <results.json|results.csv>");
+                bail!("Usage: lobe bench import <results.json|results.csv>  or  lobe bench mine [--skill=code] [--models=a,b] [--tasks=6] [--apply]");
             }
             let cfg = load_cfg(&a)?;
             let r = localbench::import(Path::new(&a.pos[1]), &cfg.state_dir())?;
@@ -196,7 +271,9 @@ async fn real_main() -> Result<()> {
   lobe fit <model> [--ctx=N]      will it fit? longest context that fits
   lobe route [skill...]           show which model each kind of step goes to
   lobe bench import <file>        import LocalBench results as skill scores
+  lobe bench mine [--apply]       replay your own past tasks to rank models on your code
   lobe pull [--only=a,b] [--yes]  download missing Ollama models
+  lobe night [export]             run the night shift now (or just export training data)
   lobe run \"task\" [--yes]         run a task in the terminal
   lobe serve [--port=7878]        open the UI in your browser
 
@@ -244,6 +321,19 @@ async fn run(a: &Args) -> Result<()> {
             "model" => println!("{}", color("2", &format!("  [{} {}{}]", s("id"), s("state"), e["gb"].as_f64().map(|g| format!(" {g:.1} GB")).unwrap_or_default()))),
             "check" => println!("{}{}", if e["ok"].as_bool().unwrap_or(false) { color("32", "  check passed: ") } else { color("31", "  check failed: ") }, s("command")),
             "note" => println!("{}", color("2", &format!("  note: {}", s("text")))),
+            "doubt" => {
+                let n = e["lines"].as_array().map(|a| a.len()).unwrap_or(0);
+                println!("{}", color("33", &format!("  ? {} was unsure about {n} line(s) in {}", s("model"), s("path"))));
+            }
+            "look" => println!("{}", color(if e["ok"].as_bool().unwrap_or(false) { "32" } else { "33" }, &format!("  👁 {} looked at {} (round {}): {}", s("model"), s("stepId"), e["round"], if e["ok"].as_bool().unwrap_or(false) { "looks right".to_string() } else { format!("{} problem(s)", e["issues"].as_array().map(|a| a.len()).unwrap_or(0)) }))),
+            "receipt" if s("runId") == run_id => println!("\n{}", receipt_line(&e["receipt"])),
+            "tournament" => match s("state").as_str() {
+                "start" => println!("{}", color("35", &format!("  ⚔ tournament for {}: {}", s("stepId"), e["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" vs ")).unwrap_or_default()))),
+                "entry" => println!("{}", color("2", &format!("    {} {}: +{} -{}{}", e["entry"]["model"].as_str().unwrap_or(""), if e["entry"]["finished"] == true { "finished" } else { "didn't finish" }, e["entry"]["added"], e["entry"]["removed"], match e["entry"]["passed"].as_bool() { Some(true) => ", checks pass", Some(false) => ", checks fail", None => "" }))),
+                "winner" => println!("{}", color("32", &format!("    winner: {} ({})", s("model"), s("why")))),
+                _ => {}
+            },
+            "cache" => println!("{}", color("2", &format!("  {} {}'s project context", if s("action") == "restored" { "restored" } else { "saved" }, s("model")))),
             "governor" => {
                 let reasons: Vec<String> = e["reasons"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 println!("{}", color("33", &if reasons.is_empty() { "  resumed".to_string() } else { format!("  paused: {}", reasons.join(", ")) }));
@@ -357,4 +447,22 @@ async fn pull(a: &Args) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// "4m 12s · 18.2k tokens · 0.021 kWh ≈ $0.003 · the same tokens via a cloud API at your reference price ≈ $0.18"
+pub fn receipt_line(r: &serde_json::Value) -> String {
+    let cur = r["currency"].as_str().unwrap_or("$");
+    let secs = r["seconds"].as_f64().unwrap_or(0.0) as u64;
+    let toks = r["tokens_in"].as_u64().unwrap_or(0) + r["tokens_out"].as_u64().unwrap_or(0);
+    let toks = if toks >= 1000 { format!("{:.1}k", toks as f64 / 1000.0) } else { toks.to_string() };
+    let local = match (r["kwh"].as_f64(), r["cost"].as_f64()) {
+        (Some(k), Some(c)) => format!("{k:.3} kWh, about {cur}{} of electricity", if c < 0.01 { format!("{c:.4}") } else { format!("{c:.2}") }),
+        _ => "no GPU power reading, so no electricity cost".to_string(),
+    };
+    format!(
+        "Receipt: {}m {:02}s, {toks} tokens, {local}. The same tokens through a cloud API at {cur}{}/{cur}{} per million would be about {cur}{:.3}.",
+        secs / 60, secs % 60,
+        r["cloud_input_per_mtok"], r["cloud_output_per_mtok"],
+        r["cloud_cost"].as_f64().unwrap_or(0.0)
+    )
 }

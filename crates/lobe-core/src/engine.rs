@@ -3,10 +3,10 @@
 //! JSON arguments and returns JSON, so it crosses into JavaScript as-is.
 
 use crate::backends::{Backend, ChatOpts, ChatResult};
-use crate::board::Board;
 use crate::config::{Config, ModelSpec, SKILLS};
 use crate::events::Bus;
 use crate::history::History;
+use crate::ledger::Ledger;
 use crate::hw::{vram, Governor, Monitor};
 use crate::mcp::McpClient;
 use crate::router::Router;
@@ -16,7 +16,7 @@ use crate::scheduler::Scheduler;
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, RwLock};
 
 pub type SharedCfg = Arc<RwLock<Config>>;
@@ -24,8 +24,9 @@ pub type SharedCfg = Arc<RwLock<Config>>;
 pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
-pub const API: [&str; 16] = [
+pub const API: [&str; 23] = [
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
+    "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
 ];
 
 /// Does `available` (names a backend reports) include `name`? Ollama lists
@@ -45,6 +46,12 @@ pub struct Engine {
     pub history: Arc<History>,
     pub approvals: Arc<Approvals>,
     pub availability: Availability,
+    pub ledger: Ledger,
+    pub calibration: crate::doubt::Calibration,
+    /// Prompt caches saved on llama.cpp servers (file names), so they can be restored.
+    pub slots: Mutex<std::collections::HashSet<String>>,
+    /// A long background job (benchmark or night shift), if one is running.
+    pub job: Mutex<Option<String>>,
     pub runs: Mutex<Vec<Arc<Run>>>,
     mcp: Mutex<Vec<Arc<McpClient>>>,
 }
@@ -56,12 +63,19 @@ impl Engine {
         let monitor = Arc::new(Monitor::new(cfg.governor.pause_when_running.clone(), demo));
         let governor = Arc::new(Governor::new(cfg.governor.clone(), monitor.clone(), bus.clone()));
         let history = Arc::new(History::new(cfg.state_dir()));
+        let ledger = Ledger::new(&cfg.state_dir());
+        let calibration = crate::doubt::Calibration::new(&cfg.state_dir());
         let cfg: SharedCfg = Arc::new(RwLock::new(cfg));
         let scheduler = Arc::new(Scheduler::new(cfg.clone(), backends, governor.clone(), bus.clone()));
         let availability: Availability = Arc::new(RwLock::new(HashMap::new()));
+        let cfg_for_slots = cfg.read().unwrap().state_dir();
         let router = Router::new(cfg.clone(), scheduler.clone(), history.clone(), availability.clone());
         Arc::new(Self {
             availability,
+            ledger,
+            calibration,
+            job: Mutex::new(None),
+            slots: Mutex::new(std::fs::read_to_string(cfg_state_dir_slots(&cfg_for_slots)).ok().map(|t| t.lines().map(String::from).collect()).unwrap_or_default()),
             approvals: Arc::new(Approvals::new(bus.clone())),
             cfg,
             bus,
@@ -80,6 +94,25 @@ impl Engine {
     pub fn start(self: &Arc<Self>) {
         self.monitor.start(self.bus.clone());
         self.governor.start();
+        crate::nightshift::schedule(self.clone());
+        // Attribute GPU energy to whatever runs are active, every two seconds.
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut last = std::time::Instant::now();
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let dt = last.elapsed().as_secs_f64();
+                last = std::time::Instant::now();
+                let watts = me.monitor.last()["gpu"]["power_w"].as_f64();
+                let active: Vec<Arc<Run>> = me.runs.lock().unwrap().iter().filter(|r| r.active()).cloned().collect();
+                if let (Some(w), false) = (watts, active.is_empty()) {
+                    for r in &active {
+                        *r.energy_j.lock().unwrap() += w * dt / active.len() as f64;
+                        r.power_seen.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        });
         // Check which backends are up and which models are downloaded, then load
         // the always-resident ones. Re-check every 30 seconds.
         let me = self.clone();
@@ -163,11 +196,18 @@ impl Engine {
 
     pub async fn chat_streaming(&self, model: &ModelSpec, messages: &[Value], schema: Option<Value>, run_id: &str, step_id: &str) -> Result<ChatResult> {
         let bus = self.bus.clone();
+        let run_id_owned = run_id.to_string();
         let (run_id, step_id, mid) = (run_id.to_string(), step_id.to_string(), model.id.clone());
         let on_token = Arc::new(move |t: &str| {
             bus.emit(json!({"type": "token", "runId": run_id, "stepId": step_id, "model": mid, "text": t}));
         });
-        self.chat(model, messages, ChatOpts { schema, on_token: Some(on_token), ..Default::default() }).await
+        let doubt = self.cfg.read().unwrap().doubt.enabled;
+        let r = self.chat(model, messages, ChatOpts { schema, on_token: Some(on_token), logprobs: doubt, ..Default::default() }).await;
+        if let (Ok(res), Some(run)) = (&r, self.runs.lock().unwrap().iter().find(|x| x.id == run_id_owned).cloned()) {
+            run.tokens_in.fetch_add(crate::budget::tokens(messages) as u64, Ordering::SeqCst);
+            run.tokens_out.fetch_add(res.tokens, Ordering::SeqCst);
+        }
+        r
     }
 
     /// Context compaction, done by the fast lobe.
@@ -216,16 +256,26 @@ impl Engine {
             "pin" => self.pin(&s(0), args.get(1).and_then(Value::as_str)),
             "setRouting" => self.set_routing(&s(0)),
             "preview" => Ok(serde_json::to_value(self.router.route(&s(0))?)?),
-            "diff" => Ok(json!({"diff": self.run(&s(0))?.sandbox.diff().await})),
+            "diff" => {
+                let r = self.run(&s(0))?;
+                Ok(json!({"diff": r.sandbox.diff().await, "doubts": self.flagged(&r)}))
+            }
             "undo" => {
                 let r = self.run(&s(0))?;
                 let ok = r.sandbox.undo().await;
+                if ok && !r.is_replay {
+                    let last = r.board.lock().unwrap().steps.iter().rev().find(|s| s.status == "done" && s.checkpoint.is_some()).cloned();
+                    if let Some(s) = last {
+                        self.ledger.outcome(&r.id, &s.id, s.model.as_deref().unwrap_or(""), &s.kind, "undone");
+                    }
+                }
                 Ok(json!({"ok": ok, "diff": r.sandbox.diff().await}))
             }
             "merge" => {
                 let r = self.run(&s(0))?;
                 let (ok, message) = r.sandbox.merge().await;
                 if ok {
+                    self.outcome_for_steps(&r, "merged");
                     *r.state.lock().unwrap() = "merged".into();
                     self.bus.emit(json!({"type": "run", "runId": r.id, "state": "merged", "detail": message}));
                 }
@@ -233,6 +283,9 @@ impl Engine {
             }
             "discard" => {
                 let r = self.run(&s(0))?;
+                if r.state() != "merged" {
+                    self.outcome_for_steps(&r, "discarded");
+                }
                 r.sandbox.discard().await;
                 *r.state.lock().unwrap() = "discarded".into();
                 self.bus.emit(json!({"type": "run", "runId": r.id, "state": "discarded"}));
@@ -259,6 +312,98 @@ impl Engine {
                 Ok(json!({"ok": true}))
             }
             "recheck" => Ok(json!(self.refresh_availability().await)),
+            "benchMine" => {
+                let skill = if s(0).is_empty() { "code".to_string() } else { s(0) };
+                let models: Vec<String> = args.get(1).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                let limit = args.get(2).and_then(Value::as_u64).unwrap_or(6) as usize;
+                let models = if models.is_empty() { crate::bench::candidates(self, &skill, 4) } else { models };
+                self.begin_job("benchmark")?;
+                let me = self.clone();
+                tokio::spawn(async move {
+                    me.bus.emit(json!({"type": "bench", "state": "running", "skill": skill, "models": models}));
+                    let bus = me.bus.clone();
+                    let r = crate::bench::mine(&me, &skill, &models, limit, |m, i, res| {
+                        bus.emit(json!({"type": "bench", "state": "progress", "model": m, "index": i, "result": res}));
+                    })
+                    .await;
+                    match r {
+                        Ok(report) => me.bus.emit(json!({"type": "bench", "state": "done", "report": report})),
+                        Err(e) => me.bus.emit(json!({"type": "bench", "state": "failed", "error": e.to_string()})),
+                    }
+                    *me.job.lock().unwrap() = None;
+                });
+                Ok(json!({"ok": true}))
+            }
+            "setTournament" => {
+                let patch = args.first().cloned().unwrap_or(json!({}));
+                {
+                    let mut c = self.cfg.write().unwrap();
+                    if let Some(v) = patch["enabled"].as_bool() {
+                        c.tournament.enabled = v;
+                    }
+                    if let Some(v) = patch["size"].as_u64() {
+                        c.tournament.size = (v as usize).clamp(2, 5);
+                    }
+                    if let Some(v) = patch["only_fixes"].as_bool() {
+                        c.tournament.only_fixes = v;
+                    }
+                }
+                let t = self.cfg.read().unwrap().tournament.clone();
+                let tv = serde_json::to_value(&t)?;
+                self.cfg.read().unwrap().persist(|raw| raw["tournament"] = tv.clone());
+                Ok(tv)
+            }
+            "nightStatus" => {
+                let p = self.cfg.read().unwrap().state_dir().join("night.json");
+                let hist: Value = std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!([]));
+                let trainable: Vec<String> = self.cfg.read().unwrap().models.iter().filter(|m| m.train.is_some() && m.trained_from.is_none()).map(|m| m.id.clone()).collect();
+                Ok(json!({"config": self.cfg.read().unwrap().night, "history": hist, "trainable": trainable, "job": *self.job.lock().unwrap()}))
+            }
+            "nightNow" => {
+                if self.runs.lock().unwrap().iter().any(|r| r.active()) {
+                    bail!("A run is going. The night shift needs the GPU to itself; try again when it's done.");
+                }
+                self.begin_job("night shift")?;
+                let me = self.clone();
+                tokio::spawn(async move {
+                    me.bus.emit(json!({"type": "night", "state": "running"}));
+                    let r = crate::nightshift::run_once(&me).await;
+                    *me.job.lock().unwrap() = None;
+                    match r {
+                        Ok(s) => me.bus.emit(json!({"type": "night", "state": "done", "summary": s})),
+                        Err(e) => me.bus.emit(json!({"type": "night", "state": "failed", "error": e.to_string()})),
+                    }
+                });
+                Ok(json!({"ok": true}))
+            }
+            "setNight" => {
+                let patch = args.first().cloned().unwrap_or(json!({}));
+                {
+                    let mut c = self.cfg.write().unwrap();
+                    if let Some(v) = patch["enabled"].as_bool() {
+                        c.night.enabled = v;
+                    }
+                    if let Some(v) = patch["start"].as_str() {
+                        c.night.start = v.into();
+                    }
+                    if let Some(v) = patch["end"].as_str() {
+                        c.night.end = v.into();
+                    }
+                }
+                let nv = serde_json::to_value(&self.cfg.read().unwrap().night)?;
+                self.cfg.read().unwrap().persist(|raw| raw["night"] = nv.clone());
+                Ok(nv)
+            }
+            "benchLatest" => {
+                let p = self.cfg.read().unwrap().state_dir().join("bench").join("latest.json");
+                Ok(std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null))
+            }
+            "benchApply" => {
+                let p = self.cfg.read().unwrap().state_dir().join("bench").join("latest.json");
+                let report: Value = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+                crate::bench::apply(self, &report)?;
+                Ok(json!({"ok": true}))
+            }
             "setEnabled" => {
                 let (id, on) = (s(0), b(1));
                 {
@@ -283,28 +428,81 @@ impl Engine {
     }
 
     pub fn start_run(self: &Arc<Self>, task: &str) -> Result<Value> {
+        let run = self.start_run_at(task, None, false)?;
+        Ok(json!({"runId": run.id}))
+    }
+
+    /// Start a run, optionally from a specific commit. Replays (benchmarks)
+    /// don't log themselves as tasks or training data.
+    pub fn start_run_at(self: &Arc<Self>, task: &str, base: Option<String>, replay: bool) -> Result<Arc<Run>> {
+        self.start_run_with(task, base, replay, Default::default(), None)
+    }
+
+    /// The full form: pins and checks just for this run.
+    pub fn start_run_with(
+        self: &Arc<Self>,
+        task: &str,
+        base: Option<String>,
+        replay: bool,
+        pins: BTreeMap<String, String>,
+        checks: Option<Vec<String>>,
+    ) -> Result<Arc<Run>> {
         let task = task.trim();
         if task.is_empty() {
             bail!("Describe what you want built first.");
         }
         let id = format!("{}-{:04x}", chrono_like_stamp(), rand::random::<u16>());
-        let sandbox = Sandbox::new(self.cfg.clone(), self.governor.clone(), self.approvals.clone(), self.bus.clone(), id.clone());
-        let run = Arc::new(Run {
-            id: id.clone(),
-            task: task.to_string(),
-            sandbox,
-            board: Mutex::new(Board::new(id.clone(), task.to_string(), self.bus.clone())),
-            state: Mutex::new("planning".into()),
-            error: Mutex::new(None),
-            stop: AtomicBool::new(false),
-            attempt: AtomicU32::new(0),
-            planner: Mutex::new(None),
-            started: crate::now_secs(),
-        });
+        let mut sandbox = Sandbox::new(self.cfg.clone(), self.governor.clone(), self.approvals.clone(), self.bus.clone(), id.clone());
+        sandbox.start_at = base;
+        sandbox.unattended = replay;
+        let mut run = Run::new(id.clone(), task.to_string(), sandbox, self.bus.clone(), replay);
+        run.pins = pins;
+        run.checks = checks;
+        let run = Arc::new(run);
         self.runs.lock().unwrap().push(run.clone());
-        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task}));
-        tokio::spawn(crate::orchestrator::execute(self.clone(), run));
-        Ok(json!({"runId": id}))
+        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay}));
+        tokio::spawn(crate::orchestrator::execute(self.clone(), run.clone()));
+        Ok(run)
+    }
+
+    /// Lines worth a second look, per file, using each model's learned threshold.
+    pub fn flagged(&self, run: &Run) -> Value {
+        let default = self.cfg.read().unwrap().doubt.threshold;
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for d in run.doubts.lock().unwrap().iter() {
+            let model = d["model"].as_str().unwrap_or("");
+            let t = self.calibration.threshold(model, default);
+            let path = d["path"].as_str().unwrap_or("").to_string();
+            for l in d["lines"].as_array().into_iter().flatten() {
+                let (Some(text), Some(p)) = (l[0].as_str(), l[1].as_f64()) else { continue };
+                if p < t && !text.trim().is_empty() {
+                    out.entry(path.clone()).or_default().push(text.to_string());
+                }
+            }
+        }
+        json!(out)
+    }
+
+    /// Claim the single slot for a long background job.
+    pub fn begin_job(&self, name: &str) -> Result<()> {
+        let mut j = self.job.lock().unwrap();
+        if let Some(cur) = &*j {
+            bail!("A {cur} is already running. Wait for it to finish.");
+        }
+        *j = Some(name.to_string());
+        Ok(())
+    }
+
+    /// Record an outcome for every finished step of a run.
+    fn outcome_for_steps(&self, run: &Run, kind: &str) {
+        if run.is_replay {
+            return;
+        }
+        for s in run.board.lock().unwrap().steps.iter().filter(|s| s.status == "done") {
+            if let Some(m) = &s.model {
+                self.ledger.outcome(&run.id, &s.id, m, &s.kind, kind);
+            }
+        }
     }
 
     pub fn state(&self) -> Value {
@@ -353,9 +551,13 @@ impl Engine {
             "checker": cfg.checker,
             "hw": self.monitor.last(),
             "vram": {"used": (self.scheduler.used() * 100.0).round() / 100.0, "budget": budget},
-            "runs": self.runs.lock().unwrap().iter().map(|r| r.summary()).collect::<Vec<_>>(),
+            "runs": self.runs.lock().unwrap().iter().filter(|r| !r.is_replay).map(|r| r.summary()).collect::<Vec<_>>(),
             "pending": pending,
             "mcp": self.mcp_clients().iter().map(|c| json!({"name": c.name, "tools": c.tools().len()})).collect::<Vec<_>>(),
+            "job": *self.job.lock().unwrap(),
+            "tournament": cfg.tournament,
+            "night": cfg.night,
+            "replayable_tasks": crate::bench::tasks(self, 1000).len(),
         })
     }
 
@@ -414,4 +616,91 @@ impl Engine {
 fn chrono_like_stamp() -> String {
     let s = crate::now_secs() as u64 % 86_400;
     format!("{:02}{:02}{:02}", s / 3600, (s / 60) % 60, s % 60)
+}
+
+fn cfg_state_dir_slots(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("slots.txt")
+}
+
+impl Engine {
+    /// The cache file name for a model and a system prompt: same model + same
+    /// project outline = same file.
+    pub fn slot_name(model: &ModelSpec, system: &str) -> String {
+        // FNV-1a, enough to tell prompts apart.
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in system.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let safe: String = model.id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        format!("lobe-{safe}-{h:016x}.bin")
+    }
+
+    /// Before a model's first request in a step: restore its saved prompt cache if we have one.
+    pub async fn slot_restore(&self, model: &ModelSpec, system: &str, run_id: &str) -> bool {
+        if !model.slot_cache {
+            return false;
+        }
+        let name = Self::slot_name(model, system);
+        if !self.slots.lock().unwrap().contains(&name) {
+            return false;
+        }
+        match self.scheduler.backend_for(model).slot(model, "restore", &name).await {
+            Ok(()) => {
+                self.bus.emit(json!({"type": "cache", "runId": run_id, "model": model.id, "action": "restored", "file": name}));
+                true
+            }
+            Err(e) => {
+                self.bus.log("warn", e.to_string());
+                self.slots.lock().unwrap().remove(&name);
+                false
+            }
+        }
+    }
+
+    /// After a model processed a new project outline: save it for next time.
+    pub async fn slot_save(&self, model: &ModelSpec, system: &str, run_id: &str) {
+        if !model.slot_cache {
+            return;
+        }
+        let name = Self::slot_name(model, system);
+        if self.slots.lock().unwrap().contains(&name) {
+            return;
+        }
+        match self.scheduler.backend_for(model).slot(model, "save", &name).await {
+            Ok(()) => {
+                let mut s = self.slots.lock().unwrap();
+                s.insert(name.clone());
+                let _ = std::fs::write(cfg_state_dir_slots(&self.cfg.read().unwrap().state_dir()), s.iter().cloned().collect::<Vec<_>>().join("\n"));
+                drop(s);
+                self.bus.emit(json!({"type": "cache", "runId": run_id, "model": model.id, "action": "saved", "file": name}));
+            }
+            Err(e) => self.bus.log("warn", e.to_string()),
+        }
+    }
+}
+
+impl Engine {
+    /// Add a model to the live lineup (not saved to the config file).
+    pub fn add_model(&self, m: ModelSpec) {
+        let mut c = self.cfg.write().unwrap();
+        c.models.retain(|x| x.id != m.id);
+        c.models.push(m);
+    }
+
+    pub fn remove_model(&self, id: &str) {
+        self.cfg.write().unwrap().models.retain(|x| x.id != id);
+        self.availability.write().unwrap().remove(id);
+    }
+
+    /// Save a model into lobe.config.json (replacing one with the same id).
+    pub fn persist_model(&self, m: &ModelSpec) {
+        let v = serde_json::to_value(m).unwrap_or_default();
+        self.cfg.read().unwrap().persist(|raw| {
+            if let Some(arr) = raw["models"].as_array_mut() {
+                arr.retain(|x| x["id"] != m.id.as_str());
+                arr.push(v);
+            }
+        });
+    }
 }

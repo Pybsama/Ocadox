@@ -7,16 +7,20 @@
 //! through [`Engine::call`].
 
 pub mod backends;
+pub mod bench;
 pub mod board;
 pub mod budget;
 pub mod config;
+pub mod doubt;
 pub mod engine;
 pub mod events;
 pub mod history;
 pub mod hw;
+pub mod ledger;
 pub mod localbench;
 pub mod look;
 pub mod mcp;
+pub mod nightshift;
 pub mod orchestrator;
 pub mod proc;
 pub mod repair;
@@ -27,6 +31,7 @@ pub mod sandbox;
 pub mod scheduler;
 pub mod specialist;
 pub mod tools;
+pub mod tournament;
 
 pub use config::Config;
 pub use engine::Engine;

@@ -23,6 +23,7 @@ const MAX_STEPS: usize = 8;
 
 pub async fn execute(engine: Arc<Engine>, run: Arc<Run>) {
     let r = run_inner(&engine, &run).await;
+    finish(&engine, &run, r.is_ok());
     match r {
         Ok(()) => set_state(&engine, &run, "done", None),
         Err(e) if e.downcast_ref::<Stopped>().is_some() => {
@@ -70,7 +71,7 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
 }
 
 async fn plan(engine: &Arc<Engine>, run: &Arc<Run>, prompt: &str) -> Result<Vec<Step>> {
-    let route = engine.router.route("plan")?;
+    let route = engine.router.route_with("plan", &run.pins)?;
     let model = engine.model(&route.model)?;
     *run.planner.lock().unwrap() = Some(route.model.clone());
     engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": "plan", "kind": "plan", "model": route.model, "reason": route.reason, "candidates": route.candidates}));
@@ -216,7 +217,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
         // Route all ready steps, then take one whose lobe is already loaded.
         let mut routed = vec![];
         for s in ready.drain(..) {
-            let r = engine.router.route(&s.kind)?;
+            let r = engine.router.route_with(&s.kind, &run.pins)?;
             routed.push((s, r));
         }
         routed.sort_by(|a, b| engine.scheduler.swap_cost(&a.1.model).partial_cmp(&engine.scheduler.swap_cost(&b.1.model)).unwrap_or(std::cmp::Ordering::Equal));
@@ -228,22 +229,34 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
         step.status = "loading".into();
         run.board.lock().unwrap().set_step(step.clone());
 
-        let acquired = engine.scheduler.acquire(&route.model, route.adapter.as_deref()).await;
-        let result = match acquired {
-            Err(e) => Err(e),
-            Ok(()) => {
-                step.status = "working".into();
-                run.board.lock().unwrap().set_step(step.clone());
-                let r = specialist::work(engine, run, &step).await;
-                engine.scheduler.release(&route.model);
-                r
+        let result = if crate::tournament::wanted(engine, run, &step) {
+            step.status = "working".into();
+            run.board.lock().unwrap().set_step(step.clone());
+            match crate::tournament::run(engine, run, &step).await {
+                Ok(o) => {
+                    step.model = Some(o.model);
+                    step.adapter = o.adapter;
+                    Ok(o.summary)
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            match engine.scheduler.acquire(&route.model, route.adapter.as_deref()).await {
+                Err(e) => Err(e),
+                Ok(()) => {
+                    step.status = "working".into();
+                    run.board.lock().unwrap().set_step(step.clone());
+                    let r = specialist::work(engine, run, &step).await;
+                    engine.scheduler.release(&route.model);
+                    r
+                }
             }
         };
         match result {
             Ok(summary) => {
                 step.summary = Some(summary);
                 step.status = "done".into();
-                step.checkpoint = run.sandbox.checkpoint(&format!("lobe {} ({}): {}", step.id, route.model, step.goal)).await;
+                step.checkpoint = run.sandbox.checkpoint(&format!("lobe {} ({}): {}", step.id, step.model.as_deref().unwrap_or(&route.model), step.goal)).await;
                 done.push(step.clone());
                 run.board.lock().unwrap().set_step(step.clone());
                 // Look at what a UI step built, and have it fixed if something's off.
@@ -265,7 +278,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
 
 /// Runs the checker commands. None if none are configured.
 async fn check(engine: &Arc<Engine>, run: &Arc<Run>) -> Option<(bool, String)> {
-    let cmds = engine.cfg.read().unwrap().checker.commands.clone();
+    let cmds = run.checks.clone().unwrap_or_else(|| engine.cfg.read().unwrap().checker.commands.clone());
     if cmds.is_empty() {
         return None;
     }
@@ -287,6 +300,13 @@ async fn check(engine: &Arc<Engine>, run: &Arc<Run>) -> Option<(bool, String)> {
 /// attempt. A failure blames the steps whose files the error mentions; if it
 /// mentions none, the plan missed something, so the planner takes the blame.
 fn record_outcome(engine: &Engine, run: &Run, steps: &[Step], ok: bool, output: &str) {
+    if !run.is_replay {
+        for s in steps {
+            if let Some(m) = &s.model {
+                engine.ledger.outcome(&run.id, &s.id, m, &s.kind, if ok { "check_pass" } else { "check_fail" });
+            }
+        }
+    }
     let h = &engine.history;
     let planner = run.planner.lock().unwrap().clone();
     if ok {
@@ -321,7 +341,71 @@ fn record_outcome(engine: &Engine, run: &Run, steps: &[Step], ok: bool, output: 
     }
 }
 
+/// End-of-run bookkeeping: the electricity receipt, learning from which written
+/// lines got changed later, and logging the task for future replays.
+fn finish(engine: &Engine, run: &Run, ok: bool) {
+    // Receipt.
+    let e = engine.cfg.read().unwrap().energy.clone();
+    let tin = run.tokens_in.load(Ordering::SeqCst);
+    let tout = run.tokens_out.load(Ordering::SeqCst);
+    let joules = *run.energy_j.lock().unwrap();
+    let measured = run.power_seen.load(Ordering::SeqCst);
+    let kwh = joules / 3.6e6;
+    let receipt = json!({
+        "seconds": (crate::now_secs() - run.started).round(),
+        "tokens_in": tin,
+        "tokens_out": tout,
+        "kwh": if measured { json!((kwh * 10000.0).round() / 10000.0) } else { Value::Null },
+        "cost": if measured { json!((kwh * e.price_per_kwh * 10000.0).round() / 10000.0) } else { Value::Null },
+        "cloud_cost": ((tin as f64 * e.cloud_input_per_mtok + tout as f64 * e.cloud_output_per_mtok) / 1e6 * 10000.0).round() / 10000.0,
+        "currency": e.currency,
+        "price_per_kwh": e.price_per_kwh,
+        "cloud_input_per_mtok": e.cloud_input_per_mtok,
+        "cloud_output_per_mtok": e.cloud_output_per_mtok,
+    });
+    *run.receipt.lock().unwrap() = Some(receipt.clone());
+    engine.bus.emit(json!({"type": "receipt", "runId": run.id, "receipt": receipt}));
+    if run.is_replay {
+        return;
+    }
+
+    // Which written lines were changed later? That's what doubt flags should predict.
+    let root = run.sandbox.root();
+    let mut per_model: std::collections::BTreeMap<String, Vec<(f64, bool)>> = Default::default();
+    let doubts = run.doubts.lock().unwrap().clone();
+    for d in &doubts {
+        let path = d["path"].as_str().unwrap_or("");
+        let Ok(p) = crate::tools::resolve(&root, path) else { continue };
+        let final_lines: std::collections::HashSet<String> = std::fs::read_to_string(p).unwrap_or_default().lines().map(|l| l.trim().to_string()).collect();
+        let model = d["model"].as_str().unwrap_or("").to_string();
+        for l in d["lines"].as_array().into_iter().flatten() {
+            let (Some(text), Some(prob)) = (l[0].as_str(), l[1].as_f64()) else { continue };
+            if text.trim().is_empty() {
+                continue;
+            }
+            per_model.entry(model.clone()).or_default().push((prob, !final_lines.contains(text.trim())));
+        }
+    }
+    for (m, s) in per_model {
+        engine.calibration.add(&m, &s);
+    }
+
+    // Log finished tasks so `lobe bench mine` and the night shift can replay them.
+    if ok {
+        if let Some(base) = run.sandbox.base() {
+            let b = run.board.lock().unwrap();
+            engine.ledger.task(&json!({
+                "run": run.id, "task": run.task, "base": base,
+                "checks": engine.cfg.read().unwrap().checker.commands,
+                "fix_rounds": run.attempt.load(Ordering::SeqCst),
+                "steps": b.steps.iter().map(|s| json!({"id": s.id, "kind": s.kind, "model": s.model})).collect::<Vec<_>>(),
+                "at": crate::now_secs(),
+            }));
+        }
+    }
+}
+
 fn set_state(engine: &Engine, run: &Run, state: &str, detail: Option<String>) {
     *run.state.lock().unwrap() = state.into();
-    engine.bus.emit(json!({"type": "run", "runId": run.id, "state": state, "task": run.task, "detail": detail}));
+    engine.bus.emit(json!({"type": "run", "runId": run.id, "state": state, "task": run.task, "detail": detail, "replay": run.is_replay}));
 }

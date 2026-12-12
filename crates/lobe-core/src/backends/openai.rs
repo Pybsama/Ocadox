@@ -50,6 +50,9 @@ impl OpenAiBackend {
         if let Some(n) = opts.max_tokens {
             body["max_tokens"] = json!(n);
         }
+        if opts.logprobs {
+            body["logprobs"] = json!(true);
+        }
         if let (Some(schema), true) = (&opts.schema, model.constrained) {
             body["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "reply", "strict": true, "schema": schema}});
         }
@@ -74,6 +77,7 @@ impl OpenAiBackend {
         let mut buf = String::new();
         let mut text = String::new();
         let mut tokens = 0u64;
+        let mut logprobs: Vec<(String, f64)> = vec![];
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
             buf.push_str(&String::from_utf8_lossy(&chunk));
@@ -95,12 +99,19 @@ impl OpenAiBackend {
                         }
                     }
                 }
+                if let Some(lp) = j["choices"][0]["logprobs"]["content"].as_array() {
+                    for t in lp {
+                        if let (Some(tok), Some(p)) = (t["token"].as_str(), t["logprob"].as_f64()) {
+                            logprobs.push((tok.to_string(), p));
+                        }
+                    }
+                }
                 if let Some(n) = j["usage"]["completion_tokens"].as_u64() {
                     tokens = n;
                 }
             }
         }
-        Ok(ChatResult { text, tokens, seconds: start.elapsed().as_secs_f64() })
+        Ok(ChatResult { text, tokens, seconds: start.elapsed().as_secs_f64(), logprobs })
     }
 
     pub async fn list_models(&self) -> Result<Vec<String>> {
@@ -140,6 +151,20 @@ impl OpenAiBackend {
                 let _ = self.req(reqwest::Method::GET, "/unload").send().await;
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    pub async fn slot(&self, model: &ModelSpec, action: &str, filename: &str) -> Result<()> {
+        let path = match self.spec.kind.as_str() {
+            "llamacpp" => format!("/slots/0?action={action}"),
+            // llama-swap passes /upstream/<model>/... straight to that model's llama-server.
+            "llama-swap" => format!("/upstream/{}/slots/0?action={action}", model.model),
+            _ => bail!("{} can't save prompt caches; only llama.cpp can.", self.spec.id),
+        };
+        let r = self.req(reqwest::Method::POST, &path).json(&json!({"filename": filename})).send().await.map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+        if !r.status().is_success() {
+            bail!("{} couldn't {action} the prompt cache ({}). Start llama-server with --slot-save-path.", self.spec.id, r.status());
         }
         Ok(())
     }

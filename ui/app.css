@@ -226,6 +226,35 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .field input[type="range"] { accent-color: var(--hot-2); width: 100%; }
 .field input[type="text"] { background: var(--field); border: 1px solid var(--rule-strong); border-radius: 3px; padding: 6px 8px; }
 
+/* ---- improve drawer ---- */
+.improve { width: min(460px, 100%); }
+.imp { border-top: 1px solid var(--rule); padding-top: var(--s3); margin-top: var(--s4); }
+.imp .sub-title { margin-top: 0; color: var(--bone); }
+.imp-row { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; margin: var(--s2) 0; }
+.imp select, .imp input[type="time"] { background: var(--field); border: 1px solid var(--rule-strong); border-radius: 3px; padding: 4px 6px; }
+.check { display: flex; gap: var(--s2); align-items: center; margin: var(--s2) 0; }
+.check input { accent-color: var(--hot-2); }
+.board-table { width: 100%; border-collapse: collapse; font-size: var(--t-xs); margin-top: var(--s2); }
+.board-table th { text-align: left; font-weight: 500; color: var(--bone-dim); border-bottom: 1px solid var(--rule); padding: 4px 0; }
+.board-table td { padding: 4px 0; border-bottom: 1px solid color-mix(in srgb, var(--rule) 50%, transparent); }
+.board-table td.num, .board-table th.num { text-align: right; }
+.board-table tr:first-child td { color: var(--hot-1); }
+.night-log { font: 11px/1.5 var(--code); background: var(--field); border: 1px solid var(--rule); padding: var(--s2); max-height: 180px; overflow: auto; white-space: pre-wrap; }
+.night-report { font-size: var(--t-xs); color: var(--bone-dim); margin: var(--s2) 0 0; }
+.night-report b { color: var(--bone); font-weight: 500; }
+
+/* ---- receipt, tournaments, doubts ---- */
+.receipt { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--s3); margin: 0 0 var(--s3); font-size: var(--t-xs); }
+.receipt dt { color: var(--bone-dim); }
+.receipt dd { margin: 0; }
+.receipt dd.save { color: var(--hot-1); }
+.tourney { font-size: var(--t-xs); color: var(--bone-dim); margin: var(--s1) 0 0; }
+.tourney b { color: var(--bone); font-weight: 500; }
+.tourney ul { margin: 2px 0 0; padding-left: var(--s4); }
+.d-doubt { box-shadow: inset 3px 0 0 var(--hot-2); }
+.d-doubt::after { content: "  ?"; color: var(--hot-2); font-weight: 700; }
+.doubt-mark { display: inline-block; width: 16px; text-align: center; color: #2a1600; background: var(--hot-2); border-radius: 2px; font-weight: 700; }
+
 /* ---- composer ---- */
 .composer { border-top: 1px solid var(--rule); padding: var(--s3) var(--s5); }
 .prompt { display: flex; gap: var(--s3); align-items: stretch; }

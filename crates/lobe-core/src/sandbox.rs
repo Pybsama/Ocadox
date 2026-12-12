@@ -83,13 +83,18 @@ pub struct Sandbox {
     approvals: Arc<Approvals>,
     bus: Bus,
     pub run_id: String,
+    /// Start from this commit instead of HEAD (benchmark replays).
+    pub start_at: Option<String>,
+    /// Nobody is watching (benchmarks, night shift): commands that would need
+    /// approval are refused instead of waiting.
+    pub unattended: bool,
     state: Mutex<State>,
 }
 
 impl Sandbox {
     pub fn new(cfg: SharedCfg, gov: Arc<Governor>, approvals: Arc<Approvals>, bus: Bus, run_id: String) -> Self {
         let root = cfg.read().unwrap().workspace.clone();
-        Self { cfg, gov, approvals, bus, run_id, state: Mutex::new(State { root, ..Default::default() }) }
+        Self { cfg, gov, approvals, bus, run_id, start_at: None, unattended: false, state: Mutex::new(State { root, ..Default::default() }) }
     }
 
     pub fn root(&self) -> String {
@@ -100,6 +105,9 @@ impl Sandbox {
     }
     pub fn is_worktree(&self) -> bool {
         self.state.lock().unwrap().worktree
+    }
+    pub fn base(&self) -> Option<String> {
+        self.state.lock().unwrap().base.clone()
     }
 
     fn workspace(&self) -> String {
@@ -123,7 +131,8 @@ impl Sandbox {
         if !enabled {
             return Ok(());
         }
-        let head = git(&["rev-parse", "HEAD"], &ws).await;
+        let rev = self.start_at.clone().unwrap_or_else(|| "HEAD".into());
+        let head = git(&["rev-parse", &rev], &ws).await;
         if head.code != 0 {
             self.note("The repository has no commits yet, so the run edits files in place. Make a first commit to get worktrees.");
             return Ok(());
@@ -141,6 +150,52 @@ impl Sandbox {
             self.note("You have uncommitted changes. The run starts from your last commit and won't see them.");
         }
         Ok(())
+    }
+
+    /// A throwaway worktree branched from this one's current HEAD, for one
+    /// tournament contestant.
+    pub async fn child(&self, label: &str) -> Result<Sandbox> {
+        let st = self.state.lock().unwrap().clone();
+        if !st.worktree {
+            bail!("Tournaments need the run to have its own git worktree.");
+        }
+        let head = git(&["rev-parse", "HEAD"], &st.root).await.out.trim().to_string();
+        let branch = format!("lobe/run-{}-{label}", self.run_id);
+        let dir = self.cfg.read().unwrap().state_dir().join("worktrees").join(format!("{}-{label}", self.run_id)).to_string_lossy().into_owned();
+        let r = git(&["worktree", "add", "-q", "-b", &branch, &dir, &head], &st.root).await;
+        if r.code != 0 {
+            bail!("Could not create a contestant worktree: {}", r.err.trim());
+        }
+        Ok(Sandbox {
+            cfg: self.cfg.clone(),
+            gov: self.gov.clone(),
+            approvals: self.approvals.clone(),
+            bus: self.bus.clone(),
+            run_id: self.run_id.clone(),
+            start_at: None,
+            unattended: self.unattended,
+            state: Mutex::new(State { root: dir, branch: Some(branch), base: Some(head), worktree: true }),
+        })
+    }
+
+    /// Bring a contestant's commits into this worktree (fast-forward).
+    pub async fn take(&self, child: &Sandbox) -> Result<()> {
+        let branch = child.branch().unwrap_or_default();
+        let r = git(&["merge", "--ff-only", "-q", &branch], &self.root()).await;
+        if r.code != 0 {
+            bail!("Couldn't apply the winning attempt: {}", r.err.trim());
+        }
+        Ok(())
+    }
+
+    /// Lines changed since this worktree's base, as (added, removed).
+    pub async fn churn(&self) -> (u64, u64) {
+        let st = self.state.lock().unwrap().clone();
+        let out = git(&["diff", "--numstat", st.base.as_deref().unwrap_or("HEAD")], &st.root).await.out;
+        out.lines().fold((0, 0), |(a, d), l| {
+            let mut it = l.split_whitespace();
+            (a + it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0), d + it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0))
+        })
     }
 
     /// Commit whatever the step changed. Returns the short hash, or None if nothing changed.
@@ -253,6 +308,10 @@ impl Sandbox {
         let has_shell_ops = t.contains([';', '&', '|', '`', '$', '<', '>']);
         if !has_shell_ops && prefixes.iter().any(|p| t == p.as_str() || t.starts_with(&format!("{p} "))) {
             return true;
+        }
+        if self.unattended {
+            self.bus.emit(json!({"type": "note", "runId": self.run_id, "text": format!("Refused `{command}`: nobody is here to approve it during an unattended run. Add it to sandbox.allowlist to allow it.")}));
+            return false;
         }
         self.approvals.request(&self.run_id, command).await
     }

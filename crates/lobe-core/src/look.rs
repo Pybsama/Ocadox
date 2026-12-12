@@ -131,7 +131,7 @@ pub struct Review {
 }
 
 async fn review(engine: &Engine, run: &Arc<Run>, step: &Step, shots: &[(String, Vec<u8>)], round: u32) -> Result<(Review, String)> {
-    let route = engine.router.route("vision")?;
+    let route = engine.router.route_with("vision", &run.pins)?;
     let model = engine.model(&route.model)?;
     if !model.vision {
         bail!("No vision model is available to look at the result.");

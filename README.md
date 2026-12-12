@@ -163,6 +163,78 @@ To build from a mockup, put the image in your project and name it in the task ("
 
 `sandbox.approval` decides when Lobe stops to ask: `"ask"` (every command not on the allowlist), `"allowlist"` (only unknown commands), or `"auto"` (never). `lobe run --yes` does the same for one run. Pair `"auto"` with `"mode": "bwrap"` or `"docker"` so agents can't touch anything outside the project.
 
+## Things only a local setup can do
+
+Your GPU is already paid for, so Lobe spends spare GPU time on getting better at *your* code. Everything here is in the **Improve** drawer of the app and in `lobe.config.json`. Lobe logs every run to `.lobe/` (transcripts, outcomes, finished tasks), and these features learn from that log.
+
+### Your own leaderboard
+
+```bash
+lobe bench mine --skill=code --tasks=8          # replay your last 8 finished tasks on each code model
+lobe bench mine --models=qwen2.5-coder-14b,devstral-24b --apply
+```
+
+Each finished task is replayed from the commit it started on, once per model, with that model pinned and your checks run. Scores: 100 for passing first try, 60 for passing after fixes, 0 otherwise. `--apply` (or *Use these scores for routing*) saves them to `.lobe/scores.json`, so routing follows how models do on your repo, not on public benchmarks.
+
+### Tournaments
+
+```json
+"tournament": { "enabled": true, "size": 3, "kinds": ["code"], "only_fixes": false }
+```
+
+Several models do the same step, each in its own worktree. The one that passes your checks with the smallest change wins; with no checks, a judge model picks. Wins and losses go into the log. Steps with a pinned model, or with fewer than two usable models, run normally. `only_fixes` saves GPU time by holding tournaments only after a check fails.
+
+### Doubt highlighting
+
+```json
+"doubt": { "enabled": true, "threshold": 0.35 }
+```
+
+Lobe asks the backend for token probabilities (llama.cpp, llama-swap and recent Ollama return them) and marks the lines the model was least sure about with **?** in the changes view. Lobe compares flagged lines against what you merge, edit or undo, and after about 200 lines per model it sets the threshold per model from your own history (`.lobe/doubt.json`).
+
+### Repo KV cache
+
+```json
+{ "id": "qwen2.5-coder-14b", "backend": "llamacpp", "slot_cache": true, ... }
+```
+
+The system prompt (tools, rules, project outline) stays the same across steps, so its KV cache is saved after the first reply and restored on the next step. Long prompts then start in milliseconds. This needs llama.cpp's `llama-server --slot-save-path ./slots` (directly or behind llama-swap). Lobe saves one slot per model and repo.
+
+### Electricity receipt
+
+```json
+"energy": { "price_per_kwh": 0.15, "currency": "$", "cloud_in_per_mtok": 3.0, "cloud_out_per_mtok": 15.0 }
+```
+
+Every run ends with a receipt: time, tokens, measured GPU energy (from nvidia-smi power draw) and what it cost at your rate, next to what the same tokens would have cost on a cloud API.
+
+### Night shift
+
+```json
+"night": { "enabled": true, "start": "01:00", "end": "06:00", "min_examples": 20, "bench_tasks": 8 }
+```
+
+Mark a model as trainable:
+
+```json
+{ "id": "qwen2.5-coder-14b", ..., "train": { "hf_base": "Qwen/Qwen2.5-Coder-14B-Instruct", "skills": ["code"] } }
+```
+
+Inside the window, when you aren't running anything, Lobe:
+
+1. Exports steps that passed your checks or that you merged (`train.jsonl`), plus tournament winner/loser pairs (`pairs.jsonl`).
+2. Unloads the GPU models and trains a LoRA adapter with `scripts/train_lora.py` (Unsloth if installed, else transformers + peft + trl, QLoRA).
+3. Converts it to GGUF with `scripts/convert_lora.py` (set `LLAMA_CPP_DIR` to your llama.cpp checkout), and creates an Ollama model (`lobe-<id>-night<N>`) with the adapter.
+4. Benchmarks it against the base on your recent tasks. It is kept only if it scores higher; otherwise it's deleted.
+
+```bash
+pip install unsloth   # or: pip install torch transformers peft trl datasets bitsandbytes
+lobe night            # one shift now
+lobe night export     # just write the training data, to train your own way
+```
+
+`train_command` and `convert_command` in `night` can point at any trainer; `{base}`, `{data}`, `{out}`, `{skill}` and `{adapter}` are filled in. Ollama models are supported now; for other backends, use `lobe night export`.
+
 ## How a run works
 
 1. **Plan.** The planning lobe reads the task and the repo map, and returns up to 8 steps with kinds, files and dependencies.
@@ -185,6 +257,11 @@ crates/lobe-core/        The engine (library)
   src/sandbox.rs         Worktrees, checkpoints, approvals, bwrap/Docker
   src/repair.rs          Tool-call repair for small models
   src/look.rs            Screenshots + vision review + fix rounds for UI steps
+  src/ledger.rs          Run log: transcripts, outcomes, finished tasks
+  src/bench.rs           Personal leaderboard (replays your tasks)
+  src/tournament.rs      Several models per step; checks or a judge pick
+  src/doubt.rs           Low-confidence lines + learned thresholds
+  src/nightshift.rs      Overnight LoRA training, gated by your leaderboard
   src/tools.rs           Agent tools
   src/repomap.rs         Project outline; budget.rs: context compaction
   src/mcp.rs             Minimal stdio MCP client
@@ -193,6 +270,7 @@ crates/lobe-core/        The engine (library)
 crates/lobe-cli/         The `lobe` command and browser mode (axum + SSE)
 src-tauri/               The desktop app
 ui/                      Vanilla HTML, CSS, JS (scan.js draws the brain)
+scripts/                 LoRA training and GGUF conversion for the night shift
 ```
 
 ## Roadmap
@@ -203,6 +281,8 @@ ui/                      Vanilla HTML, CSS, JS (scan.js draws the brain)
 - AMD GPUs (rocm-smi) in the monitor
 - Fill-in-the-middle autocomplete in an editor pane
 - One-click LocalBench runs against the current model set
+- Night shift for llama.cpp and llama-swap models (Ollama only for now)
+- DPO on tournament pairs, not just SFT
 
 ## Contributing
 

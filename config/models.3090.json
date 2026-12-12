@@ -32,7 +32,8 @@
       "skills": { "code": 72 } },
     { "id": "qwen2.5-coder-14b", "backend": "ollama", "model": "qwen2.5-coder:14b",
       "params_b": 14, "file_gb": 9, "ctx": 32768, "kv_bits": 8, "tok_s": 70, "constrained": true,
-      "skills": { "code": 70, "fast": 55 } },
+      "skills": { "code": 70, "fast": 55 },
+      "train": { "hf_base": "Qwen/Qwen2.5-Coder-14B-Instruct", "skills": ["code"] } },
 
     { "_group": "Reasoning and debugging",
       "id": "gpt-oss-20b", "backend": "ollama", "model": "gpt-oss:20b",
