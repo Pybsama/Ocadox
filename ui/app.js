@@ -240,10 +240,32 @@
     el.hidden = false;
   }
 
-  function tourneyHtml(t) {
+  function tourneyHtml(t, stepId) {
     if (!t) return '';
     const entries = (t.entries || []).map(e => `<li>${esc(e.model)}: ${e.finished ? 'finished' : 'didn\'t finish'}${e.passed === true ? ', checks pass' : e.passed === false ? ', checks fail' : ''}, +${e.added} −${e.removed}</li>`).join('');
-    return `<div class="tourney">Tournament between ${t.models.map(esc).join(', ')}${t.winner ? `. <b>${esc(t.winner)} won</b>: ${esc(t.why)}` : '…'}${entries ? `<ul>${entries}</ul>` : ''}</div>`;
+    const choosing = t.choose && !t.winner;
+    const pages = (t.pages || []).map(p => `<li class="t-page${t.winnerN === p.n ? ' won' : ''}">
+        <button type="button" class="look-img" data-pick-open="${esc(stepId)}" aria-label="Compare the pages larger"><img src="${p.image}" alt="Page ${p.n}, built by ${esc(p.model)}"></button>
+        <span>${p.n}. ${esc(p.model)}, <b>${Math.round(p.score)}</b>/100</span></li>`).join('');
+    return `<div class="tourney">Tournament between ${t.models.map(esc).join(', ')}${t.winner ? `. <b>${esc(t.winner)} won</b>: ${esc(t.why)}` : '…'}
+      ${pages ? `<ul class="t-pages">${pages}</ul>` : ''}
+      ${choosing ? `<button type="button" class="btn btn-hot" data-pick-open="${esc(stepId)}">Pick the page</button>` : ''}
+      ${entries ? `<ul>${entries}</ul>` : ''}</div>`;
+  }
+
+  function openPicker(stepId) {
+    const t = S.tourneys[stepId];
+    if (!t || !t.pages) return;
+    const choosing = t.choose && !t.winner;
+    $('pickerTitle').textContent = choosing ? 'Which page should win?' : 'The pages in this tournament';
+    $('pickerWhy').textContent = `${t.reviewer} suggests page ${t.suggested}: ${t.reviewWhy}`;
+    $('pickerClose').textContent = choosing ? 'Decide later' : 'Close';
+    $('pickerPages').innerHTML = t.pages.map(p => `<li class="${p.n === t.suggested ? 'suggested' : ''}">
+        <img src="${p.image}" alt="Page ${p.n}, built by ${esc(p.model)}">
+        <p>Page ${p.n}: ${esc(p.model)}. ${Math.round(p.score)}/100${p.n === t.suggested ? ', suggested' : ''}</p>
+        ${choosing ? `<button type="button" class="btn${p.n === t.suggested ? ' btn-hot' : ''}" data-pick="${p.n}" data-step="${esc(stepId)}">Keep page ${p.n}</button>` : ''}
+      </li>`).join('');
+    if (!$('picker').open) $('picker').showModal();
   }
 
   function renderSteps() {
@@ -254,7 +276,7 @@
         <p class="step-goal">${esc(s.goal)}</p>
         <p class="step-meta">${kind}${s.model ? ` → <b>${esc(s.model)}</b>${s.adapter ? ' + ' + esc(s.adapter) : ''}` : ''}${s.files && s.files.length ? `. ${s.files.map(esc).join(', ')}` : ''}</p>
         ${s.summary ? `<p class="step-summary">${esc(s.summary)}</p>` : ''}
-        ${tourneyHtml(S.tourneys[s.id])}
+        ${tourneyHtml(S.tourneys[s.id], s.id)}
         ${lookHtml(S.looks[s.id])}
         ${route ? `<details><summary>Why ${esc(route.model)}</summary>${esc(route.reason)}.
           ${route.candidates.length ? `<ul class="cands">${route.candidates.map(c => `<li>${esc(c.model)}: ${c.score} (${esc(c.note)})</li>`).join('')}</ul>` : ''}</details>` : ''}
@@ -264,9 +286,10 @@
 
   function lookHtml(look) {
     if (!look) return '';
-    const verdict = look.ok
+    const score = typeof look.score === 'number' ? ` Looks ${Math.round(look.score)}/100.` : '';
+    const verdict = (look.ok
       ? `${esc(look.model)} looked at it and found no problems.`
-      : `${esc(look.model)} found ${look.issues.length} problem${look.issues.length === 1 ? '' : 's'} (round ${look.round}).`;
+      : `${esc(look.model)} found ${look.issues.length} problem${look.issues.length === 1 ? '' : 's'} (round ${look.round}).`) + score;
     return `<figure class="look">
       ${look.image ? `<button type="button" class="look-img" data-look="${esc(look.stepId)}" aria-label="Show this screenshot larger"><img src="${look.image}" alt="Screenshot of the page after ${esc(look.stepId)}"></button>` : ''}
       <figcaption>${verdict}${look.issues.length ? `<ul>${look.issues.map(i => `<li>${esc(i.problem)}</li>`).join('')}</ul>` : ''}</figcaption>
@@ -384,7 +407,18 @@
         const t = S.tourneys[e.stepId] || (S.tourneys[e.stepId] = { models: [], entries: [] });
         if (e.state === 'start') { t.models = e.models; activity('a-route', `<b>Tournament for ${esc(e.stepId)}</b> ${esc(e.models.join(' vs '))}`); }
         if (e.state === 'entry') t.entries.push(e.entry);
-        if (e.state === 'winner') { t.winner = e.model; t.why = e.why; activity('a-pass', `<b>${esc(e.model)} won ${esc(e.stepId)}</b> ${esc(e.why)}`); }
+        if (e.state === 'pages') {
+          Object.assign(t, { pages: e.pages, choose: e.choose, suggested: e.suggested, reviewer: e.reviewer, reviewWhy: e.why });
+          activity('a-note', `<b>Compared ${e.pages.length} pages</b> ${esc(e.reviewer)} scored them ${e.pages.map(p => Math.round(p.score)).join(', ')}${e.choose ? '. Your pick.' : ''}`);
+          if (e.choose) { renderSteps(); openPicker(e.stepId); }
+        }
+        if (e.state === 'winner') {
+          t.winner = e.model; t.why = e.why;
+          const won = (t.pages || []).find(p => p.model === e.model);
+          t.winnerN = won ? won.n : null;
+          if ($('picker').open) $('picker').close();
+          activity('a-pass', `<b>${esc(e.model)} won ${esc(e.stepId)}</b> ${esc(e.why)}`);
+        }
         renderSteps();
         break;
       }
@@ -404,7 +438,7 @@
       case 'look':
         if (e.runId !== S.runId) break;
         S.looks[e.stepId] = e;
-        activity(e.ok ? 'a-pass' : 'a-repair', `<b>${e.ok ? 'Looks right' : `Saw ${e.issues.length} problem${e.issues.length === 1 ? '' : 's'}`}</b> ${esc(e.model)} looked at ${esc(e.stepId)} (round ${e.round})${e.issues.length ? ': ' + esc(e.issues.map(i => i.problem).join(' ')) : '.'}`);
+        activity(e.ok ? 'a-pass' : 'a-repair', `<b>${e.ok ? 'Looks right' : `Saw ${e.issues.length} problem${e.issues.length === 1 ? '' : 's'}`}</b> ${esc(e.model)} looked at ${esc(e.stepId)} (round ${e.round}${typeof e.score === 'number' ? `, ${Math.round(e.score)}/100` : ''})${e.issues.length ? ': ' + esc(e.issues.map(i => i.problem).join(' ')) : '.'}`);
         renderSteps();
         break;
       case 'check':
@@ -507,6 +541,9 @@
       $('tEnabled').checked = !!t.enabled;
       $('tFixes').checked = !!t.only_fixes;
       $('tSize').value = t.size || 3;
+      $('tVisual').checked = t.visual !== false;
+      $('tPick').checked = t.pick === 'you';
+      loadDesign();
       $('oTSize').textContent = $('tSize').value;
       const n = S.state.replayable_tasks || 0;
       $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
@@ -519,8 +556,9 @@
   }
 
   function renderBoard(report) {
-    const rows = (report.models || []).map(m => `<tr><td>${esc(m.model)}</td><td class="num">${m.score.toFixed(1)}</td><td class="num">${m.passed}/${report.tasks}</td><td class="num">${m.first_try}</td><td class="num">${Math.round(m.avg_seconds)}s</td></tr>`).join('');
-    $('benchOut').innerHTML = `<table class="board-table"><thead><tr><th>${esc(SKILL_NAMES[report.skill] || report.skill)} on ${report.tasks} of your tasks</th><th class="num">Score</th><th class="num">Passed</th><th class="num">First try</th><th class="num">Avg time</th></tr></thead><tbody>${rows}</tbody></table>
+    const looks = (report.models || []).some(m => m.look != null);
+    const rows = (report.models || []).map(m => `<tr><td>${esc(m.model)}</td><td class="num">${m.score.toFixed(1)}</td>${looks ? `<td class="num">${m.look != null ? Math.round(m.look) : '–'}</td>` : ''}<td class="num">${m.passed}/${report.tasks}</td><td class="num">${m.first_try}</td><td class="num">${Math.round(m.avg_seconds)}s</td></tr>`).join('');
+    $('benchOut').innerHTML = `<table class="board-table"><thead><tr><th>${esc(SKILL_NAMES[report.skill] || report.skill)} on ${report.tasks} of your tasks</th><th class="num">Score</th>${looks ? '<th class="num">Looks</th>' : ''}<th class="num">Passed</th><th class="num">First try</th><th class="num">Avg time</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="imp-row"><button class="btn" id="benchApplyBtn" type="button">Use these scores for routing</button></div>`;
     $('benchApplyBtn').addEventListener('click', async () => { await api('benchApply'); toast('Routing now uses your leaderboard scores.'); refresh(); });
   }
@@ -534,6 +572,25 @@
     }
     if (e.state === 'done') { renderBoard(e.report); $('benchBtn').disabled = false; refreshSoon(); }
     if (e.state === 'failed') { $('benchOut').innerHTML = `<p class="hint">${esc(e.error)}</p>`; $('benchBtn').disabled = false; }
+  }
+
+  // ---- design brief -------------------------------------------------------------------
+  function renderDesign(d) {
+    S.design = d;
+    if (document.activeElement !== $('designText')) $('designText').value = d.text;
+    $('designWhere').textContent = d.shared ? 'Saved in DESIGN.md, so it goes in your repo.' : 'Saved in .lobe/design.md. Create DESIGN.md in your project to share it.';
+    $('designImages').innerHTML = d.images.map(i => `<li><img src="${i.url}" alt="Style reference ${esc(i.name)}"><button type="button" class="btn btn-quiet" data-remove-ref="${esc(i.name)}">Remove ${esc(i.name)}</button></li>`).join('');
+    const full = d.images.length >= d.max_images;
+    $('designAdd').hidden = full;
+  }
+
+  async function loadDesign() {
+    const d = await api('design');
+    if (d) renderDesign(d);
+  }
+
+  function readFile(file) {
+    return new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = fail; r.readAsDataURL(file); });
   }
 
   async function loadNight() {
@@ -594,6 +651,44 @@
     $('tFixes').addEventListener('change', saveT);
     $('tSize').addEventListener('input', () => { $('oTSize').textContent = $('tSize').value; });
     $('tSize').addEventListener('change', saveT);
+    const saveTV = () => api('setTournament', { visual: $('tVisual').checked, pick: $('tPick').checked ? 'you' : 'auto' }).then(refreshSoon);
+    $('tVisual').addEventListener('change', saveTV);
+    $('tPick').addEventListener('change', saveTV);
+    $('designSave').addEventListener('click', async () => { const d = await api('setDesign', $('designText').value); if (d) { renderDesign(d); toast('Design brief saved. UI steps follow it from the next step on.'); } });
+    // Replacing a written brief takes a second click (no browser dialogs in the desktop app).
+    $('designTemplate').addEventListener('click', () => {
+      const b = $('designTemplate');
+      if ($('designText').value.trim() && b.dataset.armed !== '1') {
+        b.dataset.armed = '1';
+        b.textContent = 'Replace your brief with the example?';
+        setTimeout(() => { b.dataset.armed = ''; b.textContent = 'Start from an example'; }, 4000);
+        return;
+      }
+      b.dataset.armed = ''; b.textContent = 'Start from an example';
+      $('designText').value = S.design ? S.design.template : '';
+      $('designText').focus();
+    });
+    $('designFile').addEventListener('change', async ev => {
+      const f = ev.target.files[0];
+      ev.target.value = '';
+      if (!f) return;
+      if (f.size > 6e6) { toast('That image is over 6 MB. Use a smaller screenshot.'); return; }
+      const d = await api('addDesignImage', f.name, await readFile(f));
+      if (d) renderDesign(d);
+    });
+    $('designImages').addEventListener('click', async ev => {
+      const b = ev.target.closest('[data-remove-ref]');
+      if (!b) return;
+      const d = await api('removeDesignImage', b.dataset.removeRef);
+      if (d) renderDesign(d);
+    });
+    document.addEventListener('click', ev => {
+      const open = ev.target.closest('[data-pick-open]');
+      if (open) { openPicker(open.dataset.pickOpen); return; }
+      const pick = ev.target.closest('[data-pick]');
+      if (pick) { api('pickEntrant', S.runId, pick.dataset.step, +pick.dataset.pick); $('picker').close(); toast(`Keeping page ${pick.dataset.pick}.`); }
+    });
+    $('pickerClose').addEventListener('click', () => $('picker').close());
     const saveN = () => api('setNight', { enabled: $('nEnabled').checked, start: $('nStart').value, end: $('nEnd').value });
     $('nEnabled').addEventListener('change', saveN);
     $('nStart').addEventListener('change', saveN);

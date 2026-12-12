@@ -292,3 +292,53 @@ async fn night_shift_trains_benchmarks_and_promotes() {
     assert_eq!(night.trained_from.as_deref(), Some("coder-24b"));
     assert!(night.skills["code"] > cfg.model("coder-24b").unwrap().skills["code"], "routing now prefers it");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn design_brief_and_visual_tournament_you_pick() {
+    let cfg0 = lobe_core::config::LookSpec::default();
+    if lobe_core::look::find_browser(&cfg0).is_none() {
+        eprintln!("skipping: no Chrome, Chromium or Edge installed");
+        return;
+    }
+    let ws = tmp_repo();
+    let e = Engine::new(
+        demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "checker": {"commands": []}, "tournament": {"enabled": true, "size": 2, "pick": "you"}})),
+        true,
+    );
+    // A brief and one reference image, through the same API the app uses.
+    e.call("setDesign", vec![json!("# Brief\n- Accent: #7fe0c8\n- Left-aligned")]).await.unwrap();
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let d = e.call("addDesignImage", vec![json!("ref.png"), json!(png)]).await.unwrap();
+    assert_eq!(d["images"].as_array().unwrap().len(), 1);
+    assert!(e.call("addDesignImage", vec![json!("evil.sh"), json!(png)]).await.is_err());
+
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_at("build a pricing page", None, false).unwrap();
+    let mut pages = None;
+    let mut winner = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(200);
+    while run.receipt.lock().unwrap().is_none() || run.active() {
+        assert!(std::time::Instant::now() < deadline, "timed out in state {}", run.state());
+        while let Ok(ev) = rx.try_recv() {
+            if ev["type"] == "tournament" && ev["state"] == "pages" {
+                assert_eq!(ev["choose"], json!(true));
+                assert_eq!(ev["suggested"], json!(2), "the reviewer prefers page 2");
+                // You overrule it.
+                e.call("pickEntrant", vec![json!(run.id), ev["stepId"].clone(), json!(1)]).await.unwrap();
+                pages = Some(ev);
+            } else if ev["type"] == "tournament" && ev["state"] == "winner" && winner.is_none() {
+                winner = Some(ev);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+    let pages = pages.expect("the pages were compared");
+    assert_eq!(pages["pages"].as_array().unwrap().len(), 2);
+    let winner = winner.unwrap();
+    assert_eq!(winner["why"], json!("You picked it"));
+    assert_eq!(winner["model"], pages["pages"][0]["model"]);
+    let page = std::fs::read_to_string(std::path::Path::new(&run.sandbox.root()).join("lobe-demo/index.html")).unwrap();
+    assert!(page.contains("#7fe0c8"), "the coder followed the brief's accent");
+    assert!(!run.look_scores.lock().unwrap().is_empty(), "the page got a look score");
+}

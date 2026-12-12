@@ -33,6 +33,10 @@ pub struct Run {
     pub pins: std::collections::BTreeMap<String, String>,
     /// Checker commands for this run only (replays use the task's own checks).
     pub checks: Option<Vec<String>>,
+    /// The vision reviewer's latest 0–100 score per UI step.
+    pub look_scores: Mutex<std::collections::BTreeMap<String, f64>>,
+    /// Your pick in a visual tournament you're judging: (step id, attempt index).
+    pub pick: Mutex<Option<(String, usize)>>,
 }
 
 #[derive(Debug)]
@@ -67,6 +71,8 @@ impl Run {
             is_replay,
             pins: Default::default(),
             checks: None,
+            look_scores: Mutex::new(Default::default()),
+            pick: Mutex::new(None),
         }
     }
 
@@ -98,6 +104,7 @@ impl Run {
             "notes": b.notes,
             "started": self.started,
             "receipt": *self.receipt.lock().unwrap(),
+            "look_scores": *self.look_scores.lock().unwrap(),
         })
     }
 }

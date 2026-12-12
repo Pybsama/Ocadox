@@ -285,3 +285,29 @@ button, input, textarea, select { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* Design brief */
+#designText { width: 100%; font: 12px/1.55 var(--code); background: var(--field); color: var(--bone); border: 1px solid var(--rule); padding: var(--s2); resize: vertical; }
+#designText:focus-visible { outline: 2px solid var(--hot-1); outline-offset: 1px; }
+.mini-title { font-size: var(--t-s); font-weight: 500; margin: var(--s4) 0 var(--s1); color: var(--bone); }
+.ref-grid { list-style: none; margin: var(--s2) 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s2); }
+.ref-grid:empty { display: none; }
+.ref-grid img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; object-position: top; border: 1px solid var(--rule-strong); }
+.ref-grid .btn { margin-top: var(--s1); font-size: var(--t-xs); padding: 2px 6px; }
+label.btn[hidden] { display: none; }
+
+/* Visual tournaments */
+.step[data-status="choosing"]::before { content: "?"; background: var(--hot-1); border-color: var(--hot-1); color: #2a1f00; }
+.t-pages { list-style: none; padding: 0; margin: var(--s2) 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: var(--s2); }
+.t-page span { display: block; margin-top: 2px; }
+.t-page.won .look-img { border-color: var(--hot-1); }
+.t-page img { aspect-ratio: 16 / 10; object-fit: cover; object-position: top; }
+.tourney > .btn { margin: var(--s1) 0 var(--s2); }
+
+.picker { width: min(1200px, 94vw); max-height: 90vh; padding: var(--s5); background: var(--panel); color: var(--bone); border: 1px solid var(--rule-strong); }
+.picker::backdrop { background: color-mix(in srgb, var(--field) 80%, transparent); }
+.picker-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s4); }
+.picker-pages { list-style: none; padding: 0; margin: var(--s4) 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--s4); }
+.picker-pages img { display: block; width: 100%; border: 1px solid var(--rule-strong); }
+.picker-pages li.suggested img { border-color: var(--hot-1); }
+.picker-pages p { margin: var(--s2) 0; font-size: var(--t-s); }

@@ -8,6 +8,11 @@
 //!   finished, but needed fix rounds                = 0.6
 //!   failed or stopped                              = 0
 //!
+//! When the task built a UI and the vision model looked at it, the score is
+//! half that and half the look score (0–100 for how good the page looks and
+//! how closely it follows your design brief), so the routing for UI work
+//! favours models that build pages you'd keep, not just pages that pass.
+//!
 //! The night shift uses the same replay to decide whether a freshly trained
 //! adapter is better than what you have.
 
@@ -66,14 +71,20 @@ pub async fn replay(engine: &Arc<Engine>, t: &Task, pins: &BTreeMap<String, Stri
 fn score(run: &Run) -> Value {
     let state = run.state();
     let fixes = run.attempt.load(std::sync::atomic::Ordering::SeqCst);
-    let score = match (state.as_str(), fixes) {
+    let works = match (state.as_str(), fixes) {
         ("done", 0) => 1.0,
         ("done", _) => 0.6,
         _ => 0.0,
     };
+    let looks: Vec<f64> = run.look_scores.lock().unwrap().values().copied().collect();
+    let look = (!looks.is_empty()).then(|| looks.iter().sum::<f64>() / looks.len() as f64);
+    let score = match look {
+        Some(l) if works > 0.0 => 0.5 * works + 0.5 * l / 100.0,
+        _ => works,
+    };
     let r = run.receipt.lock().unwrap().clone().unwrap_or(json!({}));
     json!({
-        "task": run.task, "state": state, "fix_rounds": fixes, "score": score,
+        "task": run.task, "state": state, "fix_rounds": fixes, "score": score, "works": works, "look": look,
         "seconds": r["seconds"], "tokens": r["tokens_in"].as_u64().unwrap_or(0) + r["tokens_out"].as_u64().unwrap_or(0),
         "error": *run.error.lock().unwrap(),
     })
@@ -105,6 +116,7 @@ pub async fn mine(engine: &Arc<Engine>, skill: &str, models: &[String], limit: u
             "first_try": results.iter().filter(|r| r["score"].as_f64() == Some(1.0)).count(),
             "avg_seconds": (results.iter().filter_map(|r| r["seconds"].as_f64()).sum::<f64>() / n).round(),
             "tokens": results.iter().filter_map(|r| r["tokens"].as_u64()).sum::<u64>(),
+            "look": avg_look(&results),
             "results": results,
         }));
     }
@@ -115,6 +127,15 @@ pub async fn mine(engine: &Arc<Engine>, skill: &str, models: &[String], limit: u
     let _ = std::fs::write(dir.join("latest.json"), serde_json::to_string_pretty(&report)?);
     let _ = std::fs::write(dir.join(format!("mine-{skill}-{}.json", crate::now_secs() as u64)), serde_json::to_string_pretty(&report)?);
     Ok(report)
+}
+
+fn avg_look(results: &[Value]) -> Value {
+    let l: Vec<f64> = results.iter().filter_map(|r| r["look"].as_f64()).collect();
+    if l.is_empty() {
+        Value::Null
+    } else {
+        json!((l.iter().sum::<f64>() / l.len() as f64).round())
+    }
 }
 
 /// Write benchmark scores into .lobe/scores.json so routing uses them.

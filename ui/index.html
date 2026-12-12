@@ -161,8 +161,26 @@
     </div>
 
     <section class="imp">
+      <h3 class="sub-title">Design brief</h3>
+      <p class="hint">UI steps follow it, and every visual check and visual tournament is judged against it. <span id="designWhere"></span></p>
+      <label for="designText" class="visually-hidden">Design brief (Markdown)</label>
+      <textarea id="designText" rows="9" spellcheck="false" placeholder="Colors, fonts, spacing, layout rules, things to avoid. Markdown."></textarea>
+      <div class="imp-row">
+        <button class="btn" id="designSave" type="button">Save brief</button>
+        <button class="btn btn-quiet" id="designTemplate" type="button">Start from an example</button>
+      </div>
+      <h4 class="mini-title">Style references</h4>
+      <p class="hint">Up to 3 screenshots of pages whose look you want. Reviews match their style, not their content.</p>
+      <ul class="ref-grid" id="designImages"></ul>
+      <div class="imp-row">
+        <label class="btn" for="designFile" id="designAdd">Add an image</label>
+        <input type="file" id="designFile" accept="image/png,image/jpeg,image/webp" class="visually-hidden">
+      </div>
+    </section>
+
+    <section class="imp">
       <h3 class="sub-title">Leaderboard on your own tasks</h3>
-      <p class="hint">Replays your recent finished tasks from where they started, once per model, and scores who passes your checks. <span id="replayCount"></span></p>
+      <p class="hint">Replays your recent finished tasks from where they started, once per model, and scores who passes your checks. For tasks with a UI, half the score is how good the page looks. <span id="replayCount"></span></p>
       <div class="imp-row">
         <label for="benchSkill" class="visually-hidden">Kind of work</label>
         <select id="benchSkill"><option value="code">Code</option><option value="reason">Reason</option><option value="fast">Fast</option><option value="vision">Vision</option></select>
@@ -178,6 +196,8 @@
       <p class="hint">Several models attempt the same step; your checks (or a judge) pick the winner. Costs more GPU time, never money.</p>
       <label class="check"><input type="checkbox" id="tEnabled"> Hold tournaments for code steps</label>
       <label class="check"><input type="checkbox" id="tFixes"> Only for fixes after a failed check</label>
+      <label class="check"><input type="checkbox" id="tVisual"> For UI steps, compare the rendered pages</label>
+      <label class="check"><input type="checkbox" id="tPick"> Let me pick the page</label>
       <label class="field"><span>Models per tournament <output id="oTSize"></output></span><input type="range" id="tSize" min="2" max="5" step="1"></label>
     </section>
 
@@ -196,6 +216,15 @@
       <div id="nightHistory"></div>
     </section>
   </aside>
+
+  <dialog class="picker" id="picker" aria-labelledby="pickerTitle">
+    <div class="picker-head">
+      <h2 class="col-title" id="pickerTitle">Which page should win?</h2>
+      <button class="btn btn-quiet" id="pickerClose" type="button">Decide later</button>
+    </div>
+    <p class="hint" id="pickerWhy"></p>
+    <ul class="picker-pages" id="pickerPages"></ul>
+  </dialog>
 
   <footer class="composer">
     <div class="approval" id="approval" hidden role="alertdialog" aria-labelledby="approvalTitle">

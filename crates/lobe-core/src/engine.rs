@@ -24,9 +24,10 @@ pub type SharedCfg = Arc<RwLock<Config>>;
 pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
-pub const API: [&str; 23] = [
+pub const API: [&str; 28] = [
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
+    "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
 ];
 
 /// Does `available` (names a backend reports) include `name`? Ollama lists
@@ -347,11 +348,36 @@ impl Engine {
                     if let Some(v) = patch["only_fixes"].as_bool() {
                         c.tournament.only_fixes = v;
                     }
+                    if let Some(v) = patch["visual"].as_bool() {
+                        c.tournament.visual = v;
+                    }
+                    if let Some(v) = patch["pick"].as_str() {
+                        c.tournament.pick = if v == "you" { "you".into() } else { "auto".into() };
+                    }
                 }
                 let t = self.cfg.read().unwrap().tournament.clone();
                 let tv = serde_json::to_value(&t)?;
                 self.cfg.read().unwrap().persist(|raw| raw["tournament"] = tv.clone());
                 Ok(tv)
+            }
+            "design" => Ok(crate::design::status(self)),
+            "setDesign" => {
+                crate::design::save(self, &s(0))?;
+                Ok(crate::design::status(self))
+            }
+            "addDesignImage" => {
+                crate::design::add_image(self, &s(0), &s(1))?;
+                Ok(crate::design::status(self))
+            }
+            "removeDesignImage" => {
+                crate::design::remove_image(self, &s(0))?;
+                Ok(crate::design::status(self))
+            }
+            "pickEntrant" => {
+                let run = self.runs.lock().unwrap().iter().find(|r| r.id == s(0)).cloned().ok_or_else(|| anyhow!("That run isn't here any more."))?;
+                let n = args.get(2).and_then(Value::as_u64).ok_or_else(|| anyhow!("Say which attempt to keep."))? as usize;
+                *run.pick.lock().unwrap() = Some((s(1), n));
+                Ok(json!({"ok": true}))
             }
             "nightStatus" => {
                 let p = self.cfg.read().unwrap().state_dir().join("night.json");

@@ -39,7 +39,7 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
 
     let mut messages = vec![
         json!({"role": "system", "content": system_prompt(run, &tools::describe(&specs))}),
-        json!({"role": "user", "content": first_message(run, step, model.vision)}),
+        json!({"role": "user", "content": first_message(engine, run, step, model.vision)}),
     ];
     let schema = json!({
         "type": "object",
@@ -115,7 +115,7 @@ fn system_prompt(run: &Run, tools: &str) -> String {
     )
 }
 
-fn first_message(run: &Run, step: &Step, vision: bool) -> Value {
+fn first_message(engine: &Engine, run: &Run, step: &Step, vision: bool) -> Value {
     let role = match step.kind.as_str() {
         "code" => "You write and edit code. Make the smallest correct change. Match the existing style.",
         "reason" => "You investigate and decide. Read code, run safe commands, and leave clear notes for the coders. Edit only when the step asks for it.",
@@ -123,10 +123,12 @@ fn first_message(run: &Run, step: &Step, vision: bool) -> Value {
         "fast" => "You do quick writing jobs: docs, changelogs, commit messages, small summaries.",
         _ => "You complete the step.",
     };
+    // UI steps follow the project's design brief.
+    let design = if crate::look::is_ui_step(step) { crate::design::for_coder(engine).map(|d| format!("{d}\n\n")).unwrap_or_default() } else { String::new() };
     let text = {
         let b = run.board.lock().unwrap();
         format!(
-            "Your role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n\n{}\nStart on step {}.",
+            "Your role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n\n{design}{}\nStart on step {}.",
             step.kind,
             step.goal,
             if step.files.is_empty() { "none named".to_string() } else { step.files.join(", ") },

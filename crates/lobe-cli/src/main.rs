@@ -325,12 +325,39 @@ async fn run(a: &Args) -> Result<()> {
                 let n = e["lines"].as_array().map(|a| a.len()).unwrap_or(0);
                 println!("{}", color("33", &format!("  ? {} was unsure about {n} line(s) in {}", s("model"), s("path"))));
             }
-            "look" => println!("{}", color(if e["ok"].as_bool().unwrap_or(false) { "32" } else { "33" }, &format!("  👁 {} looked at {} (round {}): {}", s("model"), s("stepId"), e["round"], if e["ok"].as_bool().unwrap_or(false) { "looks right".to_string() } else { format!("{} problem(s)", e["issues"].as_array().map(|a| a.len()).unwrap_or(0)) }))),
+            "look" => println!("{}", color(if e["ok"].as_bool().unwrap_or(false) { "32" } else { "33" }, &format!("  👁 {} looked at {} (round {}): {}{}", s("model"), s("stepId"), e["round"], if e["ok"].as_bool().unwrap_or(false) { "looks right".to_string() } else { format!("{} problem(s)", e["issues"].as_array().map(|a| a.len()).unwrap_or(0)) }, e["score"].as_f64().map(|x| format!(", {x:.0}/100")).unwrap_or_default()))),
             "receipt" if s("runId") == run_id => println!("\n{}", receipt_line(&e["receipt"])),
             "tournament" => match s("state").as_str() {
                 "start" => println!("{}", color("35", &format!("  ⚔ tournament for {}: {}", s("stepId"), e["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" vs ")).unwrap_or_default()))),
                 "entry" => println!("{}", color("2", &format!("    {} {}: +{} -{}{}", e["entry"]["model"].as_str().unwrap_or(""), if e["entry"]["finished"] == true { "finished" } else { "didn't finish" }, e["entry"]["added"], e["entry"]["removed"], match e["entry"]["passed"].as_bool() { Some(true) => ", checks pass", Some(false) => ", checks fail", None => "" }))),
                 "winner" => println!("{}", color("32", &format!("    winner: {} ({})", s("model"), s("why")))),
+                "pages" => {
+                    let dir = engine.cfg.read().unwrap().state_dir().join("looks").join(s("runId"));
+                    let pages = e["pages"].as_array().cloned().unwrap_or_default();
+                    for p in &pages {
+                        let n = p["n"].as_u64().unwrap_or(0);
+                        let shot = dir.join(format!("{}-t{n}-desktop.png", s("stepId")));
+                        println!("{}", color("2", &format!("    page {n} ({}): {:.0}/100  {}", p["model"].as_str().unwrap_or(""), p["score"].as_f64().unwrap_or(0.0), shot.display())));
+                    }
+                    if e["choose"] == true && !yes {
+                        let suggested = e["suggested"].as_u64().unwrap_or(1);
+                        print!("{}", color("33", &format!("\n  Which page should win? Open the screenshots above. [Enter = {suggested}] ")));
+                        use std::io::Write;
+                        let _ = std::io::stdout().flush();
+                        let ans = tokio::task::spawn_blocking(|| {
+                            let mut l = String::new();
+                            let _ = std::io::stdin().read_line(&mut l);
+                            l.trim().to_string()
+                        })
+                        .await
+                        .unwrap_or_default();
+                        let n = ans.parse::<u64>().unwrap_or(suggested);
+                        let _ = engine.call("pickEntrant", vec![serde_json::json!(s("runId")), serde_json::json!(s("stepId")), serde_json::json!(n)]).await;
+                    } else if e["choose"] == true {
+                        let n = e["suggested"].as_u64().unwrap_or(1);
+                        let _ = engine.call("pickEntrant", vec![serde_json::json!(s("runId")), serde_json::json!(s("stepId")), serde_json::json!(n)]).await;
+                    }
+                }
                 _ => {}
             },
             "cache" => println!("{}", color("2", &format!("  {} {}'s project context", if s("action") == "restored" { "restored" } else { "saved" }, s("model")))),

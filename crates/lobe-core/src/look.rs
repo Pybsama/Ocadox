@@ -128,6 +128,60 @@ fn mockups(run: &Run) -> Vec<(String, Vec<u8>)> {
 pub struct Review {
     pub ok: bool,
     pub issues: Vec<(String, String)>,
+    /// 0–100: how good it looks and how closely it follows the brief and mockup.
+    pub score: Option<f64>,
+}
+
+/// Can Lobe look at pages right now? Returns the browser to use.
+pub fn can_look(engine: &Engine) -> Option<String> {
+    let spec = engine.cfg.read().unwrap().look.clone();
+    if !spec.enabled {
+        return None;
+    }
+    let vision = engine.router.route("vision").map(|r| engine.model(&r.model).map(|m| m.vision).unwrap_or(false)).unwrap_or(false);
+    if !vision {
+        return None;
+    }
+    find_browser(&spec)
+}
+
+/// Screenshot what `step` built in the worktree at `root`: desktop, plus phone if configured.
+pub async fn capture(spec: &LookSpec, browser: &str, root: &str, step: &Step, dir: &Path, tag: &str) -> Result<(String, Vec<(String, Vec<u8>)>)> {
+    let Some(url) = target(spec, root, step) else {
+        bail!("Nothing to open for {}: no HTML file in the step and no look.url set.", step.id);
+    };
+    let mut shots = vec![];
+    let mut sizes = vec![("desktop", spec.width, spec.height)];
+    if spec.mobile {
+        sizes.push(("phone", 390, 844));
+    }
+    for (label, w, h) in sizes {
+        let out = dir.join(format!("{tag}-{label}.png"));
+        let b = screenshot(browser, &url, w, h, &out).await.map_err(|e| anyhow!("Couldn't screenshot {url}: {e}"))?;
+        shots.push((format!("{label}.png"), b));
+    }
+    Ok((url, shots))
+}
+
+/// The brief and reference images, as message parts, plus a sentence saying what they are.
+fn design_parts(engine: &Engine) -> (String, Vec<serde_json::Value>) {
+    let mut text = String::new();
+    let mut parts = vec![];
+    if let Some(b) = crate::design::brief(engine) {
+        text.push_str(&format!("The project's design brief:\n<design-brief>\n{b}\n</design-brief>\n"));
+    }
+    let refs = crate::design::images(engine);
+    if !refs.is_empty() {
+        text.push_str(&format!("The next {} image(s) are the project's style references ({}). Match their look, not their content.\n", refs.len(), refs.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join(", ")));
+        for (n, b) in &refs {
+            parts.push(json!({"type": "image_url", "image_url": {"url": crate::design::data_url(n, b)}}));
+        }
+    }
+    (text, parts)
+}
+
+fn score_of(j: &serde_json::Value) -> Option<f64> {
+    j["score"].as_f64().map(|s| if s <= 1.0 && s > 0.0 { s * 100.0 } else { s }).map(|s| s.clamp(0.0, 100.0))
 }
 
 async fn review(engine: &Engine, run: &Arc<Run>, step: &Step, shots: &[(String, Vec<u8>)], round: u32) -> Result<(Review, String)> {
@@ -139,12 +193,20 @@ async fn review(engine: &Engine, run: &Arc<Run>, step: &Step, shots: &[(String, 
     engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": format!("{}-look{round}", step.id), "kind": "vision", "model": route.model, "reason": format!("{} (looking at the result)", route.reason), "candidates": route.candidates}));
 
     let mocks = mockups(run);
+    let (design, refs) = design_parts(engine);
+    let taste = if design.is_empty() {
+        "Ignore taste."
+    } else {
+        "Also list clear departures from the design brief and style references (wrong colors, fonts, spacing, layout)."
+    };
     let mut parts = vec![json!({"type": "text", "text": format!(
-        "Task: {}\nThis step's goal: {}\nFiles: {}\n\n{}The screenshots below show the page as it renders now{}.\n\nList only real, visible problems: broken or overlapping layout, unreadable text, missing elements the goal asks for, clear mismatches with the mockup. Ignore taste. For each problem give the fix in one sentence a coder can act on.\nReply with JSON only: {{\"ok\": true|false, \"issues\": [{{\"problem\": \"...\", \"fix\": \"...\"}}]}}",
+        "Task: {}\nThis step's goal: {}\nFiles: {}\n\n{design}{}After those, the screenshots show the page as it renders now{}.\n\nList only real, visible problems: broken or overlapping layout, unreadable text, missing elements the goal asks for, clear mismatches with the mockup. {taste} For each problem give the fix in one sentence a coder can act on.\nAlso give a score from 0 to 100 for how finished and well-designed the page looks{}.\nReply with JSON only: {{\"ok\": true|false, \"score\": 0-100, \"issues\": [{{\"problem\": \"...\", \"fix\": \"...\"}}]}}",
         run.task, step.goal, step.files.join(", "),
-        if mocks.is_empty() { String::new() } else { format!("The first {} image(s) are the target mockup ({}).\n", mocks.len(), mocks.iter().map(|m| m.0.as_str()).collect::<Vec<_>>().join(", ")) },
+        if mocks.is_empty() { String::new() } else { format!("The next {} image(s) are the target mockup ({}).\n", mocks.len(), mocks.iter().map(|m| m.0.as_str()).collect::<Vec<_>>().join(", ")) },
         if shots.len() > 1 { " at desktop and phone widths" } else { "" },
+        if design.is_empty() && mocks.is_empty() { "" } else { " and how closely it follows the brief, references and mockup" },
     )})];
+    parts.extend(refs);
     for (name, bytes) in mocks.iter().chain(shots.iter()) {
         let mime = match ext(name).as_str() {
             "jpg" | "jpeg" => "image/jpeg",
@@ -156,7 +218,7 @@ async fn review(engine: &Engine, run: &Arc<Run>, step: &Step, shots: &[(String, 
     }
     let schema = json!({
         "type": "object",
-        "properties": {"ok": {"type": "boolean"}, "issues": {"type": "array", "items": {"type": "object", "properties": {"problem": {"type": "string"}, "fix": {"type": "string"}}, "required": ["problem", "fix"]}}},
+        "properties": {"ok": {"type": "boolean"}, "score": {"type": "number"}, "issues": {"type": "array", "items": {"type": "object", "properties": {"problem": {"type": "string"}, "fix": {"type": "string"}}, "required": ["problem", "fix"]}}},
         "required": ["ok", "issues"],
     });
     let msgs = vec![
@@ -177,7 +239,7 @@ async fn review(engine: &Engine, run: &Arc<Run>, step: &Step, shots: &[(String, 
         })
         .unwrap_or_default();
     let ok = j["ok"].as_bool().unwrap_or(issues.is_empty()) || issues.is_empty();
-    Ok((Review { ok, issues }, route.model))
+    Ok((Review { ok, issues, score: score_of(&j) }, route.model))
 }
 
 /// Look at a finished UI step and have it fixed until the reviewer is happy
@@ -192,7 +254,7 @@ pub async fn look_and_fix(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) {
         note("No vision model is available, so nobody looked at the result. Turn one on to get visual checks.".into());
         return;
     }
-    let Some(browser) = find_browser(&spec) else {
+    let Some(browser) = can_look(engine) else {
         note("Couldn't find Chrome, Chromium or Edge to screenshot the result. Install one, or set look.browser in the config.".into());
         return;
     };
@@ -203,25 +265,13 @@ pub async fn look_and_fix(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) {
         if run.check_stopped().is_err() {
             return;
         }
-        let Some(url) = target(&spec, &run.sandbox.root(), step) else {
-            note(format!("Nothing to open for {}: no HTML file in the step and no look.url set.", step.id));
-            return;
-        };
-        let mut shots = vec![];
-        let mut sizes = vec![("desktop", spec.width, spec.height)];
-        if spec.mobile {
-            sizes.push(("phone", 390, 844));
-        }
-        for (label, w, h) in sizes {
-            let out = dir.join(format!("{}-{round}-{label}.png", step.id));
-            match screenshot(&browser, &url, w, h, &out).await {
-                Ok(b) => shots.push((format!("{label}.png"), b)),
-                Err(e) => {
-                    note(format!("Couldn't screenshot {url}: {e}"));
-                    return;
-                }
+        let (url, shots) = match capture(&spec, &browser, &run.sandbox.root(), step, &dir, &format!("{}-{round}", step.id)).await {
+            Ok(x) => x,
+            Err(e) => {
+                note(e.to_string());
+                return;
             }
-        }
+        };
         let (rev, reviewer) = match review(engine, run, step, &shots, round).await {
             Ok(x) => x,
             Err(e) => {
@@ -229,9 +279,12 @@ pub async fn look_and_fix(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) {
                 return;
             }
         };
+        if let Some(s) = rev.score {
+            run.look_scores.lock().unwrap().insert(step.id.clone(), s);
+        }
         engine.bus.emit(json!({
             "type": "look", "runId": run.id, "stepId": step.id, "round": round, "model": reviewer, "url": url,
-            "ok": rev.ok, "issues": rev.issues.iter().map(|(p, f)| json!({"problem": p, "fix": f})).collect::<Vec<_>>(),
+            "ok": rev.ok, "score": rev.score, "issues": rev.issues.iter().map(|(p, f)| json!({"problem": p, "fix": f})).collect::<Vec<_>>(),
             "image": data_url(&shots[0].1),
         }));
         if rev.ok {
@@ -282,4 +335,45 @@ pub async fn look_and_fix(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) {
         }
         run.board.lock().unwrap().set_step(done);
     }
+}
+
+/// Visual tournament judging: show the vision model every entrant's page
+/// (with the brief, references and mockup) and get a score for each.
+/// Returns (scores in entrant order, index of the best, why, reviewer).
+pub async fn compare(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step, shots: &[Vec<u8>]) -> Result<(Vec<f64>, usize, String, String)> {
+    let route = engine.router.route_with("vision", &run.pins)?;
+    let model = engine.model(&route.model)?;
+    if !model.vision {
+        bail!("No vision model is available to compare the pages.");
+    }
+    let mocks = mockups(run);
+    let (design, refs) = design_parts(engine);
+    let mut parts = vec![json!({"type": "text", "text": format!(
+        "Task: {}\nThis step's goal: {}\n\n{design}{}After those come {} screenshots, one per attempt at this step, in order (attempt 1 first).\n\nScore each attempt from 0 to 100 for how finished and well-designed it looks{}. Broken layout, unreadable text or missing elements score low. Then pick the best.\nReply with JSON only: {{\"scores\": [one number per attempt], \"winner\": <attempt number>, \"why\": \"one sentence\"}}",
+        run.task, step.goal,
+        if mocks.is_empty() { String::new() } else { format!("The next {} image(s) are the target mockup.\n", mocks.len()) },
+        shots.len(),
+        if design.is_empty() && mocks.is_empty() { "" } else { " and how closely it follows the brief, references and mockup" },
+    )})];
+    parts.extend(refs);
+    for (n, b) in &mocks {
+        parts.push(json!({"type": "image_url", "image_url": {"url": crate::design::data_url(n, b)}}));
+    }
+    for b in shots {
+        parts.push(json!({"type": "image_url", "image_url": {"url": data_url(b)}}));
+    }
+    let msgs = vec![
+        json!({"role": "system", "content": "[[lobe:pick]] You compare rendered user interfaces and pick the best one. Be decisive and specific."}),
+        json!({"role": "user", "content": parts}),
+    ];
+    engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": format!("{}-pick", step.id), "kind": "vision", "model": route.model, "reason": format!("{} (comparing the pages)", route.reason), "candidates": route.candidates}));
+    engine.scheduler.acquire(&route.model, route.adapter.as_deref()).await?;
+    let r = engine.chat_streaming(&model, &msgs, None, &run.id, &format!("{}-pick", step.id)).await;
+    engine.scheduler.release(&route.model);
+    let j = repair::json(&r?.text).map(|p| p.value).unwrap_or(json!({}));
+    let mut scores: Vec<f64> = j["scores"].as_array().map(|a| a.iter().map(|x| score_of(&json!({"score": x})).unwrap_or(0.0)).collect()).unwrap_or_default();
+    scores.resize(shots.len(), 0.0);
+    let by_score = scores.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal)).map(|x| x.0).unwrap_or(0);
+    let win = j["winner"].as_u64().map(|w| w as usize).filter(|w| *w >= 1 && *w <= shots.len()).map(|w| w - 1).unwrap_or(by_score);
+    Ok((scores, win, j["why"].as_str().unwrap_or("it looked best").to_string(), route.model))
 }

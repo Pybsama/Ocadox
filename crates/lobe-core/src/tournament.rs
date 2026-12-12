@@ -103,13 +103,23 @@ pub async fn run(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) -> Result<Ou
             passed = json!(ok);
         }
         let (added, removed) = child.sandbox.churn().await;
-        let entry = json!({"model": model, "finished": finished, "passed": passed, "added": added, "removed": removed, "summary": summary});
+        let entry = json!({"n": i + 1, "model": model, "finished": finished, "passed": passed, "added": added, "removed": removed, "summary": summary});
         engine.bus.emit(json!({"type": "tournament", "runId": run.id, "stepId": step.id, "state": "entry", "entry": entry}));
         entries.push((child, s, entry));
     }
 
-    // Pick the winner: passing checks first, then smaller change. Without checks, a judge decides.
-    let (win, why) = if !checks.is_empty() {
+    // UI steps: look at every page and pick the best-looking one.
+    let visual = match visual(engine, run, step, &entries, &checks).await {
+        Ok(v) => v,
+        Err(e) => {
+            cleanup(&entries).await;
+            return Err(e);
+        }
+    };
+    // Otherwise: passing checks first, then smaller change. Without checks, a judge decides.
+    let (win, why) = if let Some(v) = visual {
+        v
+    } else if !checks.is_empty() {
         let best = entries
             .iter()
             .enumerate()
@@ -145,6 +155,84 @@ pub async fn run(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) -> Result<Ou
     let out = Outcome { model: s.model.clone().unwrap_or_default(), adapter: s.adapter.clone(), summary: format!("{} (won the tournament: {why})", entry["summary"].as_str().unwrap_or("")) };
     cleanup(&entries).await;
     Ok(out)
+}
+
+/// Visual tournament. None when it doesn't apply (not a UI step, no vision
+/// model or browser, or no screenshots), so the usual rules decide.
+async fn visual(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step, entries: &[(Arc<Run>, Step, Value)], checks: &[String]) -> Result<Option<(usize, String)>> {
+    let spec = engine.cfg.read().unwrap().tournament.clone();
+    if !spec.visual || !crate::look::is_ui_step(step) {
+        return Ok(None);
+    }
+    let Some(browser) = crate::look::can_look(engine) else { return Ok(None) };
+    // Pages that work come first: finished, and passing the checks if anyone did.
+    let finished: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| e.2["finished"] == true).map(|(i, _)| i).collect();
+    let passed: Vec<usize> = finished.iter().copied().filter(|i| entries[*i].2["passed"] == true).collect();
+    let pool = if !checks.is_empty() && !passed.is_empty() { passed } else { finished };
+    match pool.len() {
+        0 => return Ok(None),
+        1 => return Ok(Some((pool[0], if checks.is_empty() { "The only entrant that finished".into() } else { "The only entrant that passed the checks".into() }))),
+        _ => {}
+    }
+    let look = engine.cfg.read().unwrap().look.clone();
+    let dir = engine.cfg.read().unwrap().state_dir().join("looks").join(&run.id);
+    let _ = std::fs::create_dir_all(&dir);
+    let mut shown: Vec<(usize, Vec<u8>)> = vec![];
+    for i in &pool {
+        let (child, s, _) = &entries[*i];
+        match crate::look::capture(&look, &browser, &child.sandbox.root(), s, &dir, &s.id).await {
+            Ok((_, mut shots)) => shown.push((*i, shots.remove(0).1)),
+            Err(e) => engine.bus.emit(json!({"type": "note", "runId": run.id, "text": format!("Couldn't screenshot {}: {e}", s.id)})),
+        }
+    }
+    if shown.len() < 2 {
+        return Ok(shown.first().map(|(i, _)| (*i, "The only page that rendered".to_string())));
+    }
+    let images: Vec<Vec<u8>> = shown.iter().map(|x| x.1.clone()).collect();
+    let (scores, best, why, reviewer) = crate::look::compare(engine, run, step, &images).await?;
+    let pages: Vec<Value> = shown
+        .iter()
+        .zip(&scores)
+        .map(|((i, png), sc)| {
+            let e = &entries[*i];
+            json!({"n": e.2["n"], "model": e.1.model, "score": sc, "image": crate::design::data_url("page.png", png)})
+        })
+        .collect();
+    let auto = shown[best].0;
+    let ask = spec.pick == "you" && !run.is_replay && !run.sandbox.unattended;
+    engine.bus.emit(json!({"type": "tournament", "runId": run.id, "stepId": step.id, "state": "pages", "pages": pages, "suggested": entries[auto].2["n"], "reviewer": reviewer, "why": why, "choose": ask}));
+    let reason = format!("{reviewer} scored it {:.0} of 100: {why}", scores[best]);
+    if !ask {
+        run.look_scores.lock().unwrap().insert(step.id.clone(), scores[best]);
+        return Ok(Some((auto, reason)));
+    }
+    // Wait for you to pick a page in the app.
+    *run.pick.lock().unwrap() = None;
+    let mut waiting = step.clone();
+    waiting.status = "choosing".into();
+    run.board.lock().unwrap().set_step(waiting);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(spec.pick_wait_secs.max(5));
+    let chosen = loop {
+        run.check_stopped()?;
+        let p = run.pick.lock().unwrap().take();
+        if let Some((sid, n)) = p {
+            if sid == step.id {
+                if let Some(k) = shown.iter().position(|(i, _)| entries[*i].2["n"].as_u64() == Some(n as u64)) {
+                    break Some(k);
+                }
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            break None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+    let (k, reason) = match chosen {
+        Some(k) => (k, "You picked it".to_string()),
+        None => (best, format!("You didn't pick in time, so the vision model's choice stands. {reason}")),
+    };
+    run.look_scores.lock().unwrap().insert(step.id.clone(), scores[k]);
+    Ok(Some((shown[k].0, reason)))
 }
 
 async fn cleanup(entries: &[(Arc<Run>, Step, Value)]) {

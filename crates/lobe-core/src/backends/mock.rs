@@ -34,6 +34,8 @@ impl MockBackend {
             json!({"winner": 2, "why": "Attempt 2 is shorter and handles the empty name."}).to_string()
         } else if system.contains("[[lobe:look]]") {
             look(&last_user)
+        } else if system.contains("[[lobe:pick]]") {
+            pick(&last_user)
         } else if system.contains("[[lobe:plan]]") {
             plan(&last_user)
         } else if system.contains("[[lobe:compact]]") {
@@ -85,13 +87,20 @@ fn look(prompt: &str) -> String {
         *c
     };
     if n == 1 {
-        json!({"ok": false, "issues": [
+        json!({"ok": false, "score": 52, "issues": [
             {"problem": "The heading is dark grey on a dark background and is hard to read.", "fix": "Make the heading text light and larger."},
             {"problem": "The button has no padding and touches the text above it.", "fix": "Give the button padding and a margin above it."}
         ]}).to_string()
     } else {
-        json!({"ok": true, "issues": []}).to_string()
+        json!({"ok": true, "score": 84, "issues": []}).to_string()
     }
+}
+
+/// Comparing pages: the second attempt wins.
+fn pick(prompt: &str) -> String {
+    let n: usize = Regex::new(r"come (\d+) screenshots").unwrap().captures(prompt).and_then(|c| c[1].parse().ok()).unwrap_or(2);
+    let scores: Vec<u32> = (0..n).map(|i| if i == 1 { 86 } else { 70 - 6 * i as u32 }).collect();
+    json!({"scores": scores, "winner": 2, "why": "Attempt 2 has the clearest heading and follows the brief's colors."}).to_string()
 }
 
 fn is_ui_task(prompt: &str) -> bool {
@@ -144,7 +153,7 @@ fn act(system: &str, last_user: &str, turn: usize, model: &str) -> String {
     }
     if !file.is_empty() && file != "none named" && turn == 1 {
         let content = if file.ends_with(".html") {
-            page(goal.starts_with("Fix these visual problems"))
+            page(goal.starts_with("Fix these visual problems"), model, system)
         } else if file.ends_with(".md") {
             format!("# Notes\n\nWritten by a Lobe demo run: {goal}.\n")
         } else {
@@ -160,7 +169,12 @@ fn act(system: &str, last_user: &str, turn: usize, model: &str) -> String {
 }
 
 /// The demo page: the first version has the problems the reviewer will spot.
-fn page(fixed: bool) -> String {
+fn page(fixed: bool, model: &str, context: &str) -> String {
+    // Each model has its own idea of a page; a design brief's accent wins.
+    let palette = ["#ffe45c", "#7fe0c8", "#ff9db5", "#9fb7ff"];
+    let k = model.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % palette.len();
+    let accent = Regex::new(r"(?i)accent:\s*(#[0-9a-f]{6})").unwrap().captures(context).map(|c| c[1].to_string()).unwrap_or_else(|| palette[k].to_string());
+    let align = if k.is_multiple_of(2) { "center" } else { "start" };
     let (h1, btn) = if fixed {
         ("color:#ece6d8;font-size:44px", "padding:12px 22px;margin-top:20px;border-radius:6px")
     } else {
@@ -170,11 +184,11 @@ fn page(fixed: bool) -> String {
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Hello</title>
 <style>
-  body {{ margin:0; min-height:100vh; display:grid; place-items:center; background:#152048; font-family:system-ui,sans-serif; }}
+  body {{ margin:0; min-height:100vh; display:grid; place-items:{align}; background:#152048; font-family:system-ui,sans-serif; }}
   main {{ max-width:520px; padding:32px; }}
   h1 {{ margin:0 0 12px; {h1}; }}
   p {{ color:#a6aed0; font-size:18px; line-height:1.5; margin:0; }}
-  button {{ display:inline-block; {btn}; border:0; background:#ffe45c; color:#2a1f00; font-size:16px; font-weight:600; }}
+  button {{ display:inline-block; {btn}; border:0; background:{accent}; color:#2a1f00; font-size:16px; font-weight:600; }}
 </style></head>
 <body><main>
   <h1>Hello from a local model</h1>

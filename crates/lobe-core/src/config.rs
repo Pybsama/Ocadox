@@ -218,11 +218,17 @@ pub struct TournamentSpec {
     pub kinds: Vec<String>,
     /// Only hold tournaments for fix steps (after a check failed).
     pub only_fixes: bool,
+    /// For UI steps, screenshot every entrant and pick the best-looking page.
+    pub visual: bool,
+    /// Who picks between pages in a visual tournament: "auto" (the vision model) or "you".
+    pub pick: String,
+    /// When you pick: how long to wait before the vision model's choice is used.
+    pub pick_wait_secs: u64,
 }
 
 impl Default for TournamentSpec {
     fn default() -> Self {
-        Self { enabled: false, size: 3, kinds: vec!["code".into()], only_fixes: false }
+        Self { enabled: false, size: 3, kinds: vec!["code".into()], only_fixes: false, visual: true, pick: "auto".into(), pick_wait_secs: 900 }
     }
 }
 

@@ -159,6 +159,12 @@ On by default whenever a vision model is available and Chrome, Chromium or Edge 
 
 To build from a mockup, put the image in your project and name it in the task ("build this page from design/home.png"). The reviewer compares every screenshot against it.
 
+### Design brief
+
+Put your colors, fonts, spacing and layout rules in `DESIGN.md` at the project root (committed and shared) or `.lobe/design.md` (just yours). You can also write it in **Improve → Design brief**, which has an example to start from. Add up to three screenshots of pages whose look you want as style references; they're stored in `.lobe/design/`.
+
+Every UI step gets the brief in its instructions. Every visual review and visual tournament is judged against the brief and the references, and gives the page a 0–100 score.
+
 ### Autonomous runs
 
 `sandbox.approval` decides when Lobe stops to ask: `"ask"` (every command not on the allowlist), `"allowlist"` (only unknown commands), or `"auto"` (never). `lobe run --yes` does the same for one run. Pair `"auto"` with `"mode": "bwrap"` or `"docker"` so agents can't touch anything outside the project.
@@ -174,15 +180,17 @@ lobe bench mine --skill=code --tasks=8          # replay your last 8 finished ta
 lobe bench mine --models=qwen2.5-coder-14b,devstral-24b --apply
 ```
 
-Each finished task is replayed from the commit it started on, once per model, with that model pinned and your checks run. Scores: 100 for passing first try, 60 for passing after fixes, 0 otherwise. `--apply` (or *Use these scores for routing*) saves them to `.lobe/scores.json`, so routing follows how models do on your repo, not on public benchmarks.
+Each finished task is replayed from the commit it started on, once per model, with that model pinned and your checks run. Scores: 100 for passing first try, 60 for passing after fixes, 0 otherwise. When the task built a UI, half of each task's score is the vision model's look score, so UI routing favours models whose pages you'd keep. `--apply` (or *Use these scores for routing*) saves them to `.lobe/scores.json`, so routing follows how models do on your repo, not on public benchmarks.
 
 ### Tournaments
 
 ```json
-"tournament": { "enabled": true, "size": 3, "kinds": ["code"], "only_fixes": false }
+"tournament": { "enabled": true, "size": 3, "kinds": ["code"], "only_fixes": false, "visual": true, "pick": "auto" }
 ```
 
-Several models do the same step, each in its own worktree. The one that passes your checks with the smallest change wins; with no checks, a judge model picks. Wins and losses go into the log. Steps with a pinned model, or with fewer than two usable models, run normally. `only_fixes` saves GPU time by holding tournaments only after a check fails.
+Several models do the same step, each in its own worktree. The one that passes your checks with the smallest change wins; with no checks, a judge model picks.
+
+For UI steps (`"visual": true`), Lobe screenshots every entrant's page and the vision model scores them against your brief, references and mockup. Pages that pass your checks are compared first. With `"pick": "you"`, the app shows the pages side by side and you choose; the CLI prints the screenshot paths and asks. If you don't pick within `pick_wait_secs` (15 minutes), the vision model's choice stands. Your picks go into the log as wins and losses, so the night shift learns your taste. Wins and losses go into the log. Steps with a pinned model, or with fewer than two usable models, run normally. `only_fixes` saves GPU time by holding tournaments only after a check fails.
 
 ### Doubt highlighting
 
@@ -256,7 +264,8 @@ crates/lobe-core/        The engine (library)
   src/hw/                Monitor (nvidia-smi, /proc), governor, VRAM estimator
   src/sandbox.rs         Worktrees, checkpoints, approvals, bwrap/Docker
   src/repair.rs          Tool-call repair for small models
-  src/look.rs            Screenshots + vision review + fix rounds for UI steps
+  src/look.rs            Screenshots, vision review + score, fix rounds, page comparison
+  src/design.rs          Design brief and style references
   src/ledger.rs          Run log: transcripts, outcomes, finished tasks
   src/bench.rs           Personal leaderboard (replays your tasks)
   src/tournament.rs      Several models per step; checks or a judge pick
