@@ -1,0 +1,148 @@
+//! Picks which model (and adapter) handles a step.
+//!
+//!   1. Pins – "always use X for code" – beat everything.
+//!   2. rules: a fixed skill → model table (falls through to scores if unset).
+//!   3. scores: the highest skill score that fits the VRAM budget, minus a
+//!      small penalty for having to swap a model in.
+//!   4. learned: the skill score blended with how often that model's work
+//!      actually passed the checker for this kind of step.
+//!
+//! Every decision comes with a plain reason and the runners-up.
+
+use crate::engine::SharedCfg;
+use crate::history::History;
+use crate::hw::vram;
+use crate::scheduler::Scheduler;
+use anyhow::{bail, Result};
+use serde::Serialize;
+use std::sync::Arc;
+
+/// How many results it takes before history outweighs the benchmark score.
+const PRIOR_WEIGHT: f64 = 4.0;
+/// Points subtracted per unit of expected load time.
+const SWAP_PENALTY: f64 = 1.5;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Candidate {
+    pub model: String,
+    pub score: f64,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Route {
+    pub model: String,
+    pub adapter: Option<String>,
+    pub reason: String,
+    pub candidates: Vec<Candidate>,
+}
+
+struct Cand {
+    model: String,
+    adapter: Option<String>,
+    score: f64,
+    note: String,
+}
+
+pub struct Router {
+    cfg: SharedCfg,
+    scheduler: Arc<Scheduler>,
+    history: Arc<History>,
+}
+
+impl Router {
+    pub fn new(cfg: SharedCfg, scheduler: Arc<Scheduler>, history: Arc<History>) -> Self {
+        Self { cfg, scheduler, history }
+    }
+
+    pub fn route(&self, skill: &str) -> Result<Route> {
+        let (pin, rule, mode) = {
+            let c = self.cfg.read().unwrap();
+            (c.pins.get(skill).cloned(), c.rules.get(skill).cloned(), c.routing.clone())
+        };
+        if let Some(m) = pin {
+            return Ok(Route { model: m, adapter: None, reason: format!("Pinned to {skill}"), candidates: vec![] });
+        }
+        if mode == "rules" {
+            if let Some(m) = rule {
+                return Ok(Route { model: m, adapter: None, reason: format!("Rule for {skill}"), candidates: vec![] });
+            }
+        }
+
+        let mut cands = self.candidates(skill, &mode);
+        let mut label = skill.to_string();
+        for fallback in ["reason", "code", "fast"] {
+            if !cands.is_empty() {
+                break;
+            }
+            // Nobody claims this skill (or nothing that does fits): use the next best kind.
+            if fallback != skill {
+                cands = self.candidates(fallback, &mode);
+                label = format!("{skill} (no {skill} model fits; using best {fallback})");
+            }
+        }
+        if cands.is_empty() {
+            bail!("No configured model fits the VRAM budget. Add models to lobe.config.json or raise the budget.");
+        }
+        cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        let top = &cands[0];
+        let what = if mode == "learned" { "learned score" } else { "skill score" };
+        Ok(Route {
+            model: top.model.clone(),
+            adapter: top.adapter.clone(),
+            reason: format!("Best {what} for {label} ({:.0})", top.score),
+            candidates: cands
+                .iter()
+                .take(4)
+                .map(|c| Candidate {
+                    model: match &c.adapter {
+                        Some(a) => format!("{}+{a}", c.model),
+                        None => c.model.clone(),
+                    },
+                    score: (c.score * 10.0).round() / 10.0,
+                    note: c.note.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    fn candidates(&self, skill: &str, mode: &str) -> Vec<Cand> {
+        let budget = self.scheduler.budget();
+        let models = self.cfg.read().unwrap().models.clone();
+        let mut out = vec![];
+        for m in &models {
+            if vram::estimate(m, None).total > budget {
+                continue;
+            }
+            if skill == "vision" && !m.vision {
+                continue;
+            }
+            let mut options = vec![(None, m.skills.get(skill).copied().unwrap_or(0.0))];
+            for a in &m.adapters {
+                options.push((Some(a.name.clone()), a.skills.get(skill).copied().unwrap_or(0.0)));
+            }
+            for (adapter, base) in options {
+                if base <= 0.0 {
+                    continue;
+                }
+                let mut score = base;
+                let mut note = "benchmark".to_string();
+                if mode == "learned" {
+                    let (p, f) = self.history.get(&m.id, skill);
+                    let n = (p + f) as f64;
+                    if n > 0.0 {
+                        score = ((base / 100.0) * PRIOR_WEIGHT + p as f64) / (PRIOR_WEIGHT + n) * 100.0;
+                        note = format!("{p}/{} passed", p + f);
+                    }
+                }
+                let swap = self.scheduler.swap_cost(&m.id);
+                score -= swap * SWAP_PENALTY;
+                if swap > 0.0 {
+                    note.push_str(", needs loading");
+                }
+                out.push(Cand { model: m.id.clone(), adapter, score, note });
+            }
+        }
+        out
+    }
+}

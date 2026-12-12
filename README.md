@@ -2,7 +2,7 @@
 
 Lobe is an agentic development environment for **local models**. You give it a task. A small "brain" model splits the task into steps, and each step goes to whichever of your local models is best at that kind of work: a coder for edits, a reasoner for debugging, a vision model for screenshots, a small fast model for docs. A VRAM-aware scheduler swaps models in and out so it all runs on one GPU, and a governor keeps your hardware inside the limits you set.
 
-It is a desktop app built with [Boson PHP](https://bosonphp.com) and a plain HTML, CSS and JavaScript interface. No frameworks and no build step. It can also run headless in your browser or terminal.
+It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HTML, CSS and JavaScript interface (no frontend framework, no bundler). The same engine also runs headless in your browser or terminal through the `lobe` command.
 
 ![A run in progress: the reasoner lobe is working, the coder is unloaded, and a command waits for approval](docs/screenshot-run.png)
 
@@ -53,39 +53,42 @@ Demo mode simulates an RTX 3090 and five scripted models. It walks every path a 
 
 ```bash
 git clone https://github.com/kennethyork/Lobe.git && cd Lobe
-cd /some/git/project              # Lobe works on the repo you run it from
-php /path/to/lobe/bin/lobe serve --demo
+cargo build --release -p lobe-cli          # builds the `lobe` command
+cd /some/git/project                        # Lobe works on the repo you run it from
+/path/to/Lobe/target/release/lobe serve --demo
 # open the link it prints, type a task, press Start run
 ```
 
 Or in the terminal only:
 
 ```bash
-php /path/to/lobe/bin/lobe run "add a greeting module" --demo
+lobe run "add a greeting module" --demo
 ```
 
-Headless mode needs PHP 8.3+ with curl and git. It runs without Composer.
+## Desktop app (Tauri)
 
-## Desktop app
-
-The desktop app needs PHP 8.4+ with the FFI extension (a Boson requirement).
+On Debian or Ubuntu, install Tauri's system libraries once:
 
 ```bash
-cd lobe
-composer install
-php app.php --demo                       # try it
-php app.php --workspace=/path/to/repo    # real use, with lobe.config.json in the repo or ~/.config/lobe/
-composer compile                         # optional: build a standalone binary with Boson's compiler
+sudo apt install libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev build-essential
+```
+
+Then:
+
+```bash
+cargo run -p lobe-app -- --demo                          # try it
+cargo run -p lobe-app -- --workspace=/path/to/repo       # real use, with lobe.config.json in the repo or ~/.config/lobe/
+cargo install tauri-cli --version "^2" && cargo tauri build   # .deb and AppImage in target/release/bundle/
 ```
 
 ## Set up your models
 
 ```bash
 cd your-project
-php /path/to/lobe/bin/lobe init     # writes lobe.config.json
-php /path/to/lobe/bin/lobe models   # VRAM estimate per model, and whether it fits
-php /path/to/lobe/bin/lobe fit coder --ctx=32768
-php /path/to/lobe/bin/lobe route    # where each kind of step would go right now
+lobe init                     # writes lobe.config.json
+lobe models                   # VRAM estimate per model, and whether it fits
+lobe fit coder --ctx=32768
+lobe route                    # where each kind of step would go right now
 ```
 
 Backends (anything OpenAI-compatible works):
@@ -105,7 +108,11 @@ Each model entry tells Lobe what the model is good at (`skills`, 0–100) and ho
 lobe bench import results.json   # or .csv: model,category,score[,tok_s]
 ```
 
-Categories map to skills (`humaneval`, `mbpp` and `coding` → code; `math` and `reasoning` → reason; `tool_use` and `agentic` → plan; and so on). Scores from 0–1 are scaled to 0–100. The result is saved to `.lobe/scores.json` and overrides the config. If your export uses other field names, edit `FIELD_ALIASES` in `src/Bench/LocalBench.php`.
+Categories map to skills (`humaneval`, `mbpp` and `coding` → code; `math` and `reasoning` → reason; `tool_use` and `agentic` → plan; and so on). Scores from 0–1 are scaled to 0–100. The result is saved to `.lobe/scores.json` and overrides the config. If your export uses other field names, edit `FIELD_ALIASES` in `crates/lobe-core/src/localbench.rs`.
+
+### Autonomous runs
+
+`sandbox.approval` decides when Lobe stops to ask: `"ask"` (every command not on the allowlist), `"allowlist"` (only unknown commands), or `"auto"` (never). `lobe run --yes` does the same for one run. Pair `"auto"` with `"mode": "bwrap"` or `"docker"` so agents can't touch anything outside the project.
 
 ## How a run works
 
@@ -119,23 +126,23 @@ Categories map to skills (`humaneval`, `mbpp` and `coding` → code; `math` and 
 ## Layout
 
 ```
-app.php                  Boson desktop entry: window, lobe:// scheme, JS bridge
-bin/lobe                 CLI: init, models, fit, route, bench, run, serve
-src/Loop.php             Fiber scheduler: non-blocking HTTP, processes, timers
-src/Engine.php           Wiring + the API the UI calls
-src/Brain/Orchestrator   Plan → route → work → check → fix
-src/Agent/               Specialist loop, tools, shared task board
-src/Router.php           Rules, scores, learned routing; pins
-src/Scheduler.php        VRAM residency, LRU eviction, LoRA adapters
-src/Hw/                  Monitor (nvidia-smi, /proc), Governor, VRAM estimator
-src/Sandbox.php          Worktrees, checkpoints, approvals, bwrap/Docker
-src/Repair.php           Tool-call repair for small models
-src/Context/             Repo map, context budget and compaction
-src/Mcp/                 Minimal stdio MCP client
-src/Backends/            OpenAI-compatible backend, demo backend
-src/Web/Server.php       Browser mode: HTTP + server-sent events
+crates/lobe-core/        The engine (library)
+  src/engine.rs          Wiring + the API the UI calls (Engine::call)
+  src/orchestrator.rs    Plan → route → work → check → fix
+  src/specialist.rs      One lobe's tool-calling loop
+  src/router.rs          Rules, scores, learned routing; pins
+  src/scheduler.rs       VRAM residency, LRU eviction, LoRA adapters
+  src/hw/                Monitor (nvidia-smi, /proc), governor, VRAM estimator
+  src/sandbox.rs         Worktrees, checkpoints, approvals, bwrap/Docker
+  src/repair.rs          Tool-call repair for small models
+  src/tools.rs           Agent tools
+  src/repomap.rs         Project outline; budget.rs: context compaction
+  src/mcp.rs             Minimal stdio MCP client
+  src/backends/          OpenAI-compatible backend, demo backend
+  tests/engine.rs        Routing, scheduling, sandbox, import, end-to-end run
+crates/lobe-cli/         The `lobe` command and browser mode (axum + SSE)
+src-tauri/               The desktop app
 ui/                      Vanilla HTML, CSS, JS (scan.js draws the brain)
-tests/run.php            Test suite, no PHPUnit needed
 ```
 
 ## Roadmap

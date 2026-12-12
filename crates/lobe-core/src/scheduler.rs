@@ -1,0 +1,193 @@
+//! Decides what lives in VRAM.
+//!
+//!  - Models marked `resident` are loaded at start and never evicted.
+//!  - Other models load on demand. When the budget is full, the least recently
+//!    used model that isn't busy is unloaded first.
+//!  - Models with LoRA adapters switch adapters instead of reloading.
+
+use crate::backends::Backend;
+use crate::config::ModelSpec;
+use crate::engine::SharedCfg;
+use crate::events::Bus;
+use crate::hw::{vram, Governor};
+use crate::wait_until;
+use anyhow::{bail, Result};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+#[derive(Debug, Clone)]
+pub struct Resident {
+    pub gb: f64,
+    pub last: Instant,
+    pub busy: u32,
+    pub adapter: Option<String>,
+}
+
+#[derive(Default)]
+struct State {
+    resident: HashMap<String, Resident>,
+    loading: HashSet<String>,
+}
+
+pub struct Scheduler {
+    cfg: SharedCfg,
+    backends: HashMap<String, Arc<Backend>>,
+    gov: Arc<Governor>,
+    bus: Bus,
+    state: Mutex<State>,
+}
+
+impl Scheduler {
+    pub fn new(cfg: SharedCfg, backends: HashMap<String, Arc<Backend>>, gov: Arc<Governor>, bus: Bus) -> Self {
+        Self { cfg, backends, gov, bus, state: Mutex::new(State::default()) }
+    }
+
+    pub fn budget(&self) -> f64 {
+        self.gov.budget()
+    }
+
+    pub fn used(&self) -> f64 {
+        self.state.lock().unwrap().resident.values().map(|r| r.gb).sum()
+    }
+
+    pub fn is_resident(&self, id: &str) -> bool {
+        self.state.lock().unwrap().resident.contains_key(id)
+    }
+
+    pub fn resident(&self) -> HashMap<String, Resident> {
+        self.state.lock().unwrap().resident.clone()
+    }
+
+    fn model(&self, id: &str) -> Result<ModelSpec> {
+        Ok(self.cfg.read().unwrap().model(id)?.clone())
+    }
+
+    pub fn backend_for(&self, m: &ModelSpec) -> Arc<Backend> {
+        self.backends[&m.backend].clone()
+    }
+
+    pub fn warm_residents(self: &Arc<Self>) {
+        let ids: Vec<String> = self.cfg.read().unwrap().models.iter().filter(|m| m.resident).map(|m| m.id.clone()).collect();
+        for id in ids {
+            let me = self.clone();
+            tokio::spawn(async move {
+                match me.acquire(&id, None).await {
+                    Ok(()) => me.release(&id),
+                    Err(e) => me.bus.log("error", e.to_string()),
+                }
+            });
+        }
+    }
+
+    fn is_pinned(&self, id: &str) -> bool {
+        self.cfg.read().unwrap().model(id).map(|m| m.resident).unwrap_or(false)
+    }
+
+    fn freeable(&self) -> f64 {
+        let st = self.state.lock().unwrap();
+        st.resident.iter().filter(|(id, r)| r.busy == 0 && !self.is_pinned(id)).map(|(_, r)| r.gb).sum()
+    }
+
+    /// Make sure a model (and optionally one of its adapters) is loaded, and mark it busy.
+    pub async fn acquire(&self, id: &str, adapter: Option<&str>) -> Result<()> {
+        let model = self.model(id)?;
+        wait_until(|| !self.state.lock().unwrap().loading.contains(id)).await;
+
+        if !self.is_resident(id) {
+            let need = vram::estimate(&model, None).total;
+            let budget = self.budget();
+            if need > budget {
+                bail!("{id} needs about {need:.1} GB but the VRAM budget is {budget:.1} GB. Lower its context or quantization, or raise the budget.");
+            }
+            let pinned: f64 = {
+                let st = self.state.lock().unwrap();
+                st.resident.iter().filter(|(rid, _)| self.is_pinned(rid)).map(|(_, r)| r.gb).sum()
+            };
+            if need > budget - pinned {
+                bail!(
+                    "{id} needs about {need:.1} GB, but only {:.1} GB is left after the always-loaded models. Lower its context, use a smaller quant, or keep fewer models resident.",
+                    budget - pinned
+                );
+            }
+            // Wait until enough can be freed (busy models can't be evicted).
+            wait_until(|| self.freeable() + (self.budget() - self.used()) >= need).await;
+            self.evict_for(need).await;
+
+            self.state.lock().unwrap().loading.insert(id.to_string());
+            self.bus.emit(json!({"type": "model", "id": id, "state": "loading", "gb": need}));
+            let r = self.backend_for(&model).load(&model).await;
+            self.state.lock().unwrap().loading.remove(id);
+            r?;
+            self.state.lock().unwrap().resident.insert(id.to_string(), Resident { gb: need, last: Instant::now(), busy: 0, adapter: None });
+            self.bus.emit(json!({"type": "model", "id": id, "state": "resident", "gb": need}));
+        }
+
+        let current_adapter = {
+            let mut st = self.state.lock().unwrap();
+            let r = st.resident.get_mut(id).unwrap();
+            r.busy += 1;
+            r.last = Instant::now();
+            r.adapter.clone()
+        };
+        let want = adapter.map(String::from);
+        if want != current_adapter && !model.adapters.is_empty() {
+            let scales: Vec<(u32, f64)> = model.adapters.iter().map(|a| (a.index, if Some(&a.name) == want.as_ref() { 1.0 } else { 0.0 })).collect();
+            self.backend_for(&model).set_adapters(&model, &scales).await?;
+            if let Some(r) = self.state.lock().unwrap().resident.get_mut(id) {
+                r.adapter = want.clone();
+            }
+            self.bus.emit(json!({"type": "model", "id": id, "state": "adapter", "detail": want.unwrap_or_else(|| "base".into())}));
+        }
+        Ok(())
+    }
+
+    pub fn release(&self, id: &str) {
+        if let Some(r) = self.state.lock().unwrap().resident.get_mut(id) {
+            r.busy = r.busy.saturating_sub(1);
+            r.last = Instant::now();
+        }
+    }
+
+    pub async fn unload(&self, id: &str) -> Result<()> {
+        {
+            let mut st = self.state.lock().unwrap();
+            match st.resident.get(id) {
+                Some(r) if r.busy == 0 => {
+                    st.resident.remove(id);
+                }
+                _ => return Ok(()),
+            }
+        }
+        let model = self.model(id)?;
+        self.backend_for(&model).unload(&model).await?;
+        self.bus.emit(json!({"type": "model", "id": id, "state": "unloaded"}));
+        Ok(())
+    }
+
+    /// Seconds-ish cost of getting a model ready. Zero if already loaded.
+    pub fn swap_cost(&self, id: &str) -> f64 {
+        if self.is_resident(id) {
+            return 0.0;
+        }
+        match self.model(id) {
+            Ok(m) => 1.0 + vram::estimate(&m, None).weights / 3.0,
+            Err(_) => 99.0,
+        }
+    }
+
+    async fn evict_for(&self, need: f64) {
+        let mut victims: Vec<(String, Instant)> = {
+            let st = self.state.lock().unwrap();
+            st.resident.iter().filter(|(id, r)| r.busy == 0 && !self.is_pinned(id)).map(|(id, r)| (id.clone(), r.last)).collect()
+        };
+        victims.sort_by_key(|v| v.1);
+        for (id, _) in victims {
+            if self.budget() - self.used() >= need {
+                return;
+            }
+            let _ = self.unload(&id).await;
+        }
+    }
+}

@@ -1,15 +1,12 @@
-// Transport between the UI and Lobe's PHP engine.
+// Transport between the UI and Lobe's Rust engine.
 //
-// Desktop (Boson): calls go through the bound function lobeBridge.call and
-// answers come back through window.lobeResolve; events arrive in batches
-// through window.lobeEvents.
+// Desktop (Tauri): calls are invoke('lobe_call', {method, args}); events
+// arrive in batches as the 'lobe-event' event.
 // Browser mode (lobe serve): calls are POST /api/<method>, events are SSE.
 (function () {
   'use strict';
 
   const listeners = [];
-  const pending = new Map();
-  let seq = 0;
 
   function dispatch(events) {
     for (const e of events) {
@@ -19,18 +16,11 @@
     }
   }
 
-  const isDesktop = location.protocol === 'lobe:';
+  const tauri = window.__TAURI__;
+  const isDesktop = !!(tauri && tauri.core);
   let token = '';
 
-  if (isDesktop) {
-    window.lobeEvents = dispatch;
-    window.lobeResolve = function (id, ok, result) {
-      const p = pending.get(id);
-      if (!p) return;
-      pending.delete(id);
-      ok ? p.resolve(result) : p.reject(new Error(result));
-    };
-  } else {
+  if (!isDesktop) {
     const fromUrl = new URLSearchParams(location.search).get('t');
     try {
       if (fromUrl) sessionStorage.setItem('lobe-token', fromUrl);
@@ -41,21 +31,13 @@
     if (fromUrl) history.replaceState(null, '', location.pathname);
   }
 
-  function whenBound() {
-    return new Promise(resolve => {
-      const check = () => (window.lobeBridge && window.lobeBridge.call) ? resolve() : setTimeout(check, 20);
-      check();
-    });
-  }
-
   async function call(method, ...args) {
     if (isDesktop) {
-      await whenBound();
-      const id = 'c' + (++seq);
-      return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
-        window.lobeBridge.call(id, method, args);
-      });
+      try {
+        return await tauri.core.invoke('lobe_call', { method, args });
+      } catch (e) {
+        throw new Error(typeof e === 'string' ? e : (e && e.message) || 'Request failed');
+      }
     }
     const res = await fetch('/api/' + method, {
       method: 'POST',
@@ -68,7 +50,11 @@
   }
 
   function connect(onStatus) {
-    if (isDesktop) { onStatus(true); return; }
+    if (isDesktop) {
+      tauri.event.listen('lobe-event', ev => dispatch(ev.payload));
+      onStatus(true);
+      return;
+    }
     let es;
     const open = () => {
       es = new EventSource('/events?t=' + encodeURIComponent(token));

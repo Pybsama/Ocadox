@@ -1,21 +1,28 @@
 name: CI
 on: [push, pull_request]
 jobs:
-  test:
+  engine:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        php: ['8.3', '8.4']
     steps:
       - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          extensions: curl
-      - name: Lint
-        run: find src bin tests app.php \( -name '*.php' -o -name lobe \) -type f | xargs -n1 php -l
-      - name: Tests (headless, demo backend)
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests (demo backend, no GPU)
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.com
-          php tests/run.php
+          cargo test -p lobe-core -p lobe-cli
+      - name: Clippy
+        run: cargo clippy -p lobe-core -p lobe-cli --all-targets -- -D warnings
+
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tauri system libraries
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
+      - name: Build desktop app
+        run: cargo build -p lobe-app

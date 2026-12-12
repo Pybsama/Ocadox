@@ -1,6 +1,4 @@
-/vendor/
+/target/
 /.lobe/
-/build/
 /lobe.config.json
-composer.lock
-.phpunit.cache
+/src-tauri/gen/

@@ -1,0 +1,49 @@
+//! Lobe's engine.
+//!
+//! A small "brain" model splits a task into steps. Each step is routed to the
+//! local model ("lobe") that's best at that kind of work, a VRAM-aware
+//! scheduler swaps models in and out, and a governor keeps the hardware inside
+//! the limits you set. The desktop app (Tauri) and the CLI both drive it
+//! through [`Engine::call`].
+
+pub mod backends;
+pub mod board;
+pub mod budget;
+pub mod config;
+pub mod engine;
+pub mod events;
+pub mod history;
+pub mod hw;
+pub mod localbench;
+pub mod mcp;
+pub mod orchestrator;
+pub mod proc;
+pub mod repair;
+pub mod repomap;
+pub mod run;
+pub mod router;
+pub mod sandbox;
+pub mod scheduler;
+pub mod specialist;
+pub mod tools;
+
+pub use config::Config;
+pub use engine::Engine;
+pub use events::Bus;
+
+use std::time::Duration;
+
+/// Wait until `cond` is true, checking every 25 ms. Lobe's coordination is
+/// simple polling on purpose: a handful of tasks, nothing latency-critical.
+pub async fn wait_until(mut cond: impl FnMut() -> bool) {
+    while !cond() {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+pub fn now_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}

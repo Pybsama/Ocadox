@@ -1,0 +1,83 @@
+//! Running processes without blocking the runtime.
+
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+#[derive(Debug, Clone, Default)]
+pub struct Output {
+    pub code: i32,
+    pub out: String,
+    pub err: String,
+    pub timed_out: bool,
+}
+
+const MAX_BYTES: usize = 200_000;
+
+/// Run `argv` in `cwd`, with a timeout. Output past 200 KB is cut.
+pub async fn run(argv: &[String], cwd: Option<&str>, timeout: Duration) -> Output {
+    let Some((prog, rest)) = argv.split_first() else {
+        return Output { code: 127, err: "empty command".into(), ..Default::default() };
+    };
+    let mut cmd = Command::new(prog);
+    cmd.args(rest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Output { code: 127, err: format!("could not start {prog}: {e}"), ..Default::default() },
+    };
+    let mut so = child.stdout.take().unwrap();
+    let mut se = child.stderr.take().unwrap();
+    let read = async {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        let _ = tokio::join!(so.read_to_end(&mut a), se.read_to_end(&mut b));
+        let status = child.wait().await;
+        (a, b, status)
+    };
+    match tokio::time::timeout(timeout, read).await {
+        Ok((a, b, status)) => Output {
+            code: status.ok().and_then(|s| s.code()).unwrap_or(-1),
+            out: clip(String::from_utf8_lossy(&a).into_owned()),
+            err: clip(String::from_utf8_lossy(&b).into_owned()),
+            timed_out: false,
+        },
+        Err(_) => Output { code: 124, err: "timed out".into(), timed_out: true, ..Default::default() },
+    }
+}
+
+pub async fn run_str(argv: &[&str], cwd: Option<&str>, secs: u64) -> Output {
+    let v: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    run(&v, cwd, Duration::from_secs(secs)).await
+}
+
+fn clip(mut s: String) -> String {
+    if s.len() > MAX_BYTES {
+        let mut cut = MAX_BYTES;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+        s.push_str("\n[output truncated]");
+    }
+    s
+}
+
+/// Find an executable on PATH.
+pub fn which(bin: &str) -> Option<String> {
+    let path = std::env::var("PATH").ok()?;
+    for dir in path.split(':') {
+        let p = std::path::Path::new(dir).join(bin);
+        if p.is_file() {
+            return Some(p.to_string_lossy().into_owned());
+        }
+    }
+    None
+}

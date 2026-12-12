@@ -1,0 +1,284 @@
+//! Where a run's work happens, and how its commands are allowed to run.
+//!
+//!  - Each run gets its own git worktree on a `lobe/run-<id>` branch, so your
+//!    checked-out branch is never touched until you merge.
+//!  - Every finished step is a checkpoint commit, so any step can be undone.
+//!  - Commands go through the approval policy (ask / allowlist / auto), then
+//!    run inside bubblewrap or Docker with the network off, under the
+//!    governor's CPU and memory caps.
+
+use crate::config::SandboxSpec;
+use crate::engine::SharedCfg;
+use crate::events::Bus;
+use crate::hw::Governor;
+use crate::proc::{self, Output};
+use crate::wait_until;
+use anyhow::{bail, Result};
+use serde_json::json;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub run: String,
+    pub command: String,
+    pub decided: Option<bool>,
+}
+
+/// Command approvals, shared by all runs.
+pub struct Approvals {
+    pub pending: Mutex<HashMap<String, Pending>>,
+    pub session_allow: Mutex<Vec<String>>,
+    bus: Bus,
+}
+
+impl Approvals {
+    pub fn new(bus: Bus) -> Self {
+        Self { pending: Mutex::new(HashMap::new()), session_allow: Mutex::new(vec![]), bus }
+    }
+
+    /// Answer a request from the UI or CLI. `always` allows that program for the rest of the session.
+    pub fn answer(&self, id: &str, allow: bool, always: bool) {
+        let mut p = self.pending.lock().unwrap();
+        let Some(req) = p.get_mut(id) else { return };
+        if allow && always {
+            if let Some(first) = req.command.split_whitespace().next() {
+                self.session_allow.lock().unwrap().push(first.to_string());
+            }
+        }
+        req.decided = Some(allow);
+        drop(p);
+        self.bus.emit(json!({"type": "approval-done", "id": id, "allowed": allow}));
+    }
+
+    async fn request(&self, run: &str, command: &str) -> bool {
+        let id = format!("{:08x}", rand::random::<u32>());
+        self.pending.lock().unwrap().insert(id.clone(), Pending { run: run.into(), command: command.into(), decided: None });
+        self.bus.emit(json!({"type": "approval", "id": id, "runId": run, "command": command}));
+        wait_until(|| self.pending.lock().unwrap().get(&id).map(|p| p.decided.is_some()).unwrap_or(true)).await;
+        self.pending.lock().unwrap().remove(&id).and_then(|p| p.decided).unwrap_or(false)
+    }
+
+    pub fn deny_all_for(&self, run: &str) {
+        let ids: Vec<String> = self.pending.lock().unwrap().iter().filter(|(_, p)| p.run == run).map(|(k, _)| k.clone()).collect();
+        for id in ids {
+            self.answer(&id, false, false);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct State {
+    root: String,
+    branch: Option<String>,
+    base: Option<String>,
+    worktree: bool,
+}
+
+pub struct Sandbox {
+    cfg: SharedCfg,
+    gov: Arc<Governor>,
+    approvals: Arc<Approvals>,
+    bus: Bus,
+    pub run_id: String,
+    state: Mutex<State>,
+}
+
+impl Sandbox {
+    pub fn new(cfg: SharedCfg, gov: Arc<Governor>, approvals: Arc<Approvals>, bus: Bus, run_id: String) -> Self {
+        let root = cfg.read().unwrap().workspace.clone();
+        Self { cfg, gov, approvals, bus, run_id, state: Mutex::new(State { root, ..Default::default() }) }
+    }
+
+    pub fn root(&self) -> String {
+        self.state.lock().unwrap().root.clone()
+    }
+    pub fn branch(&self) -> Option<String> {
+        self.state.lock().unwrap().branch.clone()
+    }
+    pub fn is_worktree(&self) -> bool {
+        self.state.lock().unwrap().worktree
+    }
+
+    fn workspace(&self) -> String {
+        self.cfg.read().unwrap().workspace.clone()
+    }
+
+    fn note(&self, text: &str) {
+        self.bus.emit(json!({"type": "note", "runId": self.run_id, "text": text}));
+    }
+
+    pub async fn prepare(&self) -> Result<()> {
+        let ws = self.workspace();
+        let (enabled, state_dir) = {
+            let c = self.cfg.read().unwrap();
+            (c.sandbox.worktrees, c.state_dir())
+        };
+        if !is_git_repo(&ws).await {
+            self.note("This folder isn't a git repository, so the run edits files in place and steps can't be undone. Run \"git init\" and commit to get worktrees and checkpoints.");
+            return Ok(());
+        }
+        if !enabled {
+            return Ok(());
+        }
+        let head = git(&["rev-parse", "HEAD"], &ws).await;
+        if head.code != 0 {
+            self.note("The repository has no commits yet, so the run edits files in place. Make a first commit to get worktrees.");
+            return Ok(());
+        }
+        self.ensure_excluded(&ws).await;
+        let base = head.out.trim().to_string();
+        let branch = format!("lobe/run-{}", self.run_id);
+        let dir = state_dir.join("worktrees").join(&self.run_id).to_string_lossy().into_owned();
+        let r = git(&["worktree", "add", "-q", "-b", &branch, &dir, &base], &ws).await;
+        if r.code != 0 {
+            bail!("Could not create a worktree: {}", r.err.trim());
+        }
+        *self.state.lock().unwrap() = State { root: dir, branch: Some(branch), base: Some(base), worktree: true };
+        if !git(&["status", "--porcelain"], &ws).await.out.trim().is_empty() {
+            self.note("You have uncommitted changes. The run starts from your last commit and won't see them.");
+        }
+        Ok(())
+    }
+
+    /// Commit whatever the step changed. Returns the short hash, or None if nothing changed.
+    pub async fn checkpoint(&self, message: &str) -> Option<String> {
+        if !self.is_worktree() {
+            return None;
+        }
+        let root = self.root();
+        git(&["add", "-A"], &root).await;
+        if git(&["status", "--porcelain"], &root).await.out.trim().is_empty() {
+            return None;
+        }
+        git(&["-c", "user.name=Lobe", "-c", "user.email=lobe@localhost", "commit", "-q", "-m", message], &root).await;
+        Some(git(&["rev-parse", "--short", "HEAD"], &root).await.out.trim().to_string())
+    }
+
+    pub async fn diff(&self) -> String {
+        let st = self.state.lock().unwrap().clone();
+        if !st.worktree {
+            return git(&["diff"], &st.root).await.out;
+        }
+        git(&["add", "-A"], &st.root).await;
+        git(&["diff", "--cached", st.base.as_deref().unwrap_or("HEAD")], &st.root).await.out
+    }
+
+    /// Throw away the most recent checkpoint.
+    pub async fn undo(&self) -> bool {
+        let st = self.state.lock().unwrap().clone();
+        if !st.worktree {
+            return false;
+        }
+        let head = git(&["rev-parse", "HEAD"], &st.root).await.out.trim().to_string();
+        if Some(head) == st.base {
+            return false;
+        }
+        git(&["reset", "-q", "--hard", "HEAD~1"], &st.root).await.code == 0
+    }
+
+    /// Bring the run's changes into your project as staged, uncommitted changes.
+    pub async fn merge(&self) -> (bool, String) {
+        if !self.is_worktree() {
+            return (true, "The run already edited your files in place.".into());
+        }
+        self.checkpoint("lobe: final changes").await;
+        let branch = self.branch().unwrap_or_default();
+        let r = git(&["merge", "--squash", &branch], &self.workspace()).await;
+        if r.code == 0 {
+            (true, "Merged. The changes are staged in your project for you to review and commit.".into())
+        } else {
+            (false, format!("Merge failed: {}", if r.err.trim().is_empty() { r.out.trim() } else { r.err.trim() }))
+        }
+    }
+
+    pub async fn discard(&self) {
+        let st = self.state.lock().unwrap().clone();
+        if !st.worktree {
+            return;
+        }
+        let ws = self.workspace();
+        git(&["worktree", "remove", "--force", &st.root], &ws).await;
+        if let Some(b) = &st.branch {
+            git(&["branch", "-D", b], &ws).await;
+        }
+        let mut s = self.state.lock().unwrap();
+        s.worktree = false;
+        s.root = ws;
+    }
+
+    /// Run a shell command for an agent, after approval. `denied` is true if you said no.
+    pub async fn command(&self, command: &str, timeout_secs: u64, pre_approved: bool) -> (Output, bool) {
+        if !pre_approved && !self.approve(command).await {
+            return (Output { code: 126, err: "You denied this command.".into(), ..Default::default() }, true);
+        }
+        let sb: SandboxSpec = self.cfg.read().unwrap().sandbox.clone();
+        let root = self.root();
+        let s = |x: &str| x.to_string();
+        let argv: Vec<String> = match sb.mode.as_str() {
+            "bwrap" => {
+                let mut v = vec![s("bwrap"), s("--ro-bind"), s("/"), s("/"), s("--dev"), s("/dev"), s("--proc"), s("/proc"), s("--tmpfs"), s("/tmp"), s("--bind"), root.clone(), root.clone(), s("--chdir"), root.clone()];
+                if !sb.network {
+                    v.push(s("--unshare-net"));
+                }
+                v.extend([s("--die-with-parent"), s("--"), s("bash"), s("-lc"), s(command)]);
+                v
+            }
+            "docker" => {
+                let mut v = vec![s("docker"), s("run"), s("--rm"), s("-v"), format!("{root}:/work"), s("-w"), s("/work")];
+                if !sb.network {
+                    v.extend([s("--network"), s("none")]);
+                }
+                v.extend([sb.docker_image.clone(), s("bash"), s("-lc"), s(command)]);
+                v
+            }
+            _ => vec![s("bash"), s("-lc"), s(command)],
+        };
+        (proc::run(&self.gov.wrap(argv), Some(&root), Duration::from_secs(timeout_secs)).await, false)
+    }
+
+    async fn approve(&self, command: &str) -> bool {
+        let sb = self.cfg.read().unwrap().sandbox.clone();
+        if sb.approval == "auto" {
+            return true;
+        }
+        let t = command.trim_start();
+        let session = self.approvals.session_allow.lock().unwrap().clone();
+        let mut prefixes: Vec<&String> = session.iter().collect();
+        if sb.approval == "allowlist" {
+            prefixes.extend(sb.allowlist.iter());
+        }
+        let has_shell_ops = t.contains([';', '&', '|', '`', '$', '<', '>']);
+        if !has_shell_ops && prefixes.iter().any(|p| t == p.as_str() || t.starts_with(&format!("{p} "))) {
+            return true;
+        }
+        self.approvals.request(&self.run_id, command).await
+    }
+
+    async fn ensure_excluded(&self, ws: &str) {
+        let git_dir = git(&["rev-parse", "--git-common-dir"], ws).await.out.trim().to_string();
+        if git_dir.is_empty() {
+            return;
+        }
+        let gd = if Path::new(&git_dir).is_absolute() { git_dir } else { format!("{ws}/{git_dir}") };
+        let exclude = format!("{gd}/info/exclude");
+        let line = format!("/{}/", self.cfg.read().unwrap().state_dir.trim_matches('/'));
+        let cur = std::fs::read_to_string(&exclude).unwrap_or_default();
+        if !cur.contains(&line) {
+            let _ = std::fs::create_dir_all(format!("{gd}/info"));
+            let _ = std::fs::write(&exclude, format!("{}\n{line}\n", cur.trim_end()));
+        }
+    }
+}
+
+async fn is_git_repo(dir: &str) -> bool {
+    git(&["rev-parse", "--is-inside-work-tree"], dir).await.code == 0
+}
+
+async fn git(args: &[&str], cwd: &str) -> Output {
+    let mut v = vec!["git"];
+    v.extend_from_slice(args);
+    proc::run_str(&v, Some(cwd), 60).await
+}

@@ -1,0 +1,80 @@
+//! Model backends. Anything OpenAI-compatible works; the backend "kind" only
+//! changes how loading and unloading are done.
+
+mod mock;
+mod openai;
+
+pub use mock::{MockBackend, MOCK_VRAM};
+pub use openai::OpenAiBackend;
+
+use crate::config::{BackendSpec, ModelSpec};
+use anyhow::Result;
+use serde_json::Value;
+use std::sync::Arc;
+
+pub type TokenFn = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct ChatOpts {
+    /// JSON schema to constrain the reply (used only if the model is marked `constrained`).
+    pub schema: Option<Value>,
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<u32>,
+    pub on_token: Option<TokenFn>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatResult {
+    pub text: String,
+    pub tokens: u64,
+    pub seconds: f64,
+}
+
+pub enum Backend {
+    OpenAi(OpenAiBackend),
+    Mock(MockBackend),
+}
+
+impl Backend {
+    pub fn new(spec: &BackendSpec) -> Self {
+        if spec.kind == "mock" {
+            Backend::Mock(MockBackend)
+        } else {
+            Backend::OpenAi(OpenAiBackend::new(spec.clone()))
+        }
+    }
+
+    /// Send a chat request and stream the reply. `messages` are OpenAI-style
+    /// objects; content may be a string or a list of text and image parts.
+    pub async fn chat(&self, model: &ModelSpec, messages: &[Value], opts: ChatOpts) -> Result<ChatResult> {
+        match self {
+            Backend::OpenAi(b) => b.chat(model, messages, opts).await,
+            Backend::Mock(b) => b.chat(model, messages, opts).await,
+        }
+    }
+
+    pub async fn load(&self, model: &ModelSpec) -> Result<()> {
+        match self {
+            Backend::OpenAi(b) => b.load(model).await,
+            Backend::Mock(b) => b.load(model).await,
+        }
+    }
+
+    pub async fn unload(&self, model: &ModelSpec) -> Result<()> {
+        match self {
+            Backend::OpenAi(b) => b.unload(model).await,
+            Backend::Mock(b) => b.unload(model).await,
+        }
+    }
+
+    /// Switch LoRA adapters: adapter index -> scale.
+    pub async fn set_adapters(&self, model: &ModelSpec, scales: &[(u32, f64)]) -> Result<()> {
+        match self {
+            Backend::OpenAi(b) => b.set_adapters(model, scales).await,
+            Backend::Mock(_) => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                Ok(())
+            }
+        }
+    }
+}

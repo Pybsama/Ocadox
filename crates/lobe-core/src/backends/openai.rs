@@ -1,0 +1,155 @@
+//! OpenAI-compatible servers: llama.cpp's llama-server, Ollama, vLLM,
+//! LM Studio, or llama-swap in front of several llama-servers.
+//!
+//!   ollama     – load/unload with keep_alive on /api/generate
+//!   llama-swap – models load on first request; GET /unload frees them
+//!   llamacpp   – one model per server; LoRA adapters via POST /lora-adapters
+//!   openai     – anything else; load/unload are no-ops
+
+use super::{ChatOpts, ChatResult};
+use crate::config::{BackendSpec, ModelSpec};
+use anyhow::{anyhow, bail, Result};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+pub struct OpenAiBackend {
+    spec: BackendSpec,
+    http: reqwest::Client,
+}
+
+impl OpenAiBackend {
+    pub fn new(spec: BackendSpec) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(900))
+            .build()
+            .expect("http client");
+        Self { spec, http }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{}", self.spec.url.trim_end_matches('/'), path)
+    }
+
+    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let mut r = self.http.request(method, self.url(path));
+        if let Some(k) = &self.spec.api_key {
+            r = r.bearer_auth(k);
+        }
+        r
+    }
+
+    pub async fn chat(&self, model: &ModelSpec, messages: &[Value], opts: ChatOpts) -> Result<ChatResult> {
+        let mut body = json!({
+            "model": model.model,
+            "messages": messages,
+            "stream": true,
+            "temperature": opts.temperature.unwrap_or(0.2),
+        });
+        if let Some(n) = opts.max_tokens {
+            body["max_tokens"] = json!(n);
+        }
+        if let (Some(schema), true) = (&opts.schema, model.constrained) {
+            body["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "reply", "strict": true, "schema": schema}});
+        }
+        if self.spec.kind == "ollama" {
+            body["options"] = json!({"num_ctx": model.ctx});
+        }
+
+        let start = Instant::now();
+        let resp = self
+            .req(reqwest::Method::POST, "/v1/chat/completions")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            bail!("{} returned {status}: {}", self.spec.id, text.chars().take(400).collect::<String>());
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+        let mut text = String::new();
+        let mut tokens = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(nl) = buf.find('\n') {
+                let line = buf[..nl].trim().to_string();
+                buf.drain(..=nl);
+                let Some(data) = line.strip_prefix("data:") else { continue };
+                let data = data.trim();
+                if data == "[DONE]" {
+                    continue;
+                }
+                let Ok(j) = serde_json::from_str::<Value>(data) else { continue };
+                if let Some(d) = j["choices"][0]["delta"]["content"].as_str() {
+                    if !d.is_empty() {
+                        text.push_str(d);
+                        tokens += 1;
+                        if let Some(f) = &opts.on_token {
+                            f(d);
+                        }
+                    }
+                }
+                if let Some(n) = j["usage"]["completion_tokens"].as_u64() {
+                    tokens = n;
+                }
+            }
+        }
+        Ok(ChatResult { text, tokens, seconds: start.elapsed().as_secs_f64() })
+    }
+
+    pub async fn load(&self, model: &ModelSpec) -> Result<()> {
+        match self.spec.kind.as_str() {
+            "ollama" => {
+                self.post("/api/generate", json!({"model": model.model, "keep_alive": "30m", "options": {"num_ctx": model.ctx}})).await?;
+            }
+            "llama-swap" => {
+                // llama-swap starts the right llama-server on the first request; one token warms it.
+                self.post("/v1/chat/completions", json!({"model": model.model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1})).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub async fn unload(&self, model: &ModelSpec) -> Result<()> {
+        match self.spec.kind.as_str() {
+            "ollama" => {
+                self.post("/api/generate", json!({"model": model.model, "keep_alive": 0})).await?;
+            }
+            "llama-swap" => {
+                let _ = self.req(reqwest::Method::GET, "/unload").send().await;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub async fn set_adapters(&self, model: &ModelSpec, scales: &[(u32, f64)]) -> Result<()> {
+        if self.spec.kind != "llamacpp" && self.spec.kind != "llama-swap" {
+            return Ok(());
+        }
+        let payload: Vec<Value> = model
+            .adapters
+            .iter()
+            .map(|a| json!({"id": a.index, "scale": scales.iter().find(|(i, _)| *i == a.index).map(|x| x.1).unwrap_or(0.0)}))
+            .collect();
+        self.post("/lora-adapters", Value::Array(payload)).await?;
+        Ok(())
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<String> {
+        let r = self
+            .req(reqwest::Method::POST, path)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+        Ok(r.text().await.unwrap_or_default())
+    }
+}

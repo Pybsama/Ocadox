@@ -1,0 +1,158 @@
+//! Engine tests, all on the demo backend: no GPU or models needed.
+
+use lobe_core::hw::vram;
+use lobe_core::run::Run;
+use lobe_core::{localbench, tools, Config, Engine};
+use serde_json::{json, Value};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+const DEMO: &str = include_str!("../../../config/demo.config.json");
+
+fn tmp_repo() -> String {
+    let d = std::env::temp_dir().join(format!("lobe-test-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(&d).unwrap();
+    let sh = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&d).output().unwrap().status.success());
+    sh(&["init", "-q"]);
+    std::fs::write(d.join("README.md"), "hi\n").unwrap();
+    sh(&["add", "."]);
+    sh(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+    d.to_string_lossy().into_owned()
+}
+
+fn demo_cfg(ws: &str, patch: Value) -> Config {
+    let mut raw: Value = serde_json::from_str(DEMO).unwrap();
+    if let (Some(o), Some(p)) = (raw.as_object_mut(), patch.as_object()) {
+        for (k, v) in p {
+            o.insert(k.clone(), v.clone());
+        }
+    }
+    Config::from_json(raw, None, Some(ws)).unwrap()
+}
+
+#[test]
+fn vram_exact_kv() {
+    let m: lobe_core::config::ModelSpec = serde_json::from_value(json!({
+        "id": "x", "backend": "b", "model": "m", "file_gb": 19.0, "ctx": 32768, "layers": 64, "kv_heads": 8, "head_dim": 128
+    }))
+    .unwrap();
+    // 2 × 64 × 32768 × 8 × 128 × 2 bytes = 8.59 GB
+    let e = vram::estimate(&m, None);
+    assert_eq!(e.kv, 8.59);
+    assert!(e.exact);
+    assert!(vram::max_context(&m, 24.0) < vram::max_context(&m, 40.0));
+}
+
+#[tokio::test]
+async fn routing_scores_pins_rules() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    assert_eq!(e.router.route("code").unwrap().model, "coder-24b");
+    assert_eq!(e.router.route("vision").unwrap().model, "eyes-7b");
+    assert_eq!(e.router.route("plan").unwrap().model, "brain-7b");
+
+    let e = Engine::new(demo_cfg(&ws, json!({"pins": {"code": "reasoner-14b"}})), true);
+    assert_eq!(e.router.route("code").unwrap().model, "reasoner-14b");
+
+    let e = Engine::new(demo_cfg(&ws, json!({"routing": "rules", "rules": {"reason": "coder-24b"}})), true);
+    assert_eq!(e.router.route("reason").unwrap().model, "coder-24b");
+
+    let mut cfg = demo_cfg(&ws, json!({}));
+    cfg.governor.vram_budget_gb = 12.0;
+    let e = Engine::new(cfg, true);
+    assert_ne!(e.router.route("code").unwrap().model, "coder-24b", "too big for a 12 GB budget");
+}
+
+#[tokio::test]
+async fn learned_routing_follows_results() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"routing": "learned"})), true);
+    for _ in 0..12 {
+        e.history.record("coder-24b", "code", false);
+        e.history.record("reasoner-14b", "code", true);
+    }
+    assert_eq!(e.router.route("code").unwrap().model, "reasoner-14b");
+}
+
+#[tokio::test]
+async fn scheduler_evicts_lru_and_respects_budget() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    for id in ["coder-24b", "reasoner-14b", "eyes-7b"] {
+        e.scheduler.acquire(id, None).await.unwrap();
+        e.scheduler.release(id);
+        assert!(e.scheduler.used() <= e.scheduler.budget() + 0.001, "over budget after {id}");
+    }
+    assert!(!e.scheduler.is_resident("coder-24b"), "coder should have been evicted");
+    assert!(e.scheduler.is_resident("eyes-7b"));
+
+    let mut cfg = demo_cfg(&ws, json!({}));
+    cfg.governor.vram_budget_gb = 8.0;
+    let e = Engine::new(cfg, true);
+    let err = e.scheduler.acquire("coder-24b", None).await.unwrap_err().to_string();
+    assert!(err.contains("VRAM budget"), "{err}");
+}
+
+#[test]
+fn paths_stay_inside_the_project() {
+    assert!(tools::resolve("/p", "../../etc/passwd").is_err());
+    assert!(tools::resolve("/p", ".git/config").is_err());
+    assert_eq!(tools::resolve("/p", "a/../b.rs").unwrap().to_string_lossy(), "/p/b.rs");
+}
+
+#[tokio::test]
+async fn approvals_wait_and_allowlist_passes() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "allowlist", "allowlist": ["echo"]}})), true);
+    let sb = lobe_core::sandbox::Sandbox::new(e.cfg.clone(), e.governor.clone(), e.approvals.clone(), e.bus.clone(), "t".into());
+    let (out, denied) = sb.command("echo hi", 10, false).await;
+    assert!(!denied);
+    assert_eq!(out.out.trim(), "hi");
+
+    let approvals = e.approvals.clone();
+    let h = tokio::spawn(async move { sb.command("rm -rf nothing-here", 10, false).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let id = approvals.pending.lock().unwrap().keys().next().cloned().expect("should be waiting");
+    approvals.answer(&id, false, false);
+    let (_, denied) = h.await.unwrap();
+    assert!(denied);
+}
+
+#[test]
+fn localbench_import_maps_and_averages() {
+    let ws = tmp_repo();
+    let f = format!("{ws}/bench.json");
+    std::fs::write(&f, json!([
+        {"model": "coder-24b", "category": "humaneval", "score": 0.8},
+        {"model": "coder-24b", "category": "mbpp", "score": 0.9, "tok_s": 40},
+        {"model": "coder-24b", "category": "poetry", "score": 50}
+    ]).to_string()).unwrap();
+    let cfg = demo_cfg(&ws, json!({}));
+    let r = localbench::import(std::path::Path::new(&f), &cfg.state_dir()).unwrap();
+    assert_eq!(r.scores["coder-24b"]["skills"]["code"], json!(85.0));
+    assert_eq!(r.scores["coder-24b"]["tok_s"], json!(40.0));
+    assert_eq!(r.unmapped, vec!["poetry".to_string()]);
+    assert_eq!(demo_cfg(&ws, json!({})).model("coder-24b").unwrap().skills["code"], 85.0, "config merges imported scores");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn end_to_end_plan_route_fail_fix_pass_merge() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}})), true);
+    let id = e.start_run("add a greeting module").unwrap()["runId"].as_str().unwrap().to_string();
+    let run: Arc<Run> = e.runs.lock().unwrap()[0].clone();
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while !["done", "failed", "stopped"].contains(&run.state().as_str()) {
+        assert!(std::time::Instant::now() < deadline, "timed out in state {}", run.state());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+    assert_eq!(run.attempt.load(std::sync::atomic::Ordering::SeqCst), 1, "one fix round");
+    assert!(std::path::Path::new(&run.sandbox.root()).join("lobe-demo/NOTES.md").is_file());
+    assert!(!std::path::Path::new(&ws).join("lobe-demo/NOTES.md").exists(), "main checkout untouched before merge");
+    let m = e.call("merge", vec![json!(id)]).await.unwrap();
+    assert_eq!(m["ok"], json!(true), "{m}");
+    assert!(std::path::Path::new(&ws).join("lobe-demo/NOTES.md").is_file(), "merged");
+    e.call("discard", vec![json!(id)]).await.unwrap();
+}

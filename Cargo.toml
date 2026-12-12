@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/lobe-core", "crates/lobe-cli", "src-tauri"]
+default-members = ["crates/lobe-core", "crates/lobe-cli"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/kennethyork/Lobe"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = "0.3"
+regex = "1"
+rand = "0.8"
