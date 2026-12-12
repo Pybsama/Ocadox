@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels",
 ];
 
 /// How to start a run.
@@ -124,6 +124,7 @@ impl Engine {
 
     /// Start background work: hardware monitor, governor, resident models, MCP servers.
     pub fn start(self: &Arc<Self>) {
+        crate::runstore::restore(self);
         self.monitor.start(self.bus.clone());
         self.governor.start();
         crate::nightshift::schedule(self.clone());
@@ -423,6 +424,22 @@ impl Engine {
                 Ok(json!({"text": text, "model": id}))
             }
             "github" => Ok(crate::github::status(self).await),
+            "setupScan" => Ok(crate::setup::scan(self).await),
+            "setupApply" => {
+                let ids: Vec<String> = args.first().and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                crate::setup::apply(self, &ids).await
+            }
+            "pullModels" => {
+                let names: Vec<String> = args.first().and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                self.begin_job("download")?;
+                let me = self.clone();
+                tokio::spawn(async move {
+                    let r = crate::setup::pull(&me, &names).await;
+                    me.bus.emit(json!({"type": "pull", "status": if r.is_ok() { "all-done" } else { "failed" }, "error": r.err().map(|e| e.to_string())}));
+                    *me.job.lock().unwrap() = None;
+                });
+                Ok(json!({"ok": true}))
+            }
             "fromIssue" => {
                 let opts = RunOpts::from_json(args.get(1).unwrap_or(&Value::Null));
                 let run = crate::github::from_issue(self, &s(0), opts).await?;
@@ -455,6 +472,7 @@ impl Engine {
                 if ok {
                     self.outcome_for_steps(&r, "merged");
                     *r.state.lock().unwrap() = "merged".into();
+                    crate::runstore::save(self, &r);
                     self.bus.emit(json!({"type": "run", "runId": r.id, "state": "merged", "detail": message}));
                 }
                 Ok(json!({"ok": ok, "message": message}))
@@ -465,6 +483,7 @@ impl Engine {
                 if ok {
                     self.outcome_for_steps(&r, "merged");
                     *r.state.lock().unwrap() = "merged".into();
+                    crate::runstore::save(self, &r);
                     self.bus.emit(json!({"type": "run", "runId": r.id, "state": "merged", "detail": message}));
                 }
                 Ok(json!({"ok": ok, "message": message}))
@@ -476,6 +495,7 @@ impl Engine {
                 }
                 r.sandbox.discard().await;
                 *r.state.lock().unwrap() = "discarded".into();
+                crate::runstore::save(self, &r);
                 self.bus.emit(json!({"type": "run", "runId": r.id, "state": "discarded"}));
                 Ok(json!({"ok": true}))
             }
@@ -828,6 +848,7 @@ impl Engine {
             "job": *self.job.lock().unwrap(),
             "tournament": cfg.tournament,
             "parallel_runs": cfg.parallel_runs,
+            "setup_needed": !self.demo && (cfg.models.is_empty() || !cfg.path.as_ref().map(|p| p.is_file()).unwrap_or(false)),
             "night": cfg.night,
             "replayable_tasks": crate::bench::tasks(self, 1000).len(),
         })
@@ -966,6 +987,14 @@ impl Engine {
     }
 
     /// Save a model into lobe.config.json (replacing one with the same id).
+    /// Take a new config (from the setup wizard) without restarting.
+    pub fn reload(&self, new: Config) {
+        let backends: HashMap<String, Arc<Backend>> = new.backends.iter().map(|b| (b.id.clone(), Arc::new(Backend::new(b)))).collect();
+        self.scheduler.set_backends(backends);
+        *self.cfg.write().unwrap() = new;
+        self.bus.emit(json!({"type": "config", "state": "reloaded"}));
+    }
+
     pub fn persist_model(&self, m: &ModelSpec) {
         let v = serde_json::to_value(m).unwrap_or_default();
         self.cfg.read().unwrap().persist(|raw| {

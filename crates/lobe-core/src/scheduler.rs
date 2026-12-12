@@ -33,7 +33,7 @@ struct State {
 
 pub struct Scheduler {
     cfg: SharedCfg,
-    backends: HashMap<String, Arc<Backend>>,
+    backends: std::sync::RwLock<HashMap<String, Arc<Backend>>>,
     gov: Arc<Governor>,
     bus: Bus,
     state: Mutex<State>,
@@ -41,7 +41,7 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(cfg: SharedCfg, backends: HashMap<String, Arc<Backend>>, gov: Arc<Governor>, bus: Bus) -> Self {
-        Self { cfg, backends, gov, bus, state: Mutex::new(State::default()) }
+        Self { cfg, backends: std::sync::RwLock::new(backends), gov, bus, state: Mutex::new(State::default()) }
     }
 
     pub fn budget(&self) -> f64 {
@@ -67,14 +67,14 @@ impl Scheduler {
     /// The backend that serves embeddings: the named one, else the first real one, else the demo one.
     pub fn embed_backend(&self, id: Option<&str>) -> Option<Arc<Backend>> {
         if let Some(id) = id {
-            return self.backends.get(id).cloned();
+            return self.backends.read().unwrap().get(id).cloned();
         }
         let cfg = self.cfg.read().unwrap();
-        cfg.backends.iter().find(|b| b.kind != "mock").or_else(|| cfg.backends.first()).and_then(|b| self.backends.get(&b.id).cloned())
+        cfg.backends.iter().find(|b| b.kind != "mock").or_else(|| cfg.backends.first()).and_then(|b| self.backends.read().unwrap().get(&b.id).cloned())
     }
 
     pub fn backend_for(&self, m: &ModelSpec) -> Arc<Backend> {
-        self.backends[&m.backend].clone()
+        self.backends.read().unwrap()[&m.backend].clone()
     }
 
     /// Load the always-resident models that `usable` allows.
@@ -96,8 +96,13 @@ impl Scheduler {
     }
 
     /// Backend ids and kinds in use, for health checks.
+    /// Swap in a new set of backends (after the setup wizard rewrites the config).
+    pub fn set_backends(&self, b: HashMap<String, Arc<Backend>>) {
+        *self.backends.write().unwrap() = b;
+    }
+
     pub fn backends(&self) -> Vec<(String, Arc<Backend>)> {
-        self.backends.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        self.backends.read().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
     fn freeable(&self) -> f64 {

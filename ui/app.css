@@ -404,3 +404,14 @@ label.btn[hidden] { display: none; }
 .look-console { font-size: var(--t-xs); margin-top: var(--s1); }
 .look-console summary { color: var(--hot-2); cursor: pointer; }
 .look-console ul { margin: var(--s1) 0 0; padding-left: var(--s4); color: var(--bone-dim); overflow-wrap: anywhere; }
+
+/* Setup wizard */
+.setup { width: min(760px, 94vw); max-height: 90vh; padding: var(--s5); background: var(--panel); color: var(--bone); border: 1px solid var(--rule-strong); }
+.setup::backdrop { background: color-mix(in srgb, var(--field) 85%, transparent); }
+.setup-part { border-top: 1px solid var(--rule); padding: var(--s3) 0; }
+.setup-part[hidden] { display: none; }
+.setup-list { list-style: none; padding: 0; margin: var(--s2) 0; font-size: var(--t-s); }
+.setup-list li { padding: 4px 0; }
+.setup-list .check { align-items: baseline; }
+.setup-list a { color: var(--hot-1); }
+.setup-list progress { width: 50%; vertical-align: middle; accent-color: var(--hot-1); }

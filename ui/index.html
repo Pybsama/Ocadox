@@ -194,6 +194,7 @@
       <p class="hint">Loads each turned-on model and checks it really works as an agent here: the context size the server uses, whether it can make tool calls, and its real speed.</p>
       <div class="imp-row">
         <button class="btn" id="doctorBtn" type="button">Check my models</button>
+        <button class="btn btn-quiet" id="setupBtn" type="button">Set up models</button>
         <button class="btn btn-quiet" id="tuneBtn" type="button">Faster settings</button>
       </div>
       <div id="doctorOut"></div>
@@ -299,6 +300,35 @@
       <div id="nightHistory"></div>
     </section>
   </aside>
+
+  <dialog class="setup" id="setup" aria-labelledby="setupTitle">
+    <div class="picker-head">
+      <h2 class="col-title" id="setupTitle">Set up Lobe on this computer</h2>
+      <button class="btn btn-quiet" id="setupClose" type="button">Later</button>
+    </div>
+    <section class="setup-part">
+      <h3 class="sub-title">Your hardware</h3>
+      <p id="setupHw" class="hint">Looking…</p>
+      <ul id="setupBackends" class="setup-list"></ul>
+      <button class="btn btn-quiet" id="setupRescan" type="button">Look again</button>
+    </section>
+    <section class="setup-part" id="setupModelsPart" hidden>
+      <h3 class="sub-title">Models that fit</h3>
+      <p class="hint">Picked for your VRAM: an always-loaded helper, then the two best models for each kind of work. Untick any you don't want.</p>
+      <ul id="setupModels" class="setup-list"></ul>
+      <p id="setupTotal" class="hint"></p>
+      <button class="btn btn-hot" id="setupGo" type="button">Save and download</button>
+    </section>
+    <section class="setup-part" id="setupProgressPart" hidden>
+      <h3 class="sub-title">Downloading</h3>
+      <ul id="setupProgress" class="setup-list"></ul>
+    </section>
+    <section class="setup-part" id="setupCheckPart" hidden>
+      <h3 class="sub-title">Checking each model</h3>
+      <div id="setupCheck"></div>
+      <button class="btn btn-hot" id="setupTry" type="button" hidden>Ask Lobe about this project</button>
+    </section>
+  </dialog>
 
   <dialog class="picker" id="picker" aria-labelledby="pickerTitle">
     <div class="picker-head">

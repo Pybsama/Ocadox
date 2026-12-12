@@ -661,3 +661,35 @@ async fn look_clicks_through_flows() {
     let shots: Vec<_> = std::fs::read_dir(std::path::Path::new(&ws).join(".lobe/looks").join(&run.id)).unwrap().flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
     assert!(shots.iter().any(|s| s.contains("phone")) && shots.iter().any(|s| s.contains("after-the-click")), "{shots:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runs_survive_a_restart() {
+    let ws = tmp_repo();
+    let cfg = || demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}}));
+    let id = {
+        let e = Engine::new(cfg(), true);
+        let run = e.start_run_at("add a greeting module", None, false).unwrap();
+        wait_done(&run).await;
+        assert_eq!(run.state(), "done");
+        run.id.clone()
+    };
+    // A run that was "working" when Lobe closed.
+    let p = std::path::Path::new(&ws).join(".lobe/runs");
+    let mut fake: Value = serde_json::from_str(&std::fs::read_to_string(p.join(format!("{id}.json"))).unwrap()).unwrap();
+    fake["id"] = json!("zz-interrupted");
+    fake["state"] = json!("running");
+    fake["sandbox"]["worktree"] = json!(false);
+    std::fs::write(p.join("zz-interrupted.json"), fake.to_string()).unwrap();
+
+    let e = Engine::new(cfg(), true);
+    e.start();
+    let back = e.runs.lock().unwrap().iter().find(|r| r.id == id).cloned().expect("the run came back");
+    assert_eq!(back.state(), "done");
+    assert!(back.sandbox.is_worktree());
+    assert_eq!(back.board.lock().unwrap().steps.len(), 4);
+    assert!(back.sandbox.diff().await.contains("lobe-demo/main.rs"));
+    let r = e.call("merge", vec![json!(id)]).await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let stopped = e.runs.lock().unwrap().iter().find(|r| r.id == "zz-interrupted").cloned().unwrap();
+    assert_eq!(stopped.state(), "stopped");
+}

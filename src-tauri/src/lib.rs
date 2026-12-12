@@ -55,7 +55,11 @@ fn load_config(o: &Opts) -> anyhow::Result<Config> {
     }
     match Config::find(o.config.as_deref()) {
         Some(p) => Config::load(&p, o.workspace.as_deref()),
-        None => anyhow::bail!("No lobe.config.json found. Create one with `lobe init`, or start with --demo."),
+        // First run: start empty; the setup wizard writes lobe.config.json.
+        None => {
+            let ws = o.workspace.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default().to_string_lossy().into_owned());
+            Ok(Config::fresh(&ws))
+        }
     }
 }
 

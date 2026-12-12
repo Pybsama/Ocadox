@@ -1,5 +1,6 @@
 //! `lobe` – command line and browser mode.
 //!
+//!   lobe setup                      find your GPU, pick models that fit, download them, write the config
 //!   lobe init                       create lobe.config.json here
 //!   lobe models                     list models with VRAM estimates
 //!   lobe fit <model> [--ctx=N]      will it fit? longest context that fits
@@ -70,7 +71,12 @@ fn load_cfg(a: &Args) -> Result<Config> {
     }
     match Config::find(a.flags.get("config").map(String::as_str)) {
         Some(p) => Config::load(&p, ws),
-        None => bail!("No lobe.config.json found. Run `lobe init` to create one, or add --demo to try it without models."),
+        // The app and `lobe setup` can start without one; the setup wizard writes it.
+        None if matches!(a.cmd.as_str(), "serve" | "setup") => {
+            let cwd = std::env::current_dir()?.to_string_lossy().into_owned();
+            Ok(Config::fresh(ws.unwrap_or(&cwd)))
+        }
+        None => bail!("No lobe.config.json found. Run `lobe setup` to pick models for your GPU, or add --demo to try it without models."),
     }
 }
 
@@ -311,6 +317,58 @@ async fn real_main() -> Result<()> {
                 println!("{}\n{}", color("1", &format!("── {} ({})", f["name"].as_str().unwrap_or(""), f["path"].as_str().unwrap_or(""))), f["text"].as_str().unwrap_or(""));
             }
         }
+        "setup" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            engine.start();
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            let s = lobe_core::setup::scan(&engine).await;
+            println!("{}", color("1", "Your hardware"));
+            println!("  GPU: {} ({} GB)", s["gpu"]["name"].as_str().unwrap_or("none found"), s["vram_gb"]);
+            let backs = s["backends"].as_array().cloned().unwrap_or_default();
+            if backs.is_empty() {
+                println!("  No model server found. Install Ollama from https://ollama.com, start it, and run `lobe setup` again.");
+                return Ok(());
+            }
+            for b in &backs {
+                println!("  {} at {} ({} models)", b["kind"].as_str().unwrap_or(""), b["url"].as_str().unwrap_or(""), b["models"].as_array().map(|m| m.len()).unwrap_or(0));
+            }
+            println!("\n{}", color("1", "Models that fit"));
+            let lineup = s["lineup"].as_array().cloned().unwrap_or_default();
+            for m in &lineup {
+                println!("  {:<20} {:<24} {:>5.1} GB  best at {:<7} {}", m["id"].as_str().unwrap_or(""), m["model"].as_str().unwrap_or(""), m["file_gb"].as_f64().unwrap_or(0.0), m["best"].as_str().unwrap_or(""), if m["pulled"] == true { color("32", "downloaded") } else { color("33", "to download") });
+            }
+            println!("\nTo download: about {} GB.", s["download_gb"]);
+            if !a.flags.contains_key("yes") {
+                print!("Write lobe.config.json with these and download what's missing? [y/N] ");
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                let mut l = String::new();
+                std::io::stdin().read_line(&mut l)?;
+                if !matches!(l.trim().to_lowercase().as_str(), "y" | "yes") {
+                    println!("Nothing changed.");
+                    return Ok(());
+                }
+            }
+            let ids: Vec<String> = lineup.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect();
+            let r = lobe_core::setup::apply(&engine, &ids).await?;
+            println!("Wrote {}", r["path"].as_str().unwrap_or(""));
+            let mut names: Vec<String> = lineup.iter().filter(|m| m["pulled"] != true).filter_map(|m| m["model"].as_str().map(String::from)).collect();
+            names.push("nomic-embed-text".into());
+            let mut rx = engine.bus.subscribe();
+            let printer = tokio::spawn(async move {
+                while let Ok(e) = rx.recv().await {
+                    if e["type"] == "pull" && e["status"] == "done" {
+                        println!("  downloaded {}", e["model"].as_str().unwrap_or(""));
+                    }
+                }
+            });
+            lobe_core::setup::pull(&engine, &names).await?;
+            printer.abort();
+            println!("\nChecking the models (lobe doctor)…");
+            lobe_core::doctor::run(&engine, &[], |r| println!("  {} {}", if r["ok"] == true { color("32", "✓") } else { color("33", "!") }, r["model"].as_str().unwrap_or(""))).await?;
+            println!("\nDone. Start Lobe with `lobe serve` (or the desktop app) in your project.");
+        }
         "map" | "find" | "symbol" => {
             let cfg = load_cfg(&a)?;
             let ws = cfg.workspace.clone();
@@ -347,6 +405,7 @@ async fn real_main() -> Result<()> {
             println!(
                 "Lobe: a local-model brain that splits work across specialist models.
 
+  lobe setup                      find your GPU, pick models that fit, download them, write the config
   lobe init [--preset=3090]       create lobe.config.json here
   lobe models                     list models with VRAM estimates
   lobe fit <model> [--ctx=N]      will it fit? longest context that fits

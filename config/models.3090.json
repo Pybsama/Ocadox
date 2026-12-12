@@ -58,6 +58,9 @@
     { "id": "qwen3.5-9b", "backend": "ollama", "model": "qwen3.5:9b",
       "params_b": 9, "file_gb": 6.6, "ctx": 32768, "kv_bits": 8, "tok_s": 90, "constrained": true, "vision": true,
       "skills": { "plan": 70, "fast": 66, "code": 62, "reason": 62, "vision": 64 } },
+    { "id": "qwen3-8b", "backend": "ollama", "model": "qwen3:8b",
+      "params_b": 8, "file_gb": 5.2, "ctx": 32768, "kv_bits": 8, "tok_s": 95, "constrained": true,
+      "skills": { "code": 60, "reason": 60, "plan": 60, "fast": 60 } },
 
     { "_group": "Vision",
       "id": "qwen3-vl-8b", "backend": "ollama", "model": "qwen3-vl:8b",

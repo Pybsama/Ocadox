@@ -517,6 +517,14 @@ impl Config {
         Ok(cfg)
     }
 
+    /// No config yet: an empty one for `workspace`, to be written by the setup wizard.
+    pub fn fresh(workspace: &str) -> Self {
+        let ws = PathBuf::from(workspace);
+        let ws = plain_path(ws.canonicalize().unwrap_or(ws));
+        let path = Path::new(&ws).join("lobe.config.json");
+        Self { workspace: ws, path: Some(path), ..Default::default() }
+    }
+
     pub fn load(path: &Path, workspace: Option<&str>) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
         let raw: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{} isn't valid JSON", path.display()))?;

@@ -578,5 +578,6 @@ fn finish(engine: &Engine, run: &Run, ok: bool) {
 
 fn set_state(engine: &Engine, run: &Run, state: &str, detail: Option<String>) {
     *run.state.lock().unwrap() = state.into();
+    crate::runstore::save(engine, run);
     engine.bus.emit(json!({"type": "run", "runId": run.id, "state": state, "task": run.task, "detail": detail, "replay": run.is_replay}));
 }

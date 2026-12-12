@@ -64,6 +64,7 @@
     try { st = await Lobe.call('state'); } catch (e) { toast(e.message); return; }
     S.state = st;
     renderRunTabs();
+    if (st.setup_needed && !S.setupShown) { S.setupShown = true; openSetup(); }
     const segs = st.workspace.split('/').filter(Boolean);
     $('workspace').textContent = segs.length > 2 ? '…/' + segs.slice(-2).join('/') : st.workspace;
     $('workspace').title = st.workspace;
@@ -341,6 +342,54 @@
     })).filter(s => s.goal.trim());
   }
 
+  // ---- setup wizard ---------------------------------------------------------------------------
+  async function openSetup() {
+    if (!$('setup').open) $('setup').showModal();
+    $('setupHw').textContent = 'Looking for your GPU and model servers…';
+    const s = await tryApi('setupScan');
+    if (!s) return;
+    S.setup = s;
+    $('setupHw').textContent = s.gpu && s.gpu.name ? `${s.gpu.name}, ${s.vram_gb} GB of VRAM, ${s.ram_gb} GB of RAM.` : `No NVIDIA GPU found, so models will run on the CPU or Apple GPU. Picking small ones.`;
+    $('setupBackends').innerHTML = s.backends.length
+      ? s.backends.map(b => `<li>${esc(b.kind)} at ${esc(b.url)}: ${b.models.length} model${b.models.length === 1 ? '' : 's'} downloaded</li>`).join('')
+      : '<li>No model server is running. <a href="https://ollama.com/download" target="_blank" rel="noopener">Install Ollama</a>, start it, then press <b>Look again</b>.</li>';
+    $('setupModelsPart').hidden = !s.backends.some(b => b.kind === 'ollama');
+    $('setupModels').innerHTML = s.lineup.map(m => `<li><label class="check"><input type="checkbox" checked data-setup="${esc(m.id)}" data-gb="${m.file_gb || 0}" data-pulled="${m.pulled}" data-name="${esc(m.model)}">
+      <b>${esc(m.id)}</b> <span class="hint">${esc(m.model)}, ${(m.file_gb || 0).toFixed(1)} GB, best at ${esc(SKILL_NAMES[m.best] || m.best)}${m.resident ? ', always loaded' : ''}. ${m.pulled ? 'Downloaded.' : 'Needs downloading.'}</span></label></li>`).join('');
+    setupTotal();
+    if (s.demo) { $('setupGo').disabled = true; $('setupTotal').textContent = 'This is the demo. Start Lobe without --demo to set up your real models.'; }
+  }
+  function setupTotal() {
+    const boxes = [...document.querySelectorAll('[data-setup]')];
+    const gb = boxes.filter(b => b.checked && b.dataset.pulled !== 'true').reduce((a, b) => a + +b.dataset.gb, 0);
+    $('setupTotal').textContent = `${boxes.filter(b => b.checked).length} models. About ${gb.toFixed(1)} GB to download.`;
+    $('setupGo').disabled = !boxes.some(b => b.checked) || (S.setup && S.setup.demo);
+  }
+  async function setupGo() {
+    const boxes = [...document.querySelectorAll('[data-setup]')].filter(b => b.checked);
+    $('setupGo').disabled = true;
+    const r = await tryApi('setupApply', boxes.map(b => b.dataset.setup));
+    if (!r) { $('setupGo').disabled = false; return; }
+    toast(`Saved ${r.path}.`);
+    const names = [...boxes.filter(b => b.dataset.pulled !== 'true').map(b => b.dataset.name), 'nomic-embed-text'];
+    $('setupProgressPart').hidden = false;
+    $('setupProgress').innerHTML = names.map(n => `<li><span>${esc(n)}</span> <progress max="100" value="0" data-pull="${esc(n)}"></progress></li>`).join('');
+    await tryApi('pullModels', names);
+  }
+  function onPull(e) {
+    if (e.model) {
+      const bar = document.querySelector(`[data-pull="${CSS.escape(e.model)}"]`);
+      if (bar) bar.value = e.pct || 0;
+    }
+    if (e.status === 'failed') toast(e.error || 'A download failed.');
+    if (e.status === 'all-done') {
+      $('setupCheckPart').hidden = false;
+      $('setupCheck').innerHTML = '<p class="hint">Loading each model and asking it for two tool calls…</p>';
+      tryApi('doctor', []);
+      refresh();
+    }
+  }
+
   // ---- model doctor -----------------------------------------------------------------------
   const TOOL_TEXT = { clean: 'clean tool calls', 'needs repair': 'tool calls need repair', unreliable: 'unreliable tool calls', broken: 'can’t make tool calls' };
   function doctorBadge(id) {
@@ -363,7 +412,10 @@
   function onDoctor(e) {
     if (e.state === 'running') { $('doctorBtn').disabled = true; $('doctorOut').innerHTML = '<p class="hint">Loading each model in turn and asking it for two tool calls…</p>'; }
     if (e.state === 'progress') { const p = document.createElement('p'); p.className = 'hint'; p.textContent = `${e.result.model}: ${e.result.ok ? 'works' : 'needs attention'}`; $('doctorOut').appendChild(p); }
-    if (e.state === 'done') { $('doctorBtn').disabled = false; renderDoctor(e.report); }
+    if (e.state === 'done') {
+      $('doctorBtn').disabled = false; renderDoctor(e.report);
+      if ($('setup').open) { $('setupCheck').innerHTML = $('doctorOut').innerHTML; $('setupTry').hidden = false; }
+    }
     if (e.state === 'failed') { $('doctorBtn').disabled = false; $('doctorOut').innerHTML = `<p class="hint">${esc(e.error)}</p>`; }
   }
 
@@ -631,6 +683,12 @@
         break;
       case 'doctor':
         onDoctor(e);
+        break;
+      case 'pull':
+        onPull(e);
+        break;
+      case 'config':
+        refresh();
         break;
       case 'bench':
         onBench(e);
@@ -943,6 +1001,16 @@
     $('parRuns').addEventListener('input', () => { $('oPar').textContent = $('parRuns').value; });
     $('parRuns').addEventListener('change', () => tryApi('setParallel', +$('parRuns').value).then(refreshSoon));
     $('doctorBtn').addEventListener('click', () => tryApi('doctor', []));
+    $('setupBtn').addEventListener('click', () => { openImprove(false); openSetup(); });
+    $('setupClose').addEventListener('click', () => $('setup').close());
+    $('setupRescan').addEventListener('click', openSetup);
+    $('setupModels').addEventListener('change', setupTotal);
+    $('setupGo').addEventListener('click', setupGo);
+    $('setupTry').addEventListener('click', async () => {
+      $('setup').close();
+      const r = await tryApi('startRun', 'What does this project do, and how is it organized?', { mode: 'ask' });
+      if (r) { S.runId = r.runId; S.steps = new Map(); S.run = { id: r.runId, task: 'What does this project do, and how is it organized?', state: 'planning', mode: 'ask', steps: [] }; renderRun(); }
+    });
     $('tuneBtn').addEventListener('click', async () => {
       const r = await tryApi('tune');
       if (!r) return;

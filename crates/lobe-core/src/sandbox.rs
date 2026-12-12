@@ -119,6 +119,18 @@ impl Sandbox {
         (r.code == 0).then(|| r.out.trim().to_string())
     }
 
+    /// Where the run lives, for saving it.
+    pub fn snapshot(&self) -> serde_json::Value {
+        let st = self.state.lock().unwrap().clone();
+        serde_json::json!({"root": st.root, "branch": st.branch, "base": st.base, "worktree": st.worktree})
+    }
+
+    /// Put a saved run back where it was.
+    pub fn restore(&mut self, root: &str, branch: Option<String>, base: Option<String>, worktree: bool) {
+        let root = if worktree { root.to_string() } else { self.workspace() };
+        *self.state.lock().unwrap() = State { root, branch, base, worktree };
+    }
+
     pub fn base(&self) -> Option<String> {
         self.state.lock().unwrap().base.clone()
     }
