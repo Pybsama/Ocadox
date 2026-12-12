@@ -400,3 +400,7 @@ label.btn[hidden] { display: none; }
 .keep { display: inline-flex; gap: 6px; align-items: center; font-size: var(--t-xs); color: var(--bone-dim); margin: var(--s1) 0 2px; cursor: pointer; }
 .diff-file h4 .keep { margin-left: var(--s3); font-weight: 400; }
 .hunk:has(input:not(:checked)) pre { opacity: 0.4; }
+.look-flow { font-size: var(--t-xs); color: var(--bone-dim); margin: var(--s1) 0 0; }
+.look-console { font-size: var(--t-xs); margin-top: var(--s1); }
+.look-console summary { color: var(--hot-2); cursor: pointer; }
+.look-console ul { margin: var(--s1) 0 0; padding-left: var(--s4); color: var(--bone-dim); overflow-wrap: anywhere; }

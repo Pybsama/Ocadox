@@ -602,3 +602,62 @@ esac
     lobe_core::github::post_review(&e, &review).await.unwrap();
     assert!(std::fs::read_to_string(&log).unwrap().contains("pr review 7 --comment"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_tool_clicks_types_and_sees_errors() {
+    let Some(b) = lobe_core::look::find_browser(&Default::default()) else {
+        eprintln!("skipping: no Chrome, Chromium or Edge installed");
+        return;
+    };
+    let ws = tmp_repo();
+    std::fs::write(
+        std::path::Path::new(&ws).join("form.html"),
+        r#"<!doctype html><html><head><title>Sign up</title></head><body>
+<input id="email"><button id="go" onclick="document.getElementById('out').textContent = 'Thanks, ' + document.getElementById('email').value">Sign up</button>
+<p id="out"></p><img src="missing.png">
+<script>console.error('analytics failed to load'); document.getElementById('email').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('out').textContent = 'Enter pressed'; });</script>
+</body></html>"#,
+    )
+    .unwrap();
+    let args: serde_json::Map<String, Value> = serde_json::from_value(json!({"actions": [
+        {"open": "form.html"}, {"type": ["#email", "ada@example.com"]}, {"click": "#go"}, {"text": "#out"},
+        {"click": "#email"}, {"press": "Enter"}, {"text": "#out"}
+    ]}))
+    .unwrap();
+    let out = lobe_core::browser::tool(Some(b), &ws, &args).await.unwrap();
+    assert!(out.contains("opened form.html (title: Sign up)"), "{out}");
+    assert!(out.contains("text of #out: Thanks, ada@example.com"), "{out}");
+    assert!(out.contains("text of #out: Enter pressed"), "{out}");
+    assert!(out.contains("analytics failed to load"), "console errors are reported: {out}");
+    assert!(out.contains("missing.png") || out.contains("ERR_FILE_NOT_FOUND") || out.contains("Failed to load"), "failed loads are reported: {out}");
+    let bad: serde_json::Map<String, Value> = serde_json::from_value(json!({"actions": [{"open": "https://example.com"}]})).unwrap();
+    let out = lobe_core::browser::tool(lobe_core::look::find_browser(&Default::default()), &ws, &bad).await.unwrap();
+    assert!(out.contains("only opens local pages"), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn look_clicks_through_flows() {
+    if lobe_core::look::find_browser(&Default::default()).is_none() {
+        eprintln!("skipping: no Chrome, Chromium or Edge installed");
+        return;
+    }
+    let ws = tmp_repo();
+    let e = Engine::new(
+        demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "checker": {"commands": []}, "look": {"enabled": true, "max_rounds": 1, "mobile": true, "flows": [{"name": "say hello", "steps": [{"click": "button"}, {"shot": "after the click"}]}]}})),
+        true,
+    );
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_at("build a contact page", None, false).unwrap();
+    wait_done(&run).await;
+    let mut look = None;
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "look" {
+            look = Some(ev);
+        }
+    }
+    let look = look.expect("the page was looked at");
+    let flows = look["flows"].as_array().unwrap();
+    assert!(flows[0].as_str().unwrap().contains("clicked button"), "{flows:?}");
+    let shots: Vec<_> = std::fs::read_dir(std::path::Path::new(&ws).join(".lobe/looks").join(&run.id)).unwrap().flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
+    assert!(shots.iter().any(|s| s.contains("phone")) && shots.iter().any(|s| s.contains("after-the-click")), "{shots:?}");
+}

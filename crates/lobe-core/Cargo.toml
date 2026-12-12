@@ -17,6 +17,7 @@ regex.workspace = true
 rand.workspace = true
 base64 = "0.22"
 # Repo map: real parsers for the languages people use most. Others fall back to regex.
+tokio-tungstenite = { version = "0.27", default-features = false, features = ["connect"] }
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-python = "0.25"

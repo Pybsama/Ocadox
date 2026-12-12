@@ -186,11 +186,21 @@ pub struct LookSpec {
     pub height: u32,
     /// Also check a phone-sized screenshot.
     pub mobile: bool,
+    /// Click-through flows to check after UI steps, each screenshotted:
+    /// [{"name": "sign up", "steps": [{"click": "#signup"}, {"type": ["#email", "a@b.c"]}, {"press": "Enter"}, {"shot": "after submit"}]}]
+    pub flows: Vec<FlowSpec>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlowSpec {
+    pub name: String,
+    pub steps: Vec<serde_json::Value>,
 }
 
 impl Default for LookSpec {
     fn default() -> Self {
-        Self { enabled: true, browser: None, url: None, max_rounds: 2, width: 1280, height: 800, mobile: false }
+        Self { enabled: true, browser: None, url: None, max_rounds: 2, width: 1280, height: 800, mobile: false, flows: vec![] }
     }
 }
 

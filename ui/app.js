@@ -462,7 +462,9 @@
       : `${esc(look.model)} found ${look.issues.length} problem${look.issues.length === 1 ? '' : 's'} (round ${look.round}).`) + score;
     return `<figure class="look">
       ${look.image ? `<button type="button" class="look-img" data-look="${esc(look.stepId)}" aria-label="Show this screenshot larger"><img src="${look.image}" alt="Screenshot of the page after ${esc(look.stepId)}"></button>` : ''}
-      <figcaption>${verdict}${look.issues.length ? `<ul>${look.issues.map(i => `<li>${esc(i.problem)}</li>`).join('')}</ul>` : ''}</figcaption>
+      <figcaption>${verdict}${look.issues.length ? `<ul>${look.issues.map(i => `<li>${esc(i.problem)}</li>`).join('')}</ul>` : ''}
+        ${(look.flows || []).map(f => `<p class="look-flow">${esc(f)}</p>`).join('')}
+        ${(look.console || []).length ? `<details class="look-console"><summary>${look.console.length} console error${look.console.length === 1 ? '' : 's'}</summary><ul>${look.console.map(c => `<li>${esc(c)}</li>`).join('')}</ul></details>` : ''}</figcaption>
     </figure>`;
   }
 

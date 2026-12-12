@@ -181,7 +181,7 @@ async fn visual(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step, entries: &[(A
     for i in &pool {
         let (child, s, _) = &entries[*i];
         match crate::look::capture(&look, &browser, &child.sandbox.root(), s, &dir, &s.id).await {
-            Ok((_, mut shots)) => shown.push((*i, shots.remove(0).1)),
+            Ok(mut c) => shown.push((*i, c.shots.remove(0).1)),
             Err(e) => engine.bus.emit(json!({"type": "note", "runId": run.id, "text": format!("Couldn't screenshot {}: {e}", s.id)})),
         }
     }

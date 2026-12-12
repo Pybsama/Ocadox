@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 const MAX_RESULT: usize = 6000;
 
-const BUILTIN: [(&str, &str, &str, &[&str]); 10] = [
+const BUILTIN: [(&str, &str, &str, &[&str]); 11] = [
     ("list_files", "List files under a folder (recursive, skips .git and build folders).", r#"{"path": "."}"#, &[]),
     ("read_file", "Read a file. Optional 1-based line range.", r#"{"path": "src/main.rs", "start": 1, "end": 120}"#, &["path"]),
     ("search", "Search file contents with a regular expression.", r#"{"pattern": "fn login", "path": "."}"#, &["pattern"]),
@@ -20,6 +20,7 @@ const BUILTIN: [(&str, &str, &str, &[&str]); 10] = [
     ("write_file", "Create or overwrite a whole file.", r#"{"path": "src/new.rs", "content": "..."}"#, &["path", "content"]),
     ("edit_file", "Replace one exact snippet in a file. \"find\" must match exactly once.", r#"{"path": "src/a.rs", "find": "old text", "replace": "new text"}"#, &["path", "find", "replace"]),
     ("run_command", "Run a shell command in the project (sandboxed, may need approval).", r#"{"command": "cargo test"}"#, &["command"]),
+    ("browser", "Open a page from the project (or localhost) in a real headless browser and use it: open, click, type, press, wait_for, text, eval. Returns what happened, the page text and any console errors.", r##"{"actions": [{"open": "index.html"}, {"click": "#start"}, {"type": ["#name", "Ada"]}, {"press": "Enter"}, {"text": "main"}]}"##, &["actions"]),
     ("note", "Leave a note on the shared task board for later steps.", r#"{"text": "Auth lives in src/auth.rs"}"#, &["text"]),
     ("finish", "End this step with a one or two sentence summary of what you did.", r#"{"summary": "..."}"#, &["summary"]),
 ];
@@ -72,6 +73,7 @@ pub async fn call(engine: &crate::engine::Engine, run: &Run, mcp: &[Arc<McpClien
             Ok(tokio::task::spawn_blocking(move || crate::symbols::find_symbol(&r, Some(&cache), &name)).await.unwrap_or_default())
         }
         "find_code" => Ok(crate::search::find_text(engine, &root, &s("query")).await),
+        "browser" => crate::browser::tool(crate::browser::browser_path(engine), &root, args).await.map_err(|e| e.to_string()),
         "write_file" | "edit_file" => {
             let r = if tool == "write_file" { write_file(&root, &s("path"), &s("content")) } else { edit_file(&root, &s("path"), &s("find"), &s("replace")) };
             match r {

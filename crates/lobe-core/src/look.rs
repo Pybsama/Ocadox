@@ -145,11 +145,28 @@ pub fn can_look(engine: &Engine) -> Option<String> {
     find_browser(&spec)
 }
 
-/// Screenshot what `step` built in the worktree at `root`: desktop, plus phone if configured.
-pub async fn capture(spec: &LookSpec, browser: &str, root: &str, step: &Step, dir: &Path, tag: &str) -> Result<(String, Vec<(String, Vec<u8>)>)> {
+/// What the vision check saw.
+pub struct Capture {
+    pub url: String,
+    /// (label, png) in order.
+    pub shots: Vec<(String, Vec<u8>)>,
+    /// Console errors, uncaught exceptions and failed loads.
+    pub errors: Vec<String>,
+    /// What happened in each flow.
+    pub notes: Vec<String>,
+}
+
+/// Screenshot what `step` built in the worktree at `root`: desktop, phone if
+/// configured, and each flow in `look.flows`. Uses a real browser session
+/// (console errors included); falls back to plain screenshots if that fails.
+pub async fn capture(spec: &LookSpec, browser: &str, root: &str, step: &Step, dir: &Path, tag: &str) -> Result<Capture> {
     let Some(url) = target(spec, root, step) else {
         bail!("Nothing to open for {}: no HTML file in the step and no look.url set.", step.id);
     };
+    match capture_live(spec, browser, root, &url, dir, tag).await {
+        Ok(c) => return Ok(c),
+        Err(e) => eprintln!("lobe: live browser capture failed, using plain screenshots: {e}"),
+    }
     let mut shots = vec![];
     let mut sizes = vec![("desktop", spec.width, spec.height)];
     if spec.mobile {
@@ -160,7 +177,44 @@ pub async fn capture(spec: &LookSpec, browser: &str, root: &str, step: &Step, di
         let b = screenshot(browser, &url, w, h, &out).await.map_err(|e| anyhow!("Couldn't screenshot {url}: {e}"))?;
         shots.push((format!("{label}.png"), b));
     }
-    Ok((url, shots))
+    Ok(Capture { url, shots, errors: vec![], notes: vec![] })
+}
+
+async fn capture_live(spec: &LookSpec, browser: &str, root: &str, url: &str, dir: &Path, tag: &str) -> Result<Capture> {
+    let mut s = crate::browser::Session::start(browser, root, spec.width, spec.height).await?;
+    let r = async {
+        s.navigate(url).await?;
+        let mut shots = vec![("desktop.png".to_string(), s.screenshot().await?)];
+        if spec.mobile {
+            s.resize(390, 844, true).await?;
+            shots.push(("phone.png".into(), s.screenshot().await?));
+            s.resize(spec.width, spec.height, false).await?;
+        }
+        let mut notes = vec![];
+        for f in &spec.flows {
+            s.navigate(url).await?;
+            let before = shots.len();
+            let out = crate::browser::run_actions(&mut s, &f.steps).await;
+            for (label, png) in out.shots {
+                shots.push((format!("{}: {label}", f.name), png));
+            }
+            if shots.len() == before {
+                shots.push((format!("{}: end", f.name), s.screenshot().await?));
+            }
+            notes.push(format!("Flow \"{}\": {}", f.name, out.log.join("; ")));
+        }
+        let mut errors = s.errors.clone();
+        errors.dedup();
+        anyhow::Ok(Capture { url: url.to_string(), shots, errors, notes })
+    }
+    .await;
+    s.close().await;
+    let c = r?;
+    for (i, (label, png)) in c.shots.iter().enumerate() {
+        let safe: String = label.chars().map(|ch| if ch.is_alphanumeric() { ch } else { '-' }).collect();
+        let _ = std::fs::write(dir.join(format!("{tag}-{i}-{safe}.png")), png);
+    }
+    Ok(c)
 }
 
 /// The brief and reference images, as message parts, plus a sentence saying what they are.
@@ -184,7 +238,8 @@ fn score_of(j: &serde_json::Value) -> Option<f64> {
     j["score"].as_f64().map(|s| if s <= 1.0 && s > 0.0 { s * 100.0 } else { s }).map(|s| s.clamp(0.0, 100.0))
 }
 
-async fn review(engine: &Engine, run: &Arc<Run>, step: &Step, shots: &[(String, Vec<u8>)], round: u32) -> Result<(Review, String)> {
+async fn review(engine: &Engine, run: &Arc<Run>, step: &Step, cap: &Capture, round: u32) -> Result<(Review, String)> {
+    let shots = &cap.shots;
     let route = engine.router.route_with("vision", &run.pins)?;
     let model = engine.model(&route.model)?;
     if !model.vision {
@@ -200,10 +255,20 @@ async fn review(engine: &Engine, run: &Arc<Run>, step: &Step, shots: &[(String, 
         "Also list clear departures from the design brief and style references (wrong colors, fonts, spacing, layout)."
     };
     let mut parts = vec![json!({"type": "text", "text": format!(
-        "Task: {}\nThis step's goal: {}\nFiles: {}\n\n{design}{}After those, the screenshots show the page as it renders now{}.\n\nList only real, visible problems: broken or overlapping layout, unreadable text, missing elements the goal asks for, clear mismatches with the mockup. {taste} For each problem give the fix in one sentence a coder can act on.\nAlso give a score from 0 to 100 for how finished and well-designed the page looks{}.\nReply with JSON only: {{\"ok\": true|false, \"score\": 0-100, \"issues\": [{{\"problem\": \"...\", \"fix\": \"...\"}}]}}",
+        "Task: {}\nThis step's goal: {}\nFiles: {}\n\n{design}{}After those, the screenshots show the page as it renders now{}.{}\n\nList only real, visible problems: broken or overlapping layout, unreadable text, missing elements the goal asks for, clear mismatches with the mockup, flows that don't work, console errors. {taste} For each problem give the fix in one sentence a coder can act on.\nAlso give a score from 0 to 100 for how finished and well-designed the page looks{}.\nReply with JSON only: {{\"ok\": true|false, \"score\": 0-100, \"issues\": [{{\"problem\": \"...\", \"fix\": \"...\"}}]}}",
         run.task, step.goal, step.files.join(", "),
         if mocks.is_empty() { String::new() } else { format!("The next {} image(s) are the target mockup ({}).\n", mocks.len(), mocks.iter().map(|m| m.0.as_str()).collect::<Vec<_>>().join(", ")) },
-        if shots.len() > 1 { " at desktop and phone widths" } else { "" },
+        if shots.len() > 1 { format!(", in this order: {}", shots.iter().map(|s| s.0.trim_end_matches(".png")).collect::<Vec<_>>().join("; ")) } else { String::new() },
+        {
+            let mut extra = String::new();
+            if !cap.notes.is_empty() {
+                extra.push_str(&format!("\n\nClicking through:\n- {}", cap.notes.join("\n- ")));
+            }
+            if !cap.errors.is_empty() {
+                extra.push_str(&format!("\n\nThe browser console reported:\n- {}", cap.errors.iter().take(12).cloned().collect::<Vec<_>>().join("\n- ")));
+            }
+            extra
+        },
         if design.is_empty() && mocks.is_empty() { "" } else { " and how closely it follows the brief, references and mockup" },
     )})];
     parts.extend(refs);
@@ -265,14 +330,15 @@ pub async fn look_and_fix(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) {
         if run.check_stopped().is_err() {
             return;
         }
-        let (url, shots) = match capture(&spec, &browser, &run.sandbox.root(), step, &dir, &format!("{}-{round}", step.id)).await {
+        let cap = match capture(&spec, &browser, &run.sandbox.root(), step, &dir, &format!("{}-{round}", step.id)).await {
             Ok(x) => x,
             Err(e) => {
                 note(e.to_string());
                 return;
             }
         };
-        let (rev, reviewer) = match review(engine, run, step, &shots, round).await {
+        let (url, shots) = (cap.url.clone(), cap.shots.clone());
+        let (rev, reviewer) = match review(engine, run, step, &cap, round).await {
             Ok(x) => x,
             Err(e) => {
                 note(e.to_string());
@@ -284,7 +350,7 @@ pub async fn look_and_fix(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) {
         }
         engine.bus.emit(json!({
             "type": "look", "runId": run.id, "stepId": step.id, "round": round, "model": reviewer, "url": url,
-            "ok": rev.ok, "score": rev.score, "issues": rev.issues.iter().map(|(p, f)| json!({"problem": p, "fix": f})).collect::<Vec<_>>(),
+            "ok": rev.ok, "score": rev.score, "console": cap.errors, "flows": cap.notes, "issues": rev.issues.iter().map(|(p, f)| json!({"problem": p, "fix": f})).collect::<Vec<_>>(),
             "image": data_url(&shots[0].1),
         }));
         if rev.ok {
