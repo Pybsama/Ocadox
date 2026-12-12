@@ -53,8 +53,13 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
 
     let mut bad = 0;
     let max_turns = engine.cfg.read().unwrap().max_turns;
+    let budget = engine.cfg.read().unwrap().budget.clone();
+    let mut watch = crate::guard::Watch::new(&budget);
     for _ in 0..max_turns {
         run.check_stopped()?;
+        if let Some(why) = crate::guard::over_budget(run, &budget) {
+            return Err(crate::guard::OverBudget(why).into());
+        }
         if budget::needs_compaction(&messages, model.ctx) {
             if let Some(text) = budget::middle_text(&messages) {
                 let summary = engine.summarize(&text).await?;
@@ -96,7 +101,20 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
                 }
                 let (ok, result) = tools::call(engine, run, &mcp, &tool, &args).await;
                 engine.bus.emit(json!({"type": "tool", "runId": run.id, "stepId": step.id, "tool": tool, "args": preview(&args), "ok": ok, "result": result.chars().take(600).collect::<String>()}));
-                messages.push(json!({"role": "user", "content": format!("{}{result}", if ok { format!("Result of {tool}:\n") } else { format!("{tool} failed:\n") })}));
+                let mut content = format!("{}{result}", if ok { format!("Result of {tool}:\n") } else { format!("{tool} failed:\n") });
+                let changed = ok && (tool == "write_file" || tool == "edit_file");
+                match watch.observe(&format!("{tool} {}", Value::Object(args.clone())), changed, &result) {
+                    crate::guard::Verdict::Fine => {}
+                    crate::guard::Verdict::Nudge(t) => {
+                        engine.bus.emit(json!({"type": "stuck", "runId": run.id, "stepId": step.id, "model": model_id, "text": t, "stopped": false}));
+                        content.push_str(&format!("\n\n{t}"));
+                    }
+                    crate::guard::Verdict::Stop(t) => {
+                        engine.bus.emit(json!({"type": "stuck", "runId": run.id, "stepId": step.id, "model": model_id, "text": t, "stopped": true}));
+                        bail!("{t}");
+                    }
+                }
+                messages.push(json!({"role": "user", "content": content}));
             }
         }
     }

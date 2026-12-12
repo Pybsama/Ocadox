@@ -80,6 +80,9 @@ pub async fn call(engine: &crate::engine::Engine, run: &Run, mcp: &[Arc<McpClien
                     if let Some(h) = crate::hooks::after_edit(engine, run, &path).await {
                         msg.push_str(&format!("\n\n{h}"));
                     }
+                    if let Some(d) = crate::diagnostics::check(engine, run, &path).await {
+                        msg.push_str(&format!("\n\n{d}"));
+                    }
                     Ok(msg)
                 }
                 Err(e) => Err(e),

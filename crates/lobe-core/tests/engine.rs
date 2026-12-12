@@ -496,3 +496,23 @@ async fn model_doctor_and_tune() {
     // Nothing to tune for demo backends.
     assert_eq!(lobe_core::tune::write(&e.cfg.read().unwrap())["files"].as_array().unwrap().len(), 0);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnostics_and_budget() {
+    let ws = tmp_repo();
+    let e = Engine::new(
+        demo_cfg(&ws, json!({"sandbox": {"approval": "auto"}, "look": {"enabled": false}, "checker": {"commands": []}, "diagnostics": {"commands": {"rs": "echo boom-in-{file}; exit 1"}}})),
+        true,
+    );
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    let t = std::fs::read_to_string(std::path::Path::new(&ws).join(".lobe/transcripts").join(&run.id).join("s2.json")).unwrap();
+    assert!(t.contains("Errors right after your edit") && t.contains("boom-in-"), "diagnostics reach the model");
+
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto"}, "look": {"enabled": false}, "budget": {"max_tokens": 50}})), true);
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    assert_eq!(run.state(), "failed");
+    assert!(run.error.lock().unwrap().clone().unwrap_or_default().contains("tokens"), "a budget stops the run with a reason");
+}

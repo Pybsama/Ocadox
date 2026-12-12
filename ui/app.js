@@ -562,6 +562,14 @@
         Scan.spark(e.model);
         activity('a-repair', `<b>${e.fixed ? 'Auto-fixed' : 'Asked to retry'}</b> ${esc(e.model)}: ${esc(e.error)}`);
         break;
+      case 'stuck':
+        if (e.runId !== S.runId) break;
+        activity(e.stopped ? 'a-fail' : 'a-repair', `<b>${e.stopped ? 'Stopped a loop' : 'Going in circles'}</b> ${esc(e.model)}: ${esc(e.text)}`);
+        break;
+      case 'diagnostics':
+        if (e.runId !== S.runId || e.ok) break;
+        activity('a-repair', `<b>Errors after edit</b> ${esc(e.file)}: sent back to the model`);
+        break;
       case 'hook':
         if (e.runId !== S.runId) break;
         activity(e.ok ? 'a-note' : 'a-fail', `<b>Hook ${e.ok ? 'ran' : 'failed'}</b> ${esc(e.command)}`);

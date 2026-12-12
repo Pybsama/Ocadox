@@ -460,6 +460,9 @@ async fn run(a: &Args) -> Result<()> {
                 }
                 _ => {}
             },
+            "stuck" => println!("{}", color(if e["stopped"] == true { "31" } else { "33" }, &format!("  ⟲ {}: {}", s("model"), s("text")))),
+            "diagnostics" if e["ok"] == false => println!("{}", color("33", &format!("  ✗ errors in {} after the edit; sent back to the model", s("file")))),
+            "hook" if e["ok"] == false => println!("{}", color("33", &format!("  hook failed: {}", s("command")))),
             "cache" => println!("{}", color("2", &format!("  {} {}'s project context", if s("action") == "restored" { "restored" } else { "saved" }, s("model")))),
             "governor" => {
                 let reasons: Vec<String> = e["reasons"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();

@@ -338,6 +338,10 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
     let mut done = vec![];
     loop {
         run.check_stopped()?;
+        let budget = engine.cfg.read().unwrap().budget.clone();
+        if let Some(why) = crate::guard::over_budget(run, &budget) {
+            return Err(crate::guard::OverBudget(why).into());
+        }
         let (mut ready, waiting) = {
             let mut b = run.board.lock().unwrap();
             let snapshot = b.steps.clone();
@@ -428,7 +432,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
                 crate::look::look_and_fix(engine, run, &step).await;
                 continue;
             }
-            Err(e) if e.downcast_ref::<Stopped>().is_some() => return Err(e),
+            Err(e) if e.downcast_ref::<Stopped>().is_some() || e.downcast_ref::<crate::guard::OverBudget>().is_some() => return Err(e),
             Err(e) => {
                 step.status = "failed".into();
                 step.summary = Some(e.to_string());

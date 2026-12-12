@@ -86,7 +86,7 @@ pub async fn run(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) -> Result<Ou
         };
         let (finished, summary) = match worked {
             Ok(sum) => (true, sum),
-            Err(e) if e.downcast_ref::<crate::run::Stopped>().is_some() => return Err(e),
+            Err(e) if e.downcast_ref::<crate::run::Stopped>().is_some() || e.downcast_ref::<crate::guard::OverBudget>().is_some() => return Err(e),
             Err(e) => (false, e.to_string()),
         };
         child.sandbox.checkpoint(&format!("lobe {} ({model}): {}", s.id, s.goal)).await;
