@@ -188,6 +188,16 @@ impl Default for Config {
     }
 }
 
+/// A full path as a plain string. On Windows, canonicalize() adds a `\\?\`
+/// prefix that git and many tools reject, so it's removed.
+pub fn plain_path(p: PathBuf) -> String {
+    let s = p.to_string_lossy().into_owned();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => rest.to_string(),
+        _ => s,
+    }
+}
+
 impl Config {
     /// Explicit path, ./lobe.config.json, or ~/.config/lobe/config.json.
     pub fn find(explicit: Option<&str>) -> Option<PathBuf> {
@@ -210,7 +220,7 @@ impl Config {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         let ws = workspace.map(String::from).unwrap_or_else(|| cfg.workspace.clone());
         let ws_path = if Path::new(&ws).is_absolute() { PathBuf::from(&ws) } else { base.join(&ws) };
-        cfg.workspace = ws_path.canonicalize().unwrap_or(ws_path).to_string_lossy().into_owned();
+        cfg.workspace = plain_path(ws_path.canonicalize().unwrap_or(ws_path));
         cfg.path = path;
         cfg.merge_scores();
         cfg.validate()?;
@@ -284,5 +294,18 @@ impl Config {
             bail!("routing must be rules, scores or learned.");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        assert_eq!(plain_path(PathBuf::from(r"\\?\D:\a\Lobe\demo")), r"D:\a\Lobe\demo");
+        assert_eq!(plain_path(PathBuf::from(r"\\?\UNC\server\share")), r"\\?\UNC\server\share");
+        assert_eq!(plain_path(PathBuf::from("/home/k/proj")), "/home/k/proj");
     }
 }
