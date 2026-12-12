@@ -11,6 +11,7 @@ pub mod bench;
 pub mod board;
 pub mod browser;
 pub mod budget;
+pub mod cluster;
 pub mod config;
 pub mod context;
 pub mod design;

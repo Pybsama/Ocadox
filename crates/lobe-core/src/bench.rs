@@ -167,11 +167,10 @@ pub fn apply(engine: &Engine, report: &Value) -> Result<()> {
 /// The models worth testing for a skill: usable ones that claim it, best first.
 pub fn candidates(engine: &Engine, skill: &str, max: usize) -> Vec<String> {
     let cfg = engine.cfg.read().unwrap().clone();
-    let budget = engine.scheduler.budget();
     let mut v: Vec<(String, f64)> = cfg
         .models
         .iter()
-        .filter(|m| engine.router.usable(&m.id) && crate::hw::vram::estimate(m, None).total <= budget)
+        .filter(|m| engine.router.usable(&m.id) && crate::hw::vram::estimate(m, None).total <= engine.scheduler.budget_for(&m.id))
         .filter_map(|m| m.skills.get(skill).filter(|s| **s > 0.0).map(|s| (m.id.clone(), *s)))
         .collect();
     v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));

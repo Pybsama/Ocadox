@@ -466,3 +466,12 @@ label.btn[hidden] { display: none; }
   .diff pre { font-size: 11px; }
   .run-tabs { flex-wrap: nowrap; overflow-x: auto; }
 }
+
+/* Machines */
+.machine-list { list-style: none; padding: 0; margin: var(--s2) 0; }
+.machine-list li { padding: var(--s2) 0; border-bottom: 1px solid color-mix(in srgb, var(--rule) 50%, transparent); }
+.machine-list li p { margin: 2px 0; }
+.machine-list li.off b { color: var(--bone-dim); }
+.mbar { height: 4px; background: var(--rule); margin: 4px 0; }
+.mbar span { display: block; height: 4px; background: var(--cold); }
+#machineForm input { width: 100%; background: var(--field); color: var(--bone); border: 1px solid var(--rule); padding: 6px var(--s2); font: inherit; font-size: var(--t-s); }

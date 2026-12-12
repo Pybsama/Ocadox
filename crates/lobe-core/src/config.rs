@@ -22,6 +22,22 @@ pub struct BackendSpec {
     pub url: String,
     #[serde(default, rename = "apiKey", skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    /// Which machine this server runs on (see `machines`). Unset: this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+}
+
+/// Another computer in your house whose GPU Lobe can use.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MachineSpec {
+    pub id: String,
+    pub name: String,
+    /// Memory Lobe may fill with models there.
+    pub vram_gb: f64,
+    /// `lobe node` on that machine, for live GPU stats (optional).
+    pub node_url: Option<String>,
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -441,6 +457,8 @@ pub struct Config {
     pub parallel_runs: usize,
     /// Nothing leaves your network: see net.rs.
     pub offline: bool,
+    /// Other computers whose GPUs Lobe can use. Backends name theirs with `machine`.
+    pub machines: Vec<MachineSpec>,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -471,6 +489,7 @@ impl Default for Config {
             diagnostics: DiagnosticsSpec::default(),
             parallel_runs: 1,
             offline: false,
+            machines: vec![],
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
             mcp: vec![],

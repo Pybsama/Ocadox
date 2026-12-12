@@ -151,6 +151,16 @@
       <button class="btn btn-quiet" id="limitsClose" type="button">Close</button>
     </div>
     <section class="imp offline-box">
+      <h3 class="sub-title">Machines</h3>
+      <p class="hint">Lend Lobe the GPU in another computer: run <code>lobe node</code> there, then add it here with the address and token it prints. Its Ollama models become lobes with their own VRAM budget.</p>
+      <ul class="machine-list" id="machineList"></ul>
+      <form id="machineForm" class="sched-form">
+        <label class="field"><span>Address</span><input type="text" id="mAddr" placeholder="http://192.168.1.40:7880" required></label>
+        <label class="field"><span>Token</span><input type="text" id="mTok" required></label>
+        <button class="btn" type="submit">Add a machine</button>
+      </form>
+    </section>
+    <section class="imp offline-box">
       <h3 class="sub-title">Phone access</h3>
       <p class="hint">Watch runs, check plans, approve commands and merge from your phone, on the same Wi-Fi or over Tailscale. Scan the code, then add it to your home screen.</p>
       <button class="btn" id="phoneBtn" type="button">Turn on phone access</button>

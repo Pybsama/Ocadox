@@ -717,3 +717,49 @@ async fn offline_mode_blocks_and_reports() {
     let err = cloud.list_models().await.unwrap_err().to_string();
     assert!(!err.contains("Offline mode"), "{err}");
 }
+
+#[cfg(feature = "server")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn machines_have_their_own_budgets_and_nodes_add_themselves() {
+    // A node on "another computer" (this one, on a spare port).
+    let tokfile = std::env::temp_dir().join(format!("lobe-node-{}", rand::random::<u32>()));
+    std::fs::write(&tokfile, "t".repeat(40)).unwrap();
+    let port = 17_000 + (rand::random::<u16>() % 2000);
+    tokio::spawn(lobe_core::server::node(port, tokfile.clone()));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let s = lobe_core::cluster::stats(&format!("http://127.0.0.1:{port}"), &"t".repeat(40)).await.unwrap();
+    assert!(s["hostname"].as_str().is_some() && s["hw"].is_object(), "{s}");
+    assert!(lobe_core::cluster::stats(&format!("http://127.0.0.1:{port}"), "wrong").await.is_err());
+
+    // Add it: needs a real config file.
+    let ws = tmp_repo();
+    let path = std::path::Path::new(&ws).join("lobe.config.json");
+    let mut raw: Value = serde_json::from_str(DEMO).unwrap();
+    raw["sandbox"] = json!({"approval": "auto"});
+    std::fs::write(&path, raw.to_string()).unwrap();
+    let e = Engine::new(Config::load(&path, Some(&ws)).unwrap(), true);
+    let added = e.call("addMachine", vec![json!(format!("127.0.0.1:{port}")), json!("t".repeat(40))]).await.unwrap();
+    let id = added["id"].as_str().unwrap().to_string();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved["machines"].as_array().unwrap().iter().any(|m| m["id"] == id.as_str()));
+    assert!(saved["backends"].as_array().unwrap().iter().any(|b| b["machine"] == id.as_str() && b["url"] == "http://127.0.0.1:11434"));
+    let st = e.call("machines", vec![]).await.unwrap();
+    assert_eq!(st.as_array().unwrap().len(), 2);
+    e.call("removeMachine", vec![json!(id)]).await.unwrap();
+    assert_eq!(e.call("machines", vec![]).await.unwrap().as_array().unwrap().len(), 1);
+
+    // Budgets per machine: a model on an 8 GB box can't use the 3090's room.
+    let mut cfg = demo_cfg(&ws, json!({"machines": [{"id": "box", "vram_gb": 8.0}]}));
+    cfg.backends.push(serde_json::from_value(json!({"id": "boxsim", "kind": "mock", "url": "mock://", "machine": "box"})).unwrap());
+    cfg.models.push(serde_json::from_value(json!({"id": "big@box", "backend": "boxsim", "model": "reasoner-14b", "file_gb": 9.0, "ctx": 16384, "skills": {"reason": 1}})).unwrap());
+    cfg.models.push(serde_json::from_value(json!({"id": "small@box", "backend": "boxsim", "model": "quick-1.5b", "file_gb": 1.1, "ctx": 8192, "skills": {"fast": 1}})).unwrap());
+    let e = Engine::new(cfg, true);
+    let err = e.scheduler.acquire("big@box", None).await.unwrap_err().to_string();
+    assert!(err.contains("on box"), "{err}");
+    let before = e.scheduler.used();
+    e.scheduler.acquire("small@box", None).await.unwrap();
+    e.scheduler.release("small@box");
+    assert_eq!(e.scheduler.used(), before, "the box's model doesn't use this machine's VRAM");
+    assert!(e.scheduler.used_on("box") > 0.0);
+    let _ = std::fs::remove_file(tokfile);
+}

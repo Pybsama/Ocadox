@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine",
 ];
 
 /// How to start a run.
@@ -83,6 +83,8 @@ pub struct Engine {
     pub job: Mutex<Option<String>>,
     /// Serializes the "is there room for another run?" check.
     pub admission: Mutex<()>,
+    /// Latest stats from other machines' `lobe node`.
+    pub machine_stats: Mutex<HashMap<String, Value>>,
     /// Phone access, when it's on: (address to open, stop handle).
     pub phone: Mutex<Option<(String, tokio::task::AbortHandle)>>,
     /// Offline mode, shared with the backends.
@@ -113,6 +115,7 @@ impl Engine {
             job: Mutex::new(None),
             admission: Mutex::new(()),
             phone: Mutex::new(None),
+            machine_stats: Mutex::new(HashMap::new()),
             offline,
             slots: Mutex::new(std::fs::read_to_string(cfg_state_dir_slots(&cfg_for_slots)).ok().map(|t| t.lines().map(String::from).collect()).unwrap_or_default()),
             approvals: Arc::new(Approvals::new(bus.clone())),
@@ -136,6 +139,7 @@ impl Engine {
         self.governor.start();
         crate::nightshift::schedule(self.clone());
         crate::schedules::run(self.clone());
+        crate::cluster::watch(self.clone());
         // Attribute GPU energy to whatever runs are active, every two seconds.
         let me = self.clone();
         tokio::spawn(async move {
@@ -433,6 +437,12 @@ impl Engine {
             "github" => Ok(crate::github::status(self).await),
             "phone" => self.phone_access(args.first().and_then(Value::as_bool)).await,
             "network" => Ok(crate::net::report(self)),
+            "machines" => Ok(crate::cluster::status(self)),
+            "addMachine" => crate::cluster::add(self, &s(0), &s(1)).await,
+            "removeMachine" => {
+                crate::cluster::remove(self, &s(0))?;
+                Ok(crate::cluster::status(self))
+            }
             "docsStatus" => {
                 let ws = self.cfg.read().unwrap().workspace.clone();
                 Ok(tokio::task::spawn_blocking(move || crate::docs::status(&ws)).await?)
@@ -880,6 +890,7 @@ impl Engine {
             "tournament": cfg.tournament,
             "parallel_runs": cfg.parallel_runs,
             "offline": cfg.offline,
+            "machines": cfg.machines.len(),
             "setup_needed": !self.demo && (cfg.models.is_empty() || !cfg.path.as_ref().map(|p| p.is_file()).unwrap_or(false)),
             "night": cfg.night,
             "replayable_tasks": crate::bench::tasks(self, 1000).len(),

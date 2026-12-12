@@ -357,7 +357,23 @@
       <p class="hint">Agent commands: ${r.commands_isolated ? 'run with networking off.' : 'not network-isolated here.'}</p>
       ${r.warnings.map(w => `<p class="hint net-warn">${esc(w)}</p>`).join('')}`;
   }
-  async function loadNet() { const r = await tryApi('network'); if (r) renderNet(r); tryApi('phone').then(renderPhone); }
+  function renderMachines(list) {
+    if (!list) return;
+    $('machineList').innerHTML = list.map(m => {
+      const pct = m.vram_gb ? Math.min(100, (m.used_gb || 0) / m.vram_gb * 100) : 0;
+      const gpu = m.gpu && m.gpu.name ? m.gpu.name : (m.id === 'local' ? 'No NVIDIA GPU' : 'GPU unknown');
+      const live = m.gpu && m.gpu.util_pct != null ? `, ${m.gpu.util_pct}% busy${m.gpu.temp_c != null ? ` at ${m.gpu.temp_c}°C` : ''}` : '';
+      return `<li class="${m.online === false ? 'off' : 'on'}">
+        <p><b>${esc(m.name || m.id)}</b> <span class="hint">${esc(gpu)}${live}${m.online === false ? '. Offline: ' + esc(m.error || 'not answering') : ''}</span></p>
+        <div class="mbar"><span style="width:${pct.toFixed(0)}%"></span></div>
+        <p class="hint">Lobe is using ${(m.used_gb || 0).toFixed(1)} of ${(+m.vram_gb || 0).toFixed(1)} GB${m.models ? `. ${m.models.length} model${m.models.length === 1 ? '' : 's'}` : ''}</p>
+        ${m.id !== 'local' ? `<button class="btn btn-quiet" type="button" data-rm-machine="${esc(m.id)}">Remove</button>` : ''}
+      </li>`;
+    }).join('');
+  }
+
+  async function loadNet() {
+    tryApi('machines').then(renderMachines); const r = await tryApi('network'); if (r) renderNet(r); tryApi('phone').then(renderPhone); }
   function renderPhone(p) {
     if (!p) return;
     $('phoneBtn').textContent = p.on ? 'Turn off phone access' : 'Turn on phone access';
@@ -1025,6 +1041,20 @@
     $('parRuns').addEventListener('input', () => { $('oPar').textContent = $('parRuns').value; });
     $('parRuns').addEventListener('change', () => tryApi('setParallel', +$('parRuns').value).then(refreshSoon));
     $('doctorBtn').addEventListener('click', () => tryApi('doctor', []));
+    $('machineForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      toast('Contacting the machine…');
+      const r = await tryApi('addMachine', $('mAddr').value.trim(), $('mTok').value.trim());
+      if (!r) return;
+      $('machineForm').reset();
+      toast(r.models.length ? `Added ${r.name} with ${r.models.length} model${r.models.length === 1 ? '' : 's'}.` : `Added ${r.name}. It has none of the preset models yet: pull some there with ollama pull.`);
+      tryApi('machines').then(renderMachines);
+      refresh();
+    });
+    $('machineList').addEventListener('click', async ev => {
+      const b = ev.target.closest('[data-rm-machine]');
+      if (b) renderMachines(await tryApi('removeMachine', b.dataset.rmMachine));
+    });
     $('phoneBtn').addEventListener('click', async () => renderPhone(await tryApi('phone', $('phoneOut').hidden)));
     $('offlineOn').addEventListener('change', async () => { const r = await tryApi('setOffline', $('offlineOn').checked); if (r) { renderNet(r); toast(r.offline ? 'Offline mode is on.' : 'Offline mode is off.'); refreshSoon(); } });
     $('setupBtn').addEventListener('click', () => { openImprove(false); openSetup(); });

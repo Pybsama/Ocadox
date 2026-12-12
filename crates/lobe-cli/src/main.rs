@@ -1,6 +1,7 @@
 //! `lobe` – command line and browser mode.
 //!
 //!   lobe setup                      find your GPU, pick models that fit, download them, write the config
+//!   lobe node [--port=7880]         run on another computer to lend its GPU to your main Lobe
 //!   lobe init                       create lobe.config.json here
 //!   lobe models                     list models with VRAM estimates
 //!   lobe fit <model> [--ctx=N]      will it fit? longest context that fits
@@ -315,6 +316,11 @@ async fn real_main() -> Result<()> {
                 println!("{}\n{}", color("1", &format!("── {} ({})", f["name"].as_str().unwrap_or(""), f["path"].as_str().unwrap_or(""))), f["text"].as_str().unwrap_or(""));
             }
         }
+        "node" => {
+            let port: u16 = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7880);
+            let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
+            lobe_core::server::node(port, std::path::Path::new(&home).join(".lobe-node-token")).await?;
+        }
         "setup" => {
             let cfg = load_cfg(&a)?;
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
@@ -420,6 +426,7 @@ async fn real_main() -> Result<()> {
                 "Lobe: a local-model brain that splits work across specialist models.
 
   lobe setup                      find your GPU, pick models that fit, download them, write the config
+  lobe node [--port=7880]         run on another computer to lend its GPU to your main Lobe
   lobe init [--preset=3090]       create lobe.config.json here
   lobe models                     list models with VRAM estimates
   lobe fit <model> [--ctx=N]      will it fit? longest context that fits

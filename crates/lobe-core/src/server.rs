@@ -175,3 +175,42 @@ async fn api(State(s): State<AppState>, Path(method): Path<String>, headers: Hea
         Err(e) => Json(json!({"ok": false, "error": e.to_string()})).into_response(),
     }
 }
+
+/// `lobe node`: run on another computer so your main Lobe can see its GPU.
+pub async fn node(port: u16, token_file: std::path::PathBuf) -> Result<()> {
+    let token = match std::fs::read_to_string(&token_file).ok().map(|t| t.trim().to_string()).filter(|t| t.len() >= 32) {
+        Some(t) => t,
+        None => {
+            let t = random_token(40);
+            let _ = std::fs::write(&token_file, &t);
+            t
+        }
+    };
+    let monitor = Arc::new(crate::hw::Monitor::new(vec![], false));
+    monitor.start(crate::events::Bus::new());
+    let hostname = crate::proc::run_str(&["hostname"], None, 5).await.out.trim().to_string();
+    let app = Router::new().route(
+        "/node/stats",
+        get({
+            let token = token.clone();
+            let monitor = monitor.clone();
+            move |headers: HeaderMap| async move {
+                if headers.get("x-lobe-token").and_then(|v| v.to_str().ok()) != Some(token.as_str()) {
+                    return (StatusCode::UNAUTHORIZED, "Wrong token").into_response();
+                }
+                let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(2)).build().unwrap();
+                let tags: Option<Value> = match http.get("http://127.0.0.1:11434/api/tags").send().await {
+                    Ok(r) => r.json().await.ok(),
+                    Err(_) => None,
+                };
+                let models: Vec<Value> = tags.as_ref().and_then(|t| t["models"].as_array()).into_iter().flatten().filter_map(|m| m["name"].as_str().map(|s| json!(s))).collect();
+                Json(json!({"hostname": hostname, "hw": monitor.last(), "ollama_up": tags.is_some(), "ollama_models": models})).into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.map_err(|e| anyhow::anyhow!("Couldn't listen on port {port}: {e}"))?;
+    let ip = lan_ip().map(|i| i.to_string()).unwrap_or_else(|| "this-computer".into());
+    println!("Lobe node is running.\n\nOn your main computer, open Limits > Machines > Add a machine and enter:\n  Address: http://{ip}:{port}\n  Token:   {token}\n\nAlso let your main computer reach this machine's Ollama: start it with OLLAMA_HOST=0.0.0.0\n(on Windows: setx OLLAMA_HOST 0.0.0.0, then restart Ollama).\nPress Ctrl+C to stop.");
+    axum::serve(listener, app).await?;
+    Ok(())
+}

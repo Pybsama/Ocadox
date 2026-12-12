@@ -44,12 +44,37 @@ impl Scheduler {
         Self { cfg, backends: std::sync::RwLock::new(backends), gov, bus, state: Mutex::new(State::default()) }
     }
 
+    /// This machine's VRAM budget.
     pub fn budget(&self) -> f64 {
         self.gov.budget()
     }
 
+    /// Which machine a model runs on: its backend's `machine`, or "local".
+    pub fn machine_of(&self, id: &str) -> String {
+        let cfg = self.cfg.read().unwrap();
+        cfg.model(id).ok().and_then(|m| cfg.backends.iter().find(|b| b.id == m.backend)).and_then(|b| b.machine.clone()).unwrap_or_else(|| "local".into())
+    }
+
+    /// The budget on a machine: the governor's here, 95% of the configured memory elsewhere.
+    pub fn budget_on(&self, machine: &str) -> f64 {
+        if machine == "local" {
+            return self.budget();
+        }
+        self.cfg.read().unwrap().machines.iter().find(|m| m.id == machine).map(|m| m.vram_gb * 0.95).unwrap_or(0.0)
+    }
+
+    pub fn budget_for(&self, id: &str) -> f64 {
+        self.budget_on(&self.machine_of(id))
+    }
+
+    /// VRAM in use on this machine.
     pub fn used(&self) -> f64 {
-        self.state.lock().unwrap().resident.values().map(|r| r.gb).sum()
+        self.used_on("local")
+    }
+
+    pub fn used_on(&self, machine: &str) -> f64 {
+        let ids: Vec<(String, f64)> = self.state.lock().unwrap().resident.iter().map(|(k, r)| (k.clone(), r.gb)).collect();
+        ids.into_iter().filter(|(k, _)| self.machine_of(k) == machine).map(|(_, g)| g).sum()
     }
 
     pub fn is_resident(&self, id: &str) -> bool {
@@ -105,9 +130,9 @@ impl Scheduler {
         self.backends.read().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
-    fn freeable(&self) -> f64 {
-        let st = self.state.lock().unwrap();
-        st.resident.iter().filter(|(id, r)| r.busy == 0 && !self.is_pinned(id)).map(|(_, r)| r.gb).sum()
+    fn freeable(&self, machine: &str) -> f64 {
+        let list: Vec<(String, u32, f64)> = self.state.lock().unwrap().resident.iter().map(|(id, r)| (id.clone(), r.busy, r.gb)).collect();
+        list.into_iter().filter(|(id, busy, _)| *busy == 0 && !self.is_pinned(id) && self.machine_of(id) == machine).map(|x| x.2).sum()
     }
 
     /// Make sure a model (and optionally one of its adapters) is loaded, and mark it busy.
@@ -117,13 +142,14 @@ impl Scheduler {
 
         if !self.is_resident(id) {
             let need = vram::estimate(&model, None).total;
-            let budget = self.budget();
+            let machine = self.machine_of(id);
+            let budget = self.budget_on(&machine);
             if need > budget {
-                bail!("{id} needs about {need:.1} GB but the VRAM budget is {budget:.1} GB. Lower its context or quantization, or raise the budget.");
+                bail!("{id} needs about {need:.1} GB but the VRAM budget{} is {budget:.1} GB. Lower its context or quantization, or raise the budget.", if machine == "local" { String::new() } else { format!(" on {machine}") });
             }
             let pinned: f64 = {
-                let st = self.state.lock().unwrap();
-                st.resident.iter().filter(|(rid, _)| self.is_pinned(rid)).map(|(_, r)| r.gb).sum()
+                let ids: Vec<(String, f64)> = self.state.lock().unwrap().resident.iter().map(|(k, r)| (k.clone(), r.gb)).collect();
+                ids.into_iter().filter(|(rid, _)| self.is_pinned(rid) && self.machine_of(rid) == machine).map(|(_, g)| g).sum()
             };
             if need > budget - pinned {
                 bail!(
@@ -132,8 +158,8 @@ impl Scheduler {
                 );
             }
             // Wait until enough can be freed (busy models can't be evicted).
-            wait_until(|| self.freeable() + (self.budget() - self.used()) >= need).await;
-            self.evict_for(need).await;
+            wait_until(|| self.freeable(&machine) + (self.budget_on(&machine) - self.used_on(&machine)) >= need).await;
+            self.evict_for(&machine, need).await;
 
             self.state.lock().unwrap().loading.insert(id.to_string());
             self.bus.emit(json!({"type": "model", "id": id, "state": "loading", "gb": need}));
@@ -197,14 +223,14 @@ impl Scheduler {
         }
     }
 
-    async fn evict_for(&self, need: f64) {
+    async fn evict_for(&self, machine: &str, need: f64) {
         let mut victims: Vec<(String, Instant)> = {
-            let st = self.state.lock().unwrap();
-            st.resident.iter().filter(|(id, r)| r.busy == 0 && !self.is_pinned(id)).map(|(id, r)| (id.clone(), r.last)).collect()
+            let list: Vec<(String, u32, Instant)> = self.state.lock().unwrap().resident.iter().map(|(id, r)| (id.clone(), r.busy, r.last)).collect();
+            list.into_iter().filter(|(id, busy, _)| *busy == 0 && !self.is_pinned(id) && self.machine_of(id) == machine).map(|(id, _, l)| (id, l)).collect()
         };
         victims.sort_by_key(|v| v.1);
         for (id, _) in victims {
-            if self.budget() - self.used() >= need {
+            if self.budget_on(machine) - self.used_on(machine) >= need {
                 return;
             }
             let _ = self.unload(&id).await;

@@ -141,11 +141,10 @@ impl Router {
     }
 
     fn candidates(&self, skill: &str, mode: &str) -> Vec<Cand> {
-        let budget = self.scheduler.budget();
         let models = self.cfg.read().unwrap().models.clone();
         let mut out = vec![];
         for m in &models {
-            if vram::estimate(m, None).total > budget || !self.usable(&m.id) {
+            if vram::estimate(m, None).total > self.scheduler.budget_for(&m.id) || !self.usable(&m.id) {
                 continue;
             }
             if skill == "vision" && !m.vision {
