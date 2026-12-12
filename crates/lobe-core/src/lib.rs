@@ -18,6 +18,7 @@ pub mod doctor;
 pub mod doubt;
 pub mod engine;
 pub mod events;
+pub mod github;
 pub mod guard;
 pub mod history;
 pub mod hooks;

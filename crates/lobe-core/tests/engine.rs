@@ -545,3 +545,60 @@ async fn merge_some_changes_and_complete() {
     let c = e.call("complete", vec![json!({"prefix": "pub fn add", "suffix": "\n"})]).await.unwrap();
     assert!(c["text"].as_str().unwrap().contains("a + b"), "{c}");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn github_issue_pr_and_review() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = tmp_repo();
+    let p = std::path::Path::new(&ws);
+    // A local stand-in for GitHub: a bare repo as origin, and a fake gh.
+    let bare = p.with_extension("github-origin.git");
+    assert!(Command::new("git").args(["init", "-q", "--bare", bare.to_str().unwrap()]).status().unwrap().success());
+    assert!(Command::new("git").args(["remote", "add", "origin", bare.to_str().unwrap()]).current_dir(&ws).status().unwrap().success());
+    let bin = p.with_extension("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = p.with_extension("ghlog");
+    let script = format!(
+        r#"#!/bin/bash
+echo "$@" >> {log}
+case "$1 $2" in
+  "auth status") exit 0;;
+  "issue view") echo '{{"number": 12, "title": "Add a greeting", "body": "Please add a greeting module.", "url": "u", "comments": [{{"author": {{"login": "ken"}}, "body": "Put it in lobe-demo"}}], "labels": []}}';;
+  "pr create") echo "https://github.com/x/y/pull/7";;
+  "pr view") echo '{{"number": 7, "title": "Greeting", "body": "Adds it", "url": "u", "baseRefName": "main", "headRefName": "feat"}}';;
+  "pr diff") printf 'diff --git a/x b/x\n+hello\n';;
+  "pr review") exit 0;;
+esac
+"#,
+        log = log.display()
+    );
+    std::fs::write(bin.join("gh"), script).unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    std::env::set_var("PATH", &path);
+
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}})), true);
+    let st = lobe_core::github::status(&e).await;
+    assert_eq!(st["ok"], true, "{st}");
+    let run = lobe_core::github::from_issue(&e, "12", Default::default()).await.unwrap();
+    assert!(run.task.contains("Resolve GitHub issue #12") && run.task.contains("Put it in lobe-demo"));
+    wait_done(&run).await;
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+    let pr = lobe_core::github::open_pr(&e, &run).await.unwrap();
+    assert_eq!(pr["url"], "https://github.com/x/y/pull/7");
+    let branch = pr["branch"].as_str().unwrap();
+    let remote = Command::new("git").args(["ls-remote", "origin", branch]).current_dir(&ws).output().unwrap();
+    assert!(!remote.stdout.is_empty(), "the PR branch was pushed");
+    let commits = Command::new("git").args(["--git-dir", bare.to_str().unwrap(), "rev-list", "--count", branch]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&commits.stdout).trim(), "2", "one squashed commit on top of the base");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.contains("pr create") && logged.contains("Closes #12"));
+
+    let review = lobe_core::github::review_pr(&e, "7").await.unwrap();
+    assert_eq!(review.mode, "ask");
+    wait_done(&review).await;
+    assert_eq!(review.state(), "done");
+    lobe_core::github::post_review(&e, &review).await.unwrap();
+    assert!(std::fs::read_to_string(&log).unwrap().contains("pr review 7 --comment"));
+}

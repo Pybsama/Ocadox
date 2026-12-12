@@ -64,7 +64,12 @@
         <div class="run-finished" id="runFinished" hidden>
           <p id="runFinishedText"></p>
           <dl class="receipt" id="receipt" hidden></dl>
-          <button class="btn btn-hot" id="reviewBtn" type="button">Review changes</button>
+          <div class="imp-row">
+            <button class="btn btn-hot" id="reviewBtn" type="button">Review changes</button>
+            <button class="btn" id="prBtn" type="button" hidden>Open a pull request</button>
+            <button class="btn" id="postReviewBtn" type="button" hidden>Post on the pull request</button>
+          </div>
+          <p class="hint" id="prLink" hidden></p>
           <form class="teach" id="teachForm">
             <label for="teachText">Teach Lobe something for next time</label>
             <div class="imp-row">

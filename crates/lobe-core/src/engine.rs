@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview",
 ];
 
 /// How to start a run.
@@ -421,6 +421,24 @@ impl Engine {
                 let suffix: String = a["suffix"].as_str().unwrap_or("").chars().take(2000).collect();
                 let text = self.scheduler.backend_for(&m).complete(&m, &prefix, &suffix, spec.max_tokens).await?;
                 Ok(json!({"text": text, "model": id}))
+            }
+            "github" => Ok(crate::github::status(self).await),
+            "fromIssue" => {
+                let opts = RunOpts::from_json(args.get(1).unwrap_or(&Value::Null));
+                let run = crate::github::from_issue(self, &s(0), opts).await?;
+                Ok(json!({"runId": run.id, "task": run.task}))
+            }
+            "openPr" => {
+                let r = self.run(&s(0))?;
+                crate::github::open_pr(self, &r).await
+            }
+            "reviewPr" => {
+                let run = crate::github::review_pr(self, &s(0)).await?;
+                Ok(json!({"runId": run.id, "task": run.task}))
+            }
+            "postReview" => {
+                let r = self.run(&s(0))?;
+                crate::github::post_review(self, &r).await
             }
             "hunks" => {
                 let r = self.run(&s(0))?;

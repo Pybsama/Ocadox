@@ -221,6 +221,12 @@
     const finished = ['done', 'failed', 'stopped'].includes(run.state);
     $('runFinished').hidden = !finished;
     $('reviewBtn').hidden = run.mode === 'ask';
+    const gh = S.github && S.github.ok;
+    $('prBtn').hidden = !(gh && finished && run.state === 'done' && run.mode !== 'ask' && run.worktree !== false && !run.closed && !run.prUrl);
+    $('postReviewBtn').hidden = !(gh && run.state === 'done' && /^pr #/.test(run.source || '') && !run.posted);
+    if (/^pr #/.test(run.source || '')) $('postReviewBtn').textContent = `Post on pull request ${run.source.slice(3)}`;
+    $('prLink').hidden = !run.prUrl;
+    if (run.prUrl) $('prLink').innerHTML = `Pull request: <a href="${esc(run.prUrl)}" target="_blank" rel="noopener">${esc(run.prUrl)}</a>`;
     if (finished) {
       $('runFinishedText').textContent = run.mode === 'ask'
         ? (run.state === 'done' ? 'Answered. Nothing in your project changed.' : `The question ${run.state === 'stopped' ? 'was stopped' : 'couldn’t be answered'}.`)
@@ -267,7 +273,7 @@
     if (!r) return;
     S.runId = r.id; S.routes = {}; S.looks = {}; S.tourneys = {};
     S.steps = new Map((r.steps || []).map(s => [s.id, s]));
-    S.run = { id: r.id, task: r.task, state: r.state, mode: r.mode, receipt: r.receipt, worktree: r.worktree, steps: r.steps };
+    S.run = { id: r.id, task: r.task, state: r.state, mode: r.mode, receipt: r.receipt, worktree: r.worktree, steps: r.steps, source: r.source, answer: r.answer };
     $('activity').innerHTML = '';
     activity('a-note', '<b>Switched runs</b> New activity for this run shows here.');
     showScan();
@@ -279,7 +285,8 @@
   function renderCmdList() {
     const v = $('task').value;
     const m = /^\/(\S*)$/.exec(v);
-    const hits = m ? S.commands.filter(c => c.name.startsWith(m[1].toLowerCase())) : [];
+    const extra = S.github && S.github.ok ? [{ name: 'issue', mode: 'build', summary: 'Work on a GitHub issue: /issue 12' }, { name: 'pr', mode: 'ask', summary: 'Review a pull request: /pr 7' }] : [];
+    const hits = m ? [...S.commands, ...extra].filter(c => c.name.startsWith(m[1].toLowerCase())) : [];
     $('cmdList').hidden = !hits.length;
     $('cmdList').innerHTML = hits.map((c, i) => `<li role="option" data-cmd="${esc(c.name)}" aria-selected="${i === 0}"><b>/${esc(c.name)}</b>${c.mode === 'ask' ? ' <span class="tag">question</span>' : ''} <span>${esc(c.summary)}</span></li>`).join('');
   }
@@ -499,7 +506,7 @@
           // Another run (scheduled, queued, parallel): don't pull the view away from an active one.
           if (!e.task || e.replay || (S.run && ACTIVE.includes(S.run.state) && S.runId)) { refreshSoon(); break; }
           S.runId = e.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
-          S.run = { id: e.runId, task: e.task, state: e.state, steps: [], mode: e.mode };
+          S.run = { id: e.runId, task: e.task, state: e.state, steps: [], mode: e.mode, source: e.source };
           $('activity').innerHTML = '';
           showScan();
         }
@@ -857,12 +864,15 @@
       if (!task) { toast(S.pmode === 'ask' ? 'Write your question first.' : 'Describe what you want built first.'); $('task').focus(); return; }
       const prevId = S.runId;
       S.runId = null;
-      const r = S.pmode === 'follow'
+      const gi = /^\/issue\s+#?(\S+)/i.exec(task), gp = /^\/pr\s+#?(\d+)/i.exec(task);
+      const r = gi ? await tryApi('fromIssue', gi[1], { review: $('reviewPlan').checked })
+        : gp ? await tryApi('reviewPr', gp[1])
+        : S.pmode === 'follow'
         ? await tryApi('followUp', prevId, task)
         : await tryApi('startRun', task, { mode: S.pmode, review: S.pmode === 'build' && $('reviewPlan').checked });
       if (!r) { S.runId = prevId; return; }
       S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
-      S.run = { id: r.runId, task, state: 'planning', steps: [], mode: S.pmode === 'ask' ? 'ask' : 'build' };
+      S.run = { id: r.runId, task: r.task || task, state: 'planning', steps: [], mode: gp || S.pmode === 'ask' ? 'ask' : 'build', source: gi ? 'issue' : gp ? `pr #${gp[1]}` : undefined };
       S.pmode = S.pmode === 'ask' ? 'ask' : 'build';
       $('activity').innerHTML = '';
       $('task').value = '';
@@ -870,6 +880,17 @@
       renderRun();
     });
     $('stopBtn').addEventListener('click', () => api('stopRun', S.runId));
+    $('prBtn').addEventListener('click', async () => {
+      $('prBtn').disabled = true;
+      toast('Pushing a branch and opening the pull request…');
+      const r = await tryApi('openPr', S.runId);
+      $('prBtn').disabled = false;
+      if (r && S.run) { S.run.prUrl = r.url; renderRun(); toast('Pull request opened.'); }
+    });
+    $('postReviewBtn').addEventListener('click', async () => {
+      const r = await tryApi('postReview', S.runId);
+      if (r && S.run) { S.run.posted = true; renderRun(); toast(`Posted the review on pull request #${r.pr}.`); }
+    });
     document.querySelectorAll('[data-pmode]').forEach(b => b.addEventListener('click', () => { S.pmode = b.dataset.pmode; renderComposer(); $('task').focus(); }));
     $('prAdd').addEventListener('click', () => { $('prSteps').insertAdjacentHTML('beforeend', planRow()); $('prSteps').lastElementChild.querySelector('textarea').focus(); });
     $('prSteps').addEventListener('click', ev => { const b = ev.target.closest('[data-pr-remove]'); if (b) b.closest('li').remove(); });
@@ -1100,5 +1121,6 @@
   refresh();
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
+  tryApi('github').then(g => { S.github = g; });
   setInterval(refresh, 8000);
 })();

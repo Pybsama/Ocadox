@@ -9,6 +9,8 @@
 //!   lobe night [export]             run the night shift now (or just export training data)
 //!   lobe run "task" [--yes] [--review]  run a task in the terminal
 //!   lobe ask "question"             answer a question about the project, change nothing
+//!   lobe issue <n> [--pr]           work on a GitHub issue (and open a PR when done)
+//!   lobe review-pr <n> [--post]     review a pull request (and post the review)
 //!   lobe map [--focus="text"]       the ranked project outline models see
 //!   lobe find "what it does"        search code by meaning;  lobe symbol <name>: definitions and uses
 //!   lobe learn "lesson"             teach Lobe a rule for this project (lobe learn --list)
@@ -271,6 +273,16 @@ async fn real_main() -> Result<()> {
             a.flags.insert("mode".into(), "ask".into());
             run(&a).await?
         }
+        "issue" | "review-pr" => {
+            let Some(r) = a.pos.first().cloned() else { bail!("Usage: lobe issue <number or link>   or   lobe review-pr <number> [--post]") };
+            let mut a = a;
+            a.flags.insert(if a.cmd == "issue" { "issue".into() } else { "review-pr".into() }, r);
+            a.pos = vec!["(from GitHub)".into()];
+            run(&a).await?
+        }
+        "pr" => {
+            bail!("Add --pr to `lobe run` or `lobe issue` to open a pull request when the run finishes, or use Open a pull request in the app.");
+        }
         "doctor" => {
             let cfg = load_cfg(&a)?;
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
@@ -346,6 +358,8 @@ async fn real_main() -> Result<()> {
   lobe run \"task\" [--yes]         run a task in the terminal (--review: check the plan first)
   lobe ask \"question\"             answer a question about the project, change nothing
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
+  lobe issue <n> [--pr]           work on a GitHub issue; --pr opens a pull request when it's done
+  lobe review-pr <n> [--post]     review a pull request; --post adds the review to it
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
   lobe map [--focus=\"text\"]       the ranked project outline the models see
@@ -376,7 +390,17 @@ async fn run(a: &Args) -> Result<()> {
         review: a.flags.contains_key("review") && !yes,
         ..Default::default()
     };
-    let run_id = engine.start_run_opts(&task, opts)?.id.clone();
+    let started = if let Some(i) = a.flags.get("issue") {
+        lobe_core::github::from_issue(&engine, i, opts).await?
+    } else if let Some(p) = a.flags.get("review-pr") {
+        lobe_core::github::review_pr(&engine, p).await?
+    } else {
+        engine.start_run_opts(&task, opts)?
+    };
+    if a.flags.contains_key("issue") || a.flags.contains_key("review-pr") {
+        println!("{}", color("2", started.task.lines().next().unwrap_or("")));
+    }
+    let run_id = started.id.clone();
 
     let final_state = loop {
         let e = match rx.recv().await {
@@ -501,8 +525,18 @@ async fn run(a: &Args) -> Result<()> {
 
     let runs = engine.runs.lock().unwrap().clone();
     if let Some(r) = runs.iter().find(|r| r.id == run_id) {
-        if let Some(b) = r.sandbox.branch().filter(|_| r.sandbox.is_worktree()) {
-            println!("\nChanges are on branch {b}. Review with `git diff HEAD...{b}`, merge with `git merge --squash {b}`.");
+        if final_state == "done" && a.flags.contains_key("pr") && r.mode == "build" {
+            match lobe_core::github::open_pr(&engine, r).await {
+                Ok(v) => println!("\nOpened a pull request: {}", v["url"].as_str().unwrap_or("")),
+                Err(e) => println!("\n{}", color("31", &format!("Couldn't open a pull request: {e}"))),
+            }
+        } else if final_state == "done" && a.flags.contains_key("post") && r.source.as_deref().map(|s| s.starts_with("pr #")).unwrap_or(false) {
+            match lobe_core::github::post_review(&engine, r).await {
+                Ok(_) => println!("\nPosted the review on the pull request."),
+                Err(e) => println!("\n{}", color("31", &format!("Couldn't post the review: {e}"))),
+            }
+        } else if let Some(b) = r.sandbox.branch().filter(|_| r.sandbox.is_worktree() && r.mode == "build") {
+            println!("\nChanges are on branch {b}. Review with `git diff HEAD...{b}`, merge with `git merge --squash {b}`, or rerun with --pr to open a pull request.");
         }
     }
     if final_state != "done" {
