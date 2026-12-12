@@ -23,6 +23,10 @@ fn ws(engine: &Engine) -> String {
 }
 
 async fn gh(engine: &Engine, args: &[&str]) -> Result<String> {
+    if engine.cfg.read().unwrap().offline {
+        bail!("Offline mode is on, so GitHub is off. Turn it off in Limits to use GitHub.");
+    }
+    crate::net::record("https://github.com", "GitHub (gh)");
     if proc::which("gh").is_none() {
         bail!("The GitHub CLI (gh) isn't installed. Get it from https://cli.github.com, then run `gh auth login`.");
     }
@@ -59,6 +63,9 @@ fn clip(s: &str, n: usize) -> String {
 
 /// Is gh usable here? For the app to show or hide GitHub actions.
 pub async fn status(engine: &Engine) -> Value {
+    if engine.cfg.read().unwrap().offline {
+        return json!({"ok": false, "why": "Offline mode is on."});
+    }
     if proc::which("gh").is_none() {
         return json!({"ok": false, "why": "The GitHub CLI (gh) isn't installed."});
     }

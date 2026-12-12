@@ -12,6 +12,7 @@
     <div class="brand">
       <span class="wordmark">lobe</span>
       <span class="workspace" id="workspace" title="Project folder"></span>
+      <span class="offline-badge" id="offlineBadge" hidden>Offline</span>
       <span class="demo-tag" id="demoTag" hidden>Demo: simulated GPU and models</span>
     </div>
     <div class="vitals" id="vitals" aria-live="polite">
@@ -144,6 +145,12 @@
       <h2 class="col-title" id="limitsTitle">Limits</h2>
       <button class="btn btn-quiet" id="limitsClose" type="button">Close</button>
     </div>
+    <section class="imp offline-box">
+      <h3 class="sub-title">Offline mode</h3>
+      <label class="check"><input type="checkbox" id="offlineOn"> Keep everything inside my network</label>
+      <p class="hint">Model servers outside your network are blocked (your other machines still work), GitHub is off, and agent commands run without network where the sandbox can enforce it. Below is every place Lobe connected to this session.</p>
+      <div id="netReport"></div>
+    </section>
     <form id="limitsForm">
       <label class="field">
         <span>VRAM budget <output id="oVram"></output></span>
@@ -215,6 +222,7 @@
     <section class="imp">
       <h3 class="sub-title">Code search</h3>
       <p class="hint" id="indexInfo"></p>
+      <p class="hint" id="docsInfo"></p>
       <form class="imp-row" id="findForm">
         <label for="findText" class="visually-hidden">What the code does</label>
         <input type="text" id="findText" placeholder="What the code does, e.g. where prices get rounded">

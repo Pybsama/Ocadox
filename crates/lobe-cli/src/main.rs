@@ -369,6 +369,22 @@ async fn real_main() -> Result<()> {
             lobe_core::doctor::run(&engine, &[], |r| println!("  {} {}", if r["ok"] == true { color("32", "✓") } else { color("33", "!") }, r["model"].as_str().unwrap_or(""))).await?;
             println!("\nDone. Start Lobe with `lobe serve` (or the desktop app) in your project.");
         }
+        "docs" => {
+            let cfg = load_cfg(&a)?;
+            if a.pos.is_empty() {
+                for p in lobe_core::docs::packages(&cfg.workspace) {
+                    println!("{:<7} {:<32} {:<12}{}", p.eco, p.name, p.version, if p.direct { "" } else { "  (indirect)" });
+                }
+            } else {
+                print!("{}", lobe_core::docs::search(&cfg.workspace, &cfg.state_dir(), a.flags.get("package").map(String::as_str).unwrap_or(""), &a.pos.join(" ")));
+            }
+        }
+        "offline" => {
+            let cfg = load_cfg(&a)?;
+            let on = !matches!(a.pos.first().map(String::as_str), Some("off"));
+            cfg.persist(|raw| raw["offline"] = serde_json::json!(on));
+            println!("Offline mode is {}. {}", if on { "on" } else { "off" }, if on { "Lobe won't connect outside your network; GitHub features are off." } else { "" });
+        }
         "map" | "find" | "symbol" => {
             let cfg = load_cfg(&a)?;
             let ws = cfg.workspace.clone();
@@ -421,6 +437,8 @@ async fn real_main() -> Result<()> {
   lobe review-pr <n> [--post]     review a pull request; --post adds the review to it
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
+  lobe docs [query] [--package=x]  your locked packages, or search their real APIs offline
+  lobe offline [on|off]           keep everything inside your network
   lobe map [--focus=\"text\"]       the ranked project outline the models see
   lobe find \"what it does\"        search code by meaning
   lobe symbol <name>              where something is defined and used

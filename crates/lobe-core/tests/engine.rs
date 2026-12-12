@@ -693,3 +693,27 @@ async fn runs_survive_a_restart() {
     let stopped = e.runs.lock().unwrap().iter().find(|r| r.id == "zz-interrupted").cloned().unwrap();
     assert_eq!(stopped.state(), "stopped");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_mode_blocks_and_reports() {
+    let ws = tmp_repo();
+    let mut cfg = demo_cfg(&ws, json!({"offline": true}));
+    cfg.backends.push(serde_json::from_value(json!({"id": "cloud", "kind": "openai", "url": "https://api.example.com"})).unwrap());
+    cfg.backends.push(serde_json::from_value(json!({"id": "lan", "kind": "ollama", "url": "http://192.168.1.50:11434"})).unwrap());
+    let e = Engine::new(cfg, true);
+    let cloud = e.scheduler.backends().into_iter().find(|b| b.0 == "cloud").unwrap().1;
+    let err = cloud.list_models().await.unwrap_err().to_string();
+    assert!(err.contains("Offline mode is on"), "{err}");
+    let rep = e.call("network", vec![]).await.unwrap();
+    let by: std::collections::HashMap<String, Value> = rep["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap().to_string(), b.clone())).collect();
+    assert_eq!(by["cloud"]["blocked"], true);
+    assert_eq!(by["lan"]["blocked"], false, "your other machines are fine");
+    match lobe_core::github::from_issue(&e, "1", Default::default()).await {
+        Err(err) => assert!(err.to_string().contains("Offline"), "{err}"),
+        Ok(_) => panic!("GitHub should be off while offline"),
+    }
+    // Turning it off lets the request through (it then fails for a network reason, not offline mode).
+    e.call("setOffline", vec![json!(false)]).await.unwrap();
+    let err = cloud.list_models().await.unwrap_err().to_string();
+    assert!(!err.contains("Offline mode"), "{err}");
+}

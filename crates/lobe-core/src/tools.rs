@@ -11,12 +11,13 @@ use std::sync::Arc;
 
 const MAX_RESULT: usize = 6000;
 
-const BUILTIN: [(&str, &str, &str, &[&str]); 11] = [
+const BUILTIN: [(&str, &str, &str, &[&str]); 12] = [
     ("list_files", "List files under a folder (recursive, skips .git and build folders).", r#"{"path": "."}"#, &[]),
     ("read_file", "Read a file. Optional 1-based line range.", r#"{"path": "src/main.rs", "start": 1, "end": 120}"#, &["path"]),
     ("search", "Search file contents with a regular expression.", r#"{"pattern": "fn login", "path": "."}"#, &["pattern"]),
     ("find_symbol", "Where a function, class or type is defined, and every place it's used.", r#"{"name": "login"}"#, &["name"]),
     ("find_code", "Find code by what it does, when you don't know its name.", r#"{"query": "where passwords are checked"}"#, &["query"]),
+    ("docs", "Look up a library's real API at the exact version this project uses (READMEs and public signatures with their doc comments). Use it before calling a library function you're not sure about.", r#"{"package": "serde_json", "query": "parse a string into a value"}"#, &["query"]),
     ("write_file", "Create or overwrite a whole file.", r#"{"path": "src/new.rs", "content": "..."}"#, &["path", "content"]),
     ("edit_file", "Replace one exact snippet in a file. \"find\" must match exactly once.", r#"{"path": "src/a.rs", "find": "old text", "replace": "new text"}"#, &["path", "find", "replace"]),
     ("run_command", "Run a shell command in the project (sandboxed, may need approval).", r#"{"command": "cargo test"}"#, &["command"]),
@@ -73,6 +74,14 @@ pub async fn call(engine: &crate::engine::Engine, run: &Run, mcp: &[Arc<McpClien
             Ok(tokio::task::spawn_blocking(move || crate::symbols::find_symbol(&r, Some(&cache), &name)).await.unwrap_or_default())
         }
         "find_code" => Ok(crate::search::find_text(engine, &root, &s("query")).await),
+        "docs" => {
+            let (ws, state) = {
+                let c = engine.cfg.read().unwrap();
+                (c.workspace.clone(), c.state_dir())
+            };
+            let (p, q) = (s("package"), s("query"));
+            Ok(tokio::task::spawn_blocking(move || crate::docs::search(&ws, &state, &p, &q)).await.unwrap_or_default())
+        }
         "browser" => crate::browser::tool(crate::browser::browser_path(engine), &root, args).await.map_err(|e| e.to_string()),
         "write_file" | "edit_file" => {
             let r = if tool == "write_file" { write_file(&root, &s("path"), &s("content")) } else { edit_file(&root, &s("path"), &s("find"), &s("replace")) };

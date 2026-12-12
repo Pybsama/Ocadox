@@ -64,6 +64,7 @@
     try { st = await Lobe.call('state'); } catch (e) { toast(e.message); return; }
     S.state = st;
     renderRunTabs();
+    $('offlineBadge').hidden = !st.offline;
     if (st.setup_needed && !S.setupShown) { S.setupShown = true; openSetup(); }
     const segs = st.workspace.split('/').filter(Boolean);
     $('workspace').textContent = segs.length > 2 ? '…/' + segs.slice(-2).join('/') : st.workspace;
@@ -205,7 +206,7 @@
   function openLimits(open) {
     $('limits').hidden = !open;
     $('limitsBtn').setAttribute('aria-expanded', String(open));
-    if (open) { fillLimits(S.state.governor.limits); $('limitsForm').vram_budget_gb.focus(); }
+    if (open) { fillLimits(S.state.governor.limits); loadNet(); $('limitsForm').vram_budget_gb.focus(); }
     else $('limitsBtn').focus();
   }
 
@@ -342,6 +343,22 @@
     })).filter(s => s.goal.trim());
   }
 
+  // ---- offline mode ---------------------------------------------------------------------------
+  function renderNet(r) {
+    $('offlineOn').checked = !!r.offline;
+    $('offlineBadge').hidden = !r.offline;
+    const traffic = r.traffic.length
+      ? `<ul class="net-list">${r.traffic.map(t => `<li class="${t.local ? 'ok' : 'out'}">${esc(t.host)} <span class="hint">${esc(t.what)}, ${t.count}×${t.local ? '' : ', outside your network'}</span></li>`).join('')}</ul>`
+      : '<p class="hint">No connections yet this session.</p>';
+    const backs = r.backends.map(b => `<li class="${b.local ? 'ok' : b.blocked ? 'blocked' : 'out'}">${esc(b.id)} <span class="hint">${esc(b.url)}${b.blocked ? ', blocked' : b.local ? ', in your network' : ', outside your network'}</span></li>`).join('');
+    $('netReport').innerHTML = `<p class="net-verdict ${r.all_local ? 'ok' : 'out'}">${r.all_local ? 'Everything stayed inside your network.' : 'Some traffic can leave your network.'}</p>
+      <h4 class="mini-title">Model servers</h4><ul class="net-list">${backs}</ul>
+      <h4 class="mini-title">Connections this session</h4>${traffic}
+      <p class="hint">Agent commands: ${r.commands_isolated ? 'run with networking off.' : 'not network-isolated here.'}</p>
+      ${r.warnings.map(w => `<p class="hint net-warn">${esc(w)}</p>`).join('')}`;
+  }
+  async function loadNet() { const r = await tryApi('network'); if (r) renderNet(r); }
+
   // ---- setup wizard ---------------------------------------------------------------------------
   async function openSetup() {
     if (!$('setup').open) $('setup').showModal();
@@ -421,6 +438,7 @@
 
   // ---- code search ----------------------------------------------------------------------
   async function loadIndex() {
+    tryApi('docsStatus').then(d => { if (d) $('docsInfo').textContent = d.packages ? `Library docs: ${d.packages} installed packages (${d.direct} you depend on directly), at the exact versions your lock files pin. Models look them up with the docs tool.` : 'Library docs: no installed packages found (Cargo.lock, package-lock.json, a .venv, composer.lock or go.mod).'; });
     const st = await tryApi('indexStatus');
     if (!st) return;
     const parsed = st.by_parser['tree-sitter'] || 0, regex = st.by_parser.regex || 0;
@@ -1001,6 +1019,7 @@
     $('parRuns').addEventListener('input', () => { $('oPar').textContent = $('parRuns').value; });
     $('parRuns').addEventListener('change', () => tryApi('setParallel', +$('parRuns').value).then(refreshSoon));
     $('doctorBtn').addEventListener('click', () => tryApi('doctor', []));
+    $('offlineOn').addEventListener('change', async () => { const r = await tryApi('setOffline', $('offlineOn').checked); if (r) { renderNet(r); toast(r.offline ? 'Offline mode is on.' : 'Offline mode is off.'); refreshSoon(); } });
     $('setupBtn').addEventListener('click', () => { openImprove(false); openSetup(); });
     $('setupClose').addEventListener('click', () => $('setup').close());
     $('setupRescan').addEventListener('click', openSetup);

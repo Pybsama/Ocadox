@@ -332,7 +332,7 @@ impl Sandbox {
         let argv: Vec<String> = match sb.mode.as_str() {
             "bwrap" => {
                 let mut v = vec![s("bwrap"), s("--ro-bind"), s("/"), s("/"), s("--dev"), s("/dev"), s("--proc"), s("/proc"), s("--tmpfs"), s("/tmp"), s("--bind"), root.clone(), root.clone(), s("--chdir"), root.clone()];
-                if !sb.network {
+                if !sb.network || self.cfg.read().unwrap().offline {
                     v.push(s("--unshare-net"));
                 }
                 v.extend([s("--die-with-parent"), s("--"), s("bash"), s("-lc"), s(command)]);
@@ -340,7 +340,7 @@ impl Sandbox {
             }
             "docker" => {
                 let mut v = vec![s("docker"), s("run"), s("--rm"), s("-v"), format!("{root}:/work"), s("-w"), s("/work")];
-                if !sb.network {
+                if !sb.network || self.cfg.read().unwrap().offline {
                     v.extend([s("--network"), s("none")]);
                 }
                 v.extend([sb.docker_image.clone(), s("bash"), s("-lc"), s(command)]);

@@ -415,3 +415,17 @@ label.btn[hidden] { display: none; }
 .setup-list .check { align-items: baseline; }
 .setup-list a { color: var(--hot-1); }
 .setup-list progress { width: 50%; vertical-align: middle; accent-color: var(--hot-1); }
+
+/* Offline mode */
+.offline-badge { font-size: var(--t-xs); border: 1px solid var(--cold); color: var(--cold); padding: 1px 6px; border-radius: 3px; margin-left: var(--s2); }
+.offline-badge[hidden] { display: none; }
+.offline-box { border-bottom: 1px solid var(--rule); padding-bottom: var(--s3); margin-bottom: var(--s3); }
+.net-list { list-style: none; padding: 0; margin: var(--s1) 0; font-size: var(--t-s); }
+.net-list li::before { content: "●"; margin-right: 6px; font-size: 9px; vertical-align: middle; }
+.net-list li.ok::before { color: var(--cold); }
+.net-list li.out::before { color: var(--hot-2); }
+.net-list li.blocked::before { color: var(--bone-dim); }
+.net-verdict { font-weight: 500; margin: var(--s2) 0; }
+.net-verdict.ok { color: var(--cold); }
+.net-verdict.out { color: var(--hot-2); }
+.net-warn { color: var(--hot-2); }

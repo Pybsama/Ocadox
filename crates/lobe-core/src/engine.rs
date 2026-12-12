@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch",
 ];
 
 /// How to start a run.
@@ -83,6 +83,8 @@ pub struct Engine {
     pub job: Mutex<Option<String>>,
     /// Serializes the "is there room for another run?" check.
     pub admission: Mutex<()>,
+    /// Offline mode, shared with the backends.
+    pub offline: crate::net::Switch,
     pub runs: Mutex<Vec<Arc<Run>>>,
     mcp: Mutex<Vec<Arc<McpClient>>>,
 }
@@ -90,7 +92,8 @@ pub struct Engine {
 impl Engine {
     pub fn new(cfg: Config, demo: bool) -> Arc<Self> {
         let bus = Bus::new();
-        let backends: HashMap<String, Arc<Backend>> = cfg.backends.iter().map(|b| (b.id.clone(), Arc::new(Backend::new(b)))).collect();
+        let offline: crate::net::Switch = Arc::new(std::sync::atomic::AtomicBool::new(cfg.offline));
+        let backends: HashMap<String, Arc<Backend>> = cfg.backends.iter().map(|b| (b.id.clone(), Arc::new(Backend::new(b, offline.clone())))).collect();
         let monitor = Arc::new(Monitor::new(cfg.governor.pause_when_running.clone(), demo));
         let governor = Arc::new(Governor::new(cfg.governor.clone(), monitor.clone(), bus.clone()));
         let history = Arc::new(History::new(cfg.state_dir()));
@@ -107,6 +110,7 @@ impl Engine {
             calibration,
             job: Mutex::new(None),
             admission: Mutex::new(()),
+            offline,
             slots: Mutex::new(std::fs::read_to_string(cfg_state_dir_slots(&cfg_for_slots)).ok().map(|t| t.lines().map(String::from).collect()).unwrap_or_default()),
             approvals: Arc::new(Approvals::new(bus.clone())),
             cfg,
@@ -424,7 +428,30 @@ impl Engine {
                 Ok(json!({"text": text, "model": id}))
             }
             "github" => Ok(crate::github::status(self).await),
-            "setupScan" => Ok(crate::setup::scan(self).await),
+            "network" => Ok(crate::net::report(self)),
+            "docsStatus" => {
+                let ws = self.cfg.read().unwrap().workspace.clone();
+                Ok(tokio::task::spawn_blocking(move || crate::docs::status(&ws)).await?)
+            }
+            "docsSearch" => {
+                let (ws, state) = {
+                    let c = self.cfg.read().unwrap();
+                    (c.workspace.clone(), c.state_dir())
+                };
+                let (p, q) = (s(1), s(0));
+                Ok(json!({"text": tokio::task::spawn_blocking(move || crate::docs::search(&ws, &state, &p, &q)).await?}))
+            }
+            "setOffline" => {
+                let on = b(0);
+                {
+                    let mut c = self.cfg.write().unwrap();
+                    c.offline = on;
+                    c.persist(|raw| raw["offline"] = json!(on));
+                }
+                self.offline.store(on, Ordering::SeqCst);
+                self.bus.emit(json!({"type": "config", "state": "offline", "offline": on}));
+                Ok(crate::net::report(self))
+            }
             "setupApply" => {
                 let ids: Vec<String> = args.first().and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 crate::setup::apply(self, &ids).await
@@ -848,6 +875,7 @@ impl Engine {
             "job": *self.job.lock().unwrap(),
             "tournament": cfg.tournament,
             "parallel_runs": cfg.parallel_runs,
+            "offline": cfg.offline,
             "setup_needed": !self.demo && (cfg.models.is_empty() || !cfg.path.as_ref().map(|p| p.is_file()).unwrap_or(false)),
             "night": cfg.night,
             "replayable_tasks": crate::bench::tasks(self, 1000).len(),
@@ -989,7 +1017,8 @@ impl Engine {
     /// Save a model into lobe.config.json (replacing one with the same id).
     /// Take a new config (from the setup wizard) without restarting.
     pub fn reload(&self, new: Config) {
-        let backends: HashMap<String, Arc<Backend>> = new.backends.iter().map(|b| (b.id.clone(), Arc::new(Backend::new(b)))).collect();
+        self.offline.store(new.offline, Ordering::SeqCst);
+        let backends: HashMap<String, Arc<Backend>> = new.backends.iter().map(|b| (b.id.clone(), Arc::new(Backend::new(b, self.offline.clone())))).collect();
         self.scheduler.set_backends(backends);
         *self.cfg.write().unwrap() = new;
         self.bus.emit(json!({"type": "config", "state": "reloaded"}));

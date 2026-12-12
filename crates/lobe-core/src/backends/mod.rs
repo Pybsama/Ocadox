@@ -40,11 +40,11 @@ pub enum Backend {
 }
 
 impl Backend {
-    pub fn new(spec: &BackendSpec) -> Self {
+    pub fn new(spec: &BackendSpec, offline: crate::net::Switch) -> Self {
         if spec.kind == "mock" {
             Backend::Mock(MockBackend)
         } else {
-            Backend::OpenAi(OpenAiBackend::new(spec.clone()))
+            Backend::OpenAi(OpenAiBackend::new(spec.clone(), offline))
         }
     }
 

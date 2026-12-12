@@ -439,6 +439,8 @@ pub struct Config {
     /// How many runs may work at once (each in its own worktree). More than
     /// one only helps when their models fit in VRAM together.
     pub parallel_runs: usize,
+    /// Nothing leaves your network: see net.rs.
+    pub offline: bool,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -468,6 +470,7 @@ impl Default for Config {
             budget: BudgetSpec::default(),
             diagnostics: DiagnosticsSpec::default(),
             parallel_runs: 1,
+            offline: false,
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
             mcp: vec![],
