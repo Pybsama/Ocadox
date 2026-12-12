@@ -7,7 +7,9 @@
 //!   lobe bench import <file>        import LocalBench results as skill scores
 //!   lobe pull [--only=a,b] [--yes]  download missing Ollama models
 //!   lobe night [export]             run the night shift now (or just export training data)
-//!   lobe run "task" [--yes]         run a task in the terminal
+//!   lobe run "task" [--yes] [--review]  run a task in the terminal
+//!   lobe ask "question"             answer a question about the project, change nothing
+//!   lobe learn "lesson"             teach Lobe a rule for this project (lobe learn --list)
 //!   lobe serve [--port=7878]        open the UI in your browser
 //!
 //! Add --demo to any command to use a simulated GPU and scripted models.
@@ -262,6 +264,28 @@ async fn real_main() -> Result<()> {
             serve::serve(engine, port).await?;
         }
         "run" => run(&a).await?,
+        "ask" => {
+            let mut a = a;
+            a.flags.insert("mode".into(), "ask".into());
+            run(&a).await?
+        }
+        "learn" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            let list = if a.flags.contains_key("list") || a.pos.is_empty() {
+                lobe_core::context::lessons(&engine)
+            } else if let Some(n) = a.flags.get("forget").and_then(|n| n.parse::<usize>().ok()) {
+                lobe_core::context::remove_lesson(&engine, n.saturating_sub(1))?
+            } else {
+                lobe_core::context::add_lesson(&engine, &a.pos.join(" "))?
+            };
+            if list.is_empty() {
+                println!("No lessons yet. Teach one: lobe learn \"tests live in tests/, not next to the code\"");
+            }
+            for (i, l) in list.iter().enumerate() {
+                println!("{:>2}. {l}", i + 1);
+            }
+        }
         _ => {
             println!(
                 "Lobe: a local-model brain that splits work across specialist models.
@@ -274,7 +298,9 @@ async fn real_main() -> Result<()> {
   lobe bench mine [--apply]       replay your own past tasks to rank models on your code
   lobe pull [--only=a,b] [--yes]  download missing Ollama models
   lobe night [export]             run the night shift now (or just export training data)
-  lobe run \"task\" [--yes]         run a task in the terminal
+  lobe run \"task\" [--yes]         run a task in the terminal (--review: check the plan first)
+  lobe ask \"question\"             answer a question about the project, change nothing
+  lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
   lobe serve [--port=7878]        open the UI in your browser
 
   Add --demo to any command to try it with a simulated GPU and scripted models.
@@ -295,7 +321,12 @@ async fn run(a: &Args) -> Result<()> {
     let yes = a.flags.contains_key("yes");
     let mut rx = engine.bus.subscribe();
     engine.start();
-    let run_id = engine.start_run(&task)?["runId"].as_str().unwrap_or("").to_string();
+    let opts = lobe_core::engine::RunOpts {
+        mode: a.flags.get("mode").cloned(),
+        review: a.flags.contains_key("review") && !yes,
+        ..Default::default()
+    };
+    let run_id = engine.start_run_opts(&task, opts)?.id.clone();
 
     let final_state = loop {
         let e = match rx.recv().await {
@@ -327,6 +358,25 @@ async fn run(a: &Args) -> Result<()> {
             }
             "look" => println!("{}", color(if e["ok"].as_bool().unwrap_or(false) { "32" } else { "33" }, &format!("  👁 {} looked at {} (round {}): {}{}", s("model"), s("stepId"), e["round"], if e["ok"].as_bool().unwrap_or(false) { "looks right".to_string() } else { format!("{} problem(s)", e["issues"].as_array().map(|a| a.len()).unwrap_or(0)) }, e["score"].as_f64().map(|x| format!(", {x:.0}/100")).unwrap_or_default()))),
             "receipt" if s("runId") == run_id => println!("\n{}", receipt_line(&e["receipt"])),
+            "answer" if s("runId") == run_id => println!("\n{}\n{}", color("1", &format!("Answer ({})", s("model"))), s("text")),
+            "plan-review" if s("runId") == run_id => {
+                println!("\n{}", color("1", "The plan:"));
+                for st in e["steps"].as_array().into_iter().flatten() {
+                    println!("  {} ({}): {}{}", st["id"].as_str().unwrap_or(""), st["kind"].as_str().unwrap_or(""), st["goal"].as_str().unwrap_or(""), st["files"].as_array().filter(|f| !f.is_empty()).map(|f| color("2", &format!("  [{}]", f.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")))).unwrap_or_default());
+                }
+                print!("{}", color("33", "\n  Enter to start, or type what to change and the planner will try again: "));
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                let ans = tokio::task::spawn_blocking(|| {
+                    let mut l = String::new();
+                    let _ = std::io::stdin().read_line(&mut l);
+                    l.trim().to_string()
+                })
+                .await
+                .unwrap_or_default();
+                let (m, arg) = if ans.is_empty() || ["y", "yes"].contains(&ans.to_lowercase().as_str()) { ("approvePlan", serde_json::Value::Null) } else { ("replan", serde_json::json!(ans)) };
+                let _ = engine.call(m, vec![serde_json::json!(run_id), arg]).await;
+            }
             "tournament" => match s("state").as_str() {
                 "start" => println!("{}", color("35", &format!("  ⚔ tournament for {}: {}", s("stepId"), e["models"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" vs ")).unwrap_or_default()))),
                 "entry" => println!("{}", color("2", &format!("    {} {}: +{} -{}{}", e["entry"]["model"].as_str().unwrap_or(""), if e["entry"]["finished"] == true { "finished" } else { "didn't finish" }, e["entry"]["added"], e["entry"]["removed"], match e["entry"]["passed"].as_bool() { Some(true) => ", checks pass", Some(false) => ", checks fail", None => "" }))),

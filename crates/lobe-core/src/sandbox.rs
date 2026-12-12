@@ -88,13 +88,16 @@ pub struct Sandbox {
     /// Nobody is watching (benchmarks, night shift): commands that would need
     /// approval are refused instead of waiting.
     pub unattended: bool,
+    /// Diff and merge against this commit instead of the starting one
+    /// (a follow-up continues another run's branch but shows all changes).
+    pub keep_base: Option<String>,
     state: Mutex<State>,
 }
 
 impl Sandbox {
     pub fn new(cfg: SharedCfg, gov: Arc<Governor>, approvals: Arc<Approvals>, bus: Bus, run_id: String) -> Self {
         let root = cfg.read().unwrap().workspace.clone();
-        Self { cfg, gov, approvals, bus, run_id, start_at: None, unattended: false, state: Mutex::new(State { root, ..Default::default() }) }
+        Self { cfg, gov, approvals, bus, run_id, start_at: None, unattended: false, keep_base: None, state: Mutex::new(State { root, ..Default::default() }) }
     }
 
     pub fn root(&self) -> String {
@@ -106,6 +109,16 @@ impl Sandbox {
     pub fn is_worktree(&self) -> bool {
         self.state.lock().unwrap().worktree
     }
+    /// The run branch's current commit.
+    pub async fn head(&self) -> Option<String> {
+        let st = self.state.lock().unwrap().clone();
+        if !st.worktree {
+            return None;
+        }
+        let r = git(&["rev-parse", "HEAD"], &st.root).await;
+        (r.code == 0).then(|| r.out.trim().to_string())
+    }
+
     pub fn base(&self) -> Option<String> {
         self.state.lock().unwrap().base.clone()
     }
@@ -145,6 +158,7 @@ impl Sandbox {
         if r.code != 0 {
             bail!("Could not create a worktree: {}", r.err.trim());
         }
+        let base = self.keep_base.clone().unwrap_or(base);
         *self.state.lock().unwrap() = State { root: dir, branch: Some(branch), base: Some(base), worktree: true };
         if !git(&["status", "--porcelain"], &ws).await.out.trim().is_empty() {
             self.note("You have uncommitted changes. The run starts from your last commit and won't see them.");
@@ -174,6 +188,7 @@ impl Sandbox {
             run_id: self.run_id.clone(),
             start_at: None,
             unattended: self.unattended,
+            keep_base: None,
             state: Mutex::new(State { root: dir, branch: Some(branch), base: Some(head), worktree: true }),
         })
     }

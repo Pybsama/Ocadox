@@ -24,11 +24,39 @@ pub type SharedCfg = Arc<RwLock<Config>>;
 pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
-pub const API: [&str; 28] = [
+pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions",
 ];
+
+/// How to start a run.
+#[derive(Default, Clone)]
+pub struct RunOpts {
+    /// Start from this commit instead of HEAD.
+    pub base: Option<String>,
+    /// A benchmark replay: unattended, not logged.
+    pub replay: bool,
+    pub pins: BTreeMap<String, String>,
+    pub checks: Option<Vec<String>>,
+    /// "build" (default) or "ask".
+    pub mode: Option<String>,
+    /// Stop after planning for you to approve or edit the plan.
+    pub review: bool,
+    /// Diff and merge against this commit (follow-ups).
+    pub keep_base: Option<String>,
+    /// Nobody is watching (scheduled tasks).
+    pub unattended: bool,
+    pub source: Option<String>,
+}
+
+impl RunOpts {
+    /// Options from the app: {"mode": "ask", "review": true}.
+    pub fn from_json(v: &Value) -> Self {
+        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), ..Default::default() }
+    }
+}
 
 /// Does `available` (names a backend reports) include `name`? Ollama lists
 /// untagged models as "name:latest".
@@ -242,7 +270,47 @@ impl Engine {
         let b = |i: usize| args.get(i).and_then(Value::as_bool).unwrap_or(false);
         match method {
             "state" => Ok(self.state()),
-            "startRun" => self.start_run(&s(0)),
+            "startRun" => {
+                let opts = RunOpts::from_json(args.get(1).unwrap_or(&Value::Null));
+                let run = self.start_run_opts(&s(0), opts)?;
+                Ok(json!({"runId": run.id}))
+            }
+            "lessons" => Ok(json!({"lessons": crate::context::lessons(self)})),
+            "addLesson" => Ok(json!({"lessons": crate::context::add_lesson(self, &s(0))?})),
+            "removeLesson" => Ok(json!({"lessons": crate::context::remove_lesson(self, args.first().and_then(Value::as_u64).unwrap_or(u64::MAX) as usize)?})),
+            "instructions" => {
+                let root = std::path::PathBuf::from(&self.cfg.read().unwrap().workspace);
+                let files: Vec<Value> = crate::context::instruction_files(&root, &[]).into_iter().map(|(n, t)| json!({"name": n, "chars": t.len()})).collect();
+                Ok(json!({"files": files}))
+            }
+            "approvePlan" => {
+                let r = self.run(&s(0))?;
+                *r.plan_answer.lock().unwrap() = Some(json!({"action": "approve", "steps": args.get(1).cloned().unwrap_or(Value::Null)}));
+                Ok(json!({"ok": true}))
+            }
+            "replan" => {
+                let r = self.run(&s(0))?;
+                *r.plan_answer.lock().unwrap() = Some(json!({"action": "replan", "feedback": s(1)}));
+                Ok(json!({"ok": true}))
+            }
+            "say" => {
+                let r = self.run(&s(0))?;
+                let text = s(1).trim().to_string();
+                if text.is_empty() {
+                    bail!("Write a message first.");
+                }
+                if !r.active() {
+                    bail!("That run has finished. Send a follow-up instead.");
+                }
+                r.board.lock().unwrap().messages.push(text.clone());
+                self.bus.emit(json!({"type": "note", "runId": r.id, "text": text, "from": "you"}));
+                Ok(json!({"ok": true}))
+            }
+            "followUp" => {
+                let prev = self.run(&s(0))?;
+                let run = self.follow_up(&prev, &s(1)).await?;
+                Ok(json!({"runId": run.id}))
+            }
             "stopRun" => {
                 let r = self.run(&s(0))?;
                 r.stop.store(true, Ordering::SeqCst);
@@ -458,6 +526,38 @@ impl Engine {
         Ok(json!({"runId": run.id}))
     }
 
+    /// Continue a finished run: start from its branch, show all its changes
+    /// plus the new ones, and retire the old branch.
+    pub async fn follow_up(self: &Arc<Self>, prev: &Arc<Run>, text: &str) -> Result<Arc<Run>> {
+        if prev.active() {
+            bail!("That run is still going. Send it a message instead.");
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            bail!("Say what to do next.");
+        }
+        let head = prev.sandbox.head().await;
+        let task = format!("{text}\n\n(This follows up an earlier task in the same session: \"{}\". Its changes are already in place.)", prev.task.lines().next().unwrap_or(""));
+        let opts = RunOpts { base: head.clone(), keep_base: if head.is_some() { prev.sandbox.base() } else { None }, source: Some("follow-up".into()), ..Default::default() };
+        let run = self.start_run_opts(&task, opts)?;
+        // The new branch already holds the old one's commits once it exists.
+        let me = self.clone();
+        let (prev, new) = (prev.clone(), run.clone());
+        tokio::spawn(async move {
+            for _ in 0..600 {
+                if new.sandbox.head().await.is_some() || !new.active() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            if new.sandbox.is_worktree() {
+                prev.sandbox.discard().await;
+                me.runs.lock().unwrap().retain(|r| r.id != prev.id);
+            }
+        });
+        Ok(run)
+    }
+
     /// Start a run, optionally from a specific commit. Replays (benchmarks)
     /// don't log themselves as tasks or training data.
     pub fn start_run_at(self: &Arc<Self>, task: &str, base: Option<String>, replay: bool) -> Result<Arc<Run>> {
@@ -473,6 +573,11 @@ impl Engine {
         pins: BTreeMap<String, String>,
         checks: Option<Vec<String>>,
     ) -> Result<Arc<Run>> {
+        self.start_run_opts(task, RunOpts { base, replay, pins, checks, ..Default::default() })
+    }
+
+    pub fn start_run_opts(self: &Arc<Self>, task: &str, opts: RunOpts) -> Result<Arc<Run>> {
+        let RunOpts { base, replay, pins, checks, mode, review, keep_base, unattended, source } = opts;
         let task = task.trim();
         if task.is_empty() {
             bail!("Describe what you want built first.");
@@ -480,13 +585,17 @@ impl Engine {
         let id = format!("{}-{:04x}", chrono_like_stamp(), rand::random::<u16>());
         let mut sandbox = Sandbox::new(self.cfg.clone(), self.governor.clone(), self.approvals.clone(), self.bus.clone(), id.clone());
         sandbox.start_at = base;
-        sandbox.unattended = replay;
+        sandbox.unattended = replay || unattended;
+        sandbox.keep_base = keep_base;
         let mut run = Run::new(id.clone(), task.to_string(), sandbox, self.bus.clone(), replay);
         run.pins = pins;
         run.checks = checks;
+        run.mode = if mode.as_deref() == Some("ask") { "ask".into() } else { "build".into() };
+        run.review = review && !replay && !unattended && run.mode == "build";
+        run.source = source;
         let run = Arc::new(run);
         self.runs.lock().unwrap().push(run.clone());
-        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay}));
+        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "source": run.source}));
         tokio::spawn(crate::orchestrator::execute(self.clone(), run.clone()));
         Ok(run)
     }

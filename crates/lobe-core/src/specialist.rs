@@ -128,10 +128,11 @@ fn first_message(engine: &Engine, run: &Run, step: &Step, vision: bool) -> Value
     let text = {
         let b = run.board.lock().unwrap();
         format!(
-            "Your role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n\n{design}{}\nStart on step {}.",
+            "Your role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n\n{}{design}{}\nStart on step {}.",
             step.kind,
             step.goal,
             if step.files.is_empty() { "none named".to_string() } else { step.files.join(", ") },
+            crate::context::block(engine, &step.files),
             b.brief(&step.id),
             step.id
         )

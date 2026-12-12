@@ -43,11 +43,34 @@
       <div id="runBody" hidden>
         <p class="run-task" id="runTask"></p>
         <p class="run-state" id="runState"></p>
+        <div class="plan-review" id="planReview" hidden>
+          <h3 class="sub-title">Check the plan</h3>
+          <p class="hint">Edit, remove or add steps, then start. Or tell the planner what to change.</p>
+          <ol class="pr-steps" id="prSteps"></ol>
+          <button class="btn btn-quiet" id="prAdd" type="button">Add a step</button>
+          <label class="field" for="prNotes"><span>Notes for the planner</span></label>
+          <textarea id="prNotes" rows="2" placeholder="e.g. Use the existing router instead of a new one"></textarea>
+          <div class="imp-row">
+            <button class="btn btn-hot" id="prStart" type="button">Start building</button>
+            <button class="btn" id="prReplan" type="button">Plan again with my notes</button>
+          </div>
+        </div>
+        <div class="answer" id="runAnswer" hidden>
+          <h3 class="sub-title">Answer</h3>
+          <div id="runAnswerText"></div>
+        </div>
         <ol class="steps" id="steps"></ol>
         <div class="run-finished" id="runFinished" hidden>
           <p id="runFinishedText"></p>
           <dl class="receipt" id="receipt" hidden></dl>
           <button class="btn btn-hot" id="reviewBtn" type="button">Review changes</button>
+          <form class="teach" id="teachForm">
+            <label for="teachText">Teach Lobe something for next time</label>
+            <div class="imp-row">
+              <input type="text" id="teachText" placeholder="e.g. Tests go in tests/, not next to the code">
+              <button class="btn" type="submit">Remember</button>
+            </div>
+          </form>
         </div>
         <h3 class="sub-title">Activity</h3>
         <ul class="activity" id="activity"></ul>
@@ -161,6 +184,17 @@
     </div>
 
     <section class="imp">
+      <h3 class="sub-title">Project memory</h3>
+      <p class="hint" id="instrFiles"></p>
+      <ul class="lessons" id="lessons"></ul>
+      <form class="imp-row" id="lessonForm">
+        <label for="lessonText" class="visually-hidden">New lesson</label>
+        <input type="text" id="lessonText" placeholder="A rule every step should follow">
+        <button class="btn" type="submit">Add</button>
+      </form>
+    </section>
+
+    <section class="imp">
       <h3 class="sub-title">Design brief</h3>
       <p class="hint">UI steps follow it, and every visual check and visual tournament is judged against it. <span id="designWhere"></span></p>
       <label for="designText" class="visually-hidden">Design brief (Markdown)</label>
@@ -237,9 +271,22 @@
       </div>
     </div>
     <form class="prompt" id="promptForm">
-      <label for="task" class="visually-hidden">Task</label>
-      <textarea id="task" rows="2" placeholder="What should the brain build?"></textarea>
-      <button class="btn btn-hot btn-run" id="runBtn" type="submit">Start run</button>
+      <div class="prompt-main">
+        <label for="task" class="visually-hidden">Task</label>
+        <textarea id="task" rows="2" placeholder="What should the brain build?"></textarea>
+        <div class="prompt-opts" id="promptOpts">
+          <div class="seg" role="radiogroup" aria-label="What to do">
+            <button type="button" role="radio" data-pmode="build" aria-checked="true">Build</button>
+            <button type="button" role="radio" data-pmode="ask" aria-checked="false">Ask</button>
+            <button type="button" role="radio" data-pmode="follow" aria-checked="false" id="followMode" hidden>Follow up</button>
+          </div>
+          <label class="check" id="reviewWrap"><input type="checkbox" id="reviewPlan"> Check the plan before it starts</label>
+        </div>
+      </div>
+      <div class="prompt-btns">
+        <button class="btn btn-hot btn-run" id="runBtn" type="submit">Start run</button>
+        <button class="btn btn-danger" id="stopBtn" type="button" hidden>Stop run</button>
+      </div>
     </form>
     <p class="toast" id="toast" role="status" hidden></p>
   </footer>

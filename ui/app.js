@@ -10,6 +10,7 @@
   const usable = m => m.enabled && (m.availability === 'ready' || m.availability === 'unknown');
   const RUN_TEXT = {
     planning: 'The brain is planning…', running: 'Lobes are working…', checking: 'Running your checks…',
+    review: 'Waiting for you.', queued: 'Waiting for the run ahead of it.',
     done: 'Finished.', failed: 'Stopped with an error.', stopped: 'Stopped.', merged: 'Merged into your project.', discarded: 'Discarded.',
   };
   const ROUTING_HELP = {
@@ -17,7 +18,7 @@
     scores: 'Each step goes to the model with the best skill score that fits, preferring ones already loaded.',
     learned: 'Like scores, but adjusted by how often each model’s work passed your checks.',
   };
-  const ACTIVE = ['planning', 'running', 'checking'];
+  const ACTIVE = ['planning', 'running', 'checking', 'review', 'queued'];
 
   const S = {
     state: null,
@@ -32,6 +33,7 @@
     planner: null,
     streamStep: null,
     pendingApproval: null,
+    pmode: 'build',
   };
 
   // ---------------------------------------------------------------------------
@@ -45,6 +47,11 @@
   async function api(method, ...args) {
     try { return await Lobe.call(method, ...args); }
     catch (e) { toast(e.message); throw e; }
+  }
+
+  // Like api(), but returns null after showing the error instead of throwing.
+  async function tryApi(method, ...args) {
+    try { return await api(method, ...args); } catch { return null; }
   }
 
   let refreshTimer = 0;
@@ -203,21 +210,88 @@
     $('runEmpty').hidden = !!run;
     $('runBody').hidden = !run;
     if (!run) return;
-    $('runTask').textContent = run.task;
-    $('runState').textContent = RUN_TEXT[run.state] + (run.detail ? ` ${run.detail}` : '');
+    // Follow-ups carry a note for the models; show only what you typed.
+    $('runTask').textContent = run.task.split('\n\n(This follows up')[0];
+    $('runState').textContent = (RUN_TEXT[run.state] || '') + (run.detail ? ` ${run.detail}` : '');
     renderSteps();
     const finished = ['done', 'failed', 'stopped'].includes(run.state);
     $('runFinished').hidden = !finished;
+    $('reviewBtn').hidden = run.mode === 'ask';
     if (finished) {
-      $('runFinishedText').textContent = run.state === 'done'
+      $('runFinishedText').textContent = run.mode === 'ask'
+        ? (run.state === 'done' ? 'Answered. Nothing in your project changed.' : `The question ${run.state === 'stopped' ? 'was stopped' : 'couldn’t be answered'}.`)
+        : run.state === 'done'
         ? (run.worktree === false ? 'The run edited your files in place.' : 'All steps finished. The changes are on their own branch until you merge them.')
         : `The run ${run.state === 'stopped' ? 'was stopped' : 'failed'}. You can still review what it changed.`;
     }
     renderReceipt(run.receipt);
-    const active = ACTIVE.includes(run.state);
-    $('runBtn').textContent = active ? 'Stop run' : 'Start run';
-    $('runBtn').classList.toggle('btn-danger', active);
-    $('runBtn').classList.toggle('btn-hot', !active);
+    $('planReview').hidden = run.state !== 'review';
+    $('runAnswer').hidden = !run.answer;
+    if (run.answer) $('runAnswerText').innerHTML = run.answer.split(/\n{2,}/).map(p => `<p>${esc(p)}</p>`).join('');
+    $('teachForm').hidden = !finished;
+    renderComposer();
+  }
+
+  // The composer: start a task, message a running one, or follow up a finished one.
+  function renderComposer() {
+    const run = S.run;
+    const active = !!run && ACTIVE.includes(run.state);
+    const canFollow = !!run && !active && run.mode !== 'ask' && run.worktree !== false && !run.closed && ['done', 'failed', 'stopped'].includes(run.state);
+    $('followMode').hidden = !canFollow;
+    if (!canFollow && S.pmode === 'follow') S.pmode = 'build';
+    document.querySelectorAll('[data-pmode]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.pmode === S.pmode)));
+    $('promptOpts').hidden = active;
+    $('reviewWrap').hidden = S.pmode !== 'build';
+    $('stopBtn').hidden = !active;
+    $('runBtn').textContent = active ? 'Send' : S.pmode === 'ask' ? 'Ask' : S.pmode === 'follow' ? 'Follow up' : 'Start run';
+    $('task').placeholder = active
+      ? 'Tell the run something. Every later step will see it.'
+      : S.pmode === 'ask' ? 'Ask about your project. Nothing gets changed.'
+      : S.pmode === 'follow' ? 'What should change next? It continues from this run’s changes.'
+      : 'What should the brain build?';
+  }
+
+  // ---- plan review ----------------------------------------------------------------
+  const KINDS = ['code', 'reason', 'vision', 'fast'];
+  function renderPlanReview(steps) {
+    $('prSteps').innerHTML = steps.map(planRow).join('');
+    $('prNotes').value = '';
+  }
+  function planRow(s) {
+    s = s || { id: '', kind: 'code', goal: '', files: [] };
+    return `<li class="pr-step" data-id="${esc(s.id)}">
+      <label class="visually-hidden">Step goal</label>
+      <textarea class="pr-goal" rows="2">${esc(s.goal)}</textarea>
+      <div class="imp-row">
+        <label class="visually-hidden">Kind of work</label>
+        <select class="pr-kind">${KINDS.map(k => `<option value="${k}"${k === s.kind ? ' selected' : ''}>${esc(SKILL_NAMES[k] || k)}</option>`).join('')}</select>
+        <label class="visually-hidden">Files</label>
+        <input class="pr-files" type="text" value="${esc((s.files || []).join(', '))}" placeholder="Files (optional)">
+        <button class="btn btn-quiet" type="button" data-pr-remove>Remove</button>
+      </div>
+    </li>`;
+  }
+  function editedPlan() {
+    return [...document.querySelectorAll('.pr-step')].map(li => ({
+      id: li.dataset.id || undefined,
+      goal: li.querySelector('.pr-goal').value,
+      kind: li.querySelector('.pr-kind').value,
+      files: li.querySelector('.pr-files').value.split(',').map(f => f.trim()).filter(Boolean),
+    })).filter(s => s.goal.trim());
+  }
+
+  // ---- project memory ---------------------------------------------------------------
+  function renderLessons(list) {
+    $('lessons').innerHTML = list.length
+      ? list.map((l, i) => `<li><span>${esc(l)}</span><button class="btn btn-quiet" type="button" data-lesson="${i}">Forget</button></li>`).join('')
+      : '<li class="hint">No lessons yet. Add one here, or from the box under a finished run.</li>';
+  }
+  async function loadMemory() {
+    const [ins, les] = await Promise.all([tryApi('instructions'), tryApi('lessons')]);
+    if (ins) $('instrFiles').textContent = ins.files.length
+      ? `Every step reads ${ins.files.map(f => f.name).join(' and ')} from your project.`
+      : 'No AGENTS.md in your project. Add one with your build, test and style rules, and every step will follow it. CLAUDE.md and .cursorrules work too.';
+    if (les) renderLessons(les.lessons);
   }
 
   function money(cur, v) {
@@ -334,7 +408,7 @@
         if (e.runId !== S.runId) {
           if (!e.task) break;
           S.runId = e.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
-          S.run = { id: e.runId, task: e.task, state: e.state, steps: [] };
+          S.run = { id: e.runId, task: e.task, state: e.state, steps: [], mode: e.mode };
           $('activity').innerHTML = '';
           showScan();
         }
@@ -351,7 +425,7 @@
         break;
       case 'plan':
         if (e.runId !== S.runId) break;
-        for (const s of e.steps) S.steps.set(s.id, { ...(S.steps.get(s.id) || {}), ...s });
+        S.steps = new Map(e.steps.map(s => [s.id, { ...(S.steps.get(s.id) || {}), ...s }]));
         if (S.planner) setModel(S.planner, 'resident');
         renderSteps();
         break;
@@ -396,6 +470,16 @@
       case 'repair':
         Scan.spark(e.model);
         activity('a-repair', `<b>${e.fixed ? 'Auto-fixed' : 'Asked to retry'}</b> ${esc(e.model)}: ${esc(e.error)}`);
+        break;
+      case 'plan-review':
+        if (e.runId !== S.runId) break;
+        renderPlanReview(e.steps);
+        activity('a-note', '<b>Plan ready</b> Check it and start when you’re happy.');
+        break;
+      case 'answer':
+        if (e.runId !== S.runId || !S.run) break;
+        S.run.answer = e.text;
+        renderRun();
         break;
       case 'receipt':
         if (e.runId !== S.runId || !S.run) break;
@@ -445,7 +529,7 @@
         activity(e.ok ? 'a-pass' : 'a-fail', `<b>Check ${e.ok ? 'passed' : 'failed'}</b> ${esc(e.command)}${e.ok ? '' : '<br>' + esc(e.output.slice(-300))}`);
         break;
       case 'note':
-        activity('a-note', `<b>Note</b> ${esc(e.text)}`);
+        activity(e.from === 'you' ? 'a-you' : 'a-note', `<b>${e.from === 'you' ? 'You' : 'Note'}</b> ${esc(e.text)}`);
         break;
       case 'log':
         if (e.level !== 'info') activity('a-error', `<b>${esc(e.level)}</b> ${esc(e.text)}`);
@@ -544,6 +628,7 @@
       $('tVisual').checked = t.visual !== false;
       $('tPick').checked = t.pick === 'you';
       loadDesign();
+      loadMemory();
       $('oTSize').textContent = $('tSize').value;
       const n = S.state.replayable_tasks || 0;
       $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
@@ -625,17 +710,63 @@
   function wire() {
     $('promptForm').addEventListener('submit', async ev => {
       ev.preventDefault();
-      if (S.run && ACTIVE.includes(S.run.state)) { await api('stopRun', S.runId); return; }
       const task = $('task').value.trim();
-      if (!task) { toast('Describe what you want built first.'); $('task').focus(); return; }
+      if (S.run && ACTIVE.includes(S.run.state)) {
+        if (!task) { toast('Write a message for the run first.'); $('task').focus(); return; }
+        const ok = await tryApi('say', S.runId, task);
+        if (ok) $('task').value = '';
+        return;
+      }
+      if (!task) { toast(S.pmode === 'ask' ? 'Write your question first.' : 'Describe what you want built first.'); $('task').focus(); return; }
+      const prevId = S.runId;
       S.runId = null;
-      const r = await api('startRun', task);
+      const r = S.pmode === 'follow'
+        ? await tryApi('followUp', prevId, task)
+        : await tryApi('startRun', task, { mode: S.pmode, review: S.pmode === 'build' && $('reviewPlan').checked });
+      if (!r) { S.runId = prevId; return; }
       S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
-      S.run = { id: r.runId, task, state: 'planning', steps: [] };
+      S.run = { id: r.runId, task, state: 'planning', steps: [], mode: S.pmode === 'ask' ? 'ask' : 'build' };
+      S.pmode = S.pmode === 'ask' ? 'ask' : 'build';
       $('activity').innerHTML = '';
       $('task').value = '';
       showScan();
       renderRun();
+    });
+    $('stopBtn').addEventListener('click', () => api('stopRun', S.runId));
+    document.querySelectorAll('[data-pmode]').forEach(b => b.addEventListener('click', () => { S.pmode = b.dataset.pmode; renderComposer(); $('task').focus(); }));
+    $('prAdd').addEventListener('click', () => { $('prSteps').insertAdjacentHTML('beforeend', planRow()); $('prSteps').lastElementChild.querySelector('textarea').focus(); });
+    $('prSteps').addEventListener('click', ev => { const b = ev.target.closest('[data-pr-remove]'); if (b) b.closest('li').remove(); });
+    $('prStart').addEventListener('click', async () => {
+      const steps = editedPlan();
+      if (!steps.length) { toast('Keep at least one step, or stop the run.'); return; }
+      await tryApi('approvePlan', S.runId, steps);
+      $('planReview').hidden = true;
+    });
+    $('prReplan').addEventListener('click', async () => {
+      const notes = $('prNotes').value.trim();
+      if (!notes) { toast('Write what the planner should change first.'); $('prNotes').focus(); return; }
+      await tryApi('replan', S.runId, notes);
+      $('planReview').hidden = true;
+    });
+    $('teachForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const t = $('teachText').value.trim();
+      if (!t) return;
+      const r = await tryApi('addLesson', t);
+      if (r) { $('teachText').value = ''; toast('Remembered. Every step in this project will follow it.'); if (!$('improve').hidden) renderLessons(r.lessons); }
+    });
+    $('lessonForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const t = $('lessonText').value.trim();
+      if (!t) return;
+      const r = await tryApi('addLesson', t);
+      if (r) { $('lessonText').value = ''; renderLessons(r.lessons); }
+    });
+    $('lessons').addEventListener('click', async ev => {
+      const b = ev.target.closest('[data-lesson]');
+      if (!b) return;
+      const r = await tryApi('removeLesson', +b.dataset.lesson);
+      if (r) renderLessons(r.lessons);
     });
     $('task').addEventListener('keydown', ev => {
       if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) $('promptForm').requestSubmit();
@@ -752,6 +883,7 @@
     $('mergeBtn').addEventListener('click', async () => {
       const r = await api('merge', S.runId);
       toast(r.message);
+      if (r.ok !== false && S.run) { S.run.closed = true; renderComposer(); }
     });
     $('undoBtn').addEventListener('click', async () => {
       const r = await api('undo', S.runId);
@@ -760,6 +892,8 @@
     });
     $('discardBtn').addEventListener('click', async () => {
       await api('discard', S.runId);
+      if (S.run) S.run.closed = true;
+      renderComposer();
       toast('Run discarded. Its branch and worktree are gone.');
       showScan();
     });

@@ -115,6 +115,8 @@ fn plan(prompt: &str) -> String {
         .to_string();
     }
     let ui = is_ui_task(prompt);
+    // Plan review: honour "skip the changelog".
+    let skip_log = Regex::new(r"(?is)person reviewing the plan said:.*(skip|drop|no|without).*changelog").unwrap().is_match(prompt);
     let mut steps = vec![
         json!({"id": "s1", "kind": "reason", "goal": "Look at the project and decide where the new code goes", "files": [], "depends_on": []}),
         if ui {
@@ -125,6 +127,9 @@ fn plan(prompt: &str) -> String {
         json!({"id": "s3", "kind": "code", "goal": "Write a test for the main module", "files": ["lobe-demo/main_test.rs"], "depends_on": ["s2"]}),
         json!({"id": "s4", "kind": "fast", "goal": "Write a short changelog entry", "files": ["lobe-demo/CHANGELOG.md"], "depends_on": ["s2"]}),
     ];
+    if skip_log {
+        steps.retain(|s| s["kind"] != "fast");
+    }
     if Regex::new(r"(?i)screenshot|mockup|image").unwrap().is_match(prompt) {
         steps.insert(1, json!({"id": "v1", "kind": "vision", "goal": "Read the screenshot and list the UI elements to build", "files": [], "depends_on": []}));
     }
@@ -148,6 +153,9 @@ fn act(system: &str, last_user: &str, turn: usize, model: &str) -> String {
     if is_reason {
         if turn == 1 {
             return json!({"tool": "run_command", "args": {"command": "git status --short"}}).to_string();
+        }
+        if goal.starts_with("Answer the question") {
+            return json!({"tool": "finish", "args": {"summary": "The demo code lives in lobe-demo/: main.rs holds lobe_demo(), which builds the greeting, and main_test.rs tests it. Nothing else in the project calls it yet."}}).to_string();
         }
         return json!({"tool": "finish", "args": {"summary": format!("Decided: new code goes in lobe-demo/. ({goal})")}}).to_string();
     }

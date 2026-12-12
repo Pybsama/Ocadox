@@ -24,6 +24,10 @@ const MAX_STEPS: usize = 8;
 pub async fn execute(engine: Arc<Engine>, run: Arc<Run>) {
     let r = run_inner(&engine, &run).await;
     finish(&engine, &run, r.is_ok());
+    // A question leaves nothing to merge.
+    if run.mode == "ask" {
+        run.sandbox.discard().await;
+    }
     match r {
         Ok(()) => set_state(&engine, &run, "done", None),
         Err(e) if e.downcast_ref::<Stopped>().is_some() => {
@@ -43,9 +47,16 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
     let map = tokio::task::spawn_blocking(move || repomap::build(&root, 6000)).await?;
     run.board.lock().unwrap().repo_map = map;
 
+    if run.mode == "ask" {
+        return answer(engine, run).await;
+    }
+
     set_state(engine, run, "planning", None);
     let steps = plan(engine, run, &run.task).await?;
     add_steps(engine, run, steps, None);
+    if run.review {
+        review_plan(engine, run).await?;
+    }
 
     let retries = engine.cfg.read().unwrap().checker.max_retries;
     loop {
@@ -68,6 +79,119 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
     }
     run.sandbox.checkpoint("lobe: final changes").await;
     Ok(())
+}
+
+/// Ask mode: one reasoning step that reads the project and answers. No edits,
+/// no checks, nothing to merge.
+async fn answer(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
+    set_state(engine, run, "running", None);
+    let step = Step {
+        id: "a1".into(),
+        kind: "reason".into(),
+        goal: "Answer the question in the task. Read whatever you need, but change no files. Call finish with the complete answer as the summary, written for the person who asked.".into(),
+        files: vec![],
+        depends_on: vec![],
+        status: "waiting".into(),
+        model: None,
+        adapter: None,
+        reason: None,
+        summary: None,
+        checkpoint: None,
+    };
+    add_steps(engine, run, vec![step], None);
+    run_steps(engine, run).await?;
+    let s = run.board.lock().unwrap().step("a1").cloned();
+    match s {
+        Some(s) if s.status == "done" => {
+            engine.bus.emit(json!({"type": "answer", "runId": run.id, "model": s.model, "text": s.summary.unwrap_or_default()}));
+            Ok(())
+        }
+        Some(s) => bail!("{}", s.summary.unwrap_or_else(|| "The question couldn't be answered.".into())),
+        None => bail!("The question couldn't be answered."),
+    }
+}
+
+/// Wait for you to approve, edit or send back the plan.
+async fn review_plan(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
+    loop {
+        *run.plan_answer.lock().unwrap() = None;
+        set_state(engine, run, "review", Some("The plan is ready for you to check".into()));
+        let steps = run.board.lock().unwrap().steps.clone();
+        engine.bus.emit(json!({"type": "plan-review", "runId": run.id, "steps": steps}));
+        let ans = loop {
+            run.check_stopped()?;
+            if let Some(a) = run.plan_answer.lock().unwrap().take() {
+                break a;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        };
+        if ans["action"] == "replan" {
+            let feedback = ans["feedback"].as_str().unwrap_or("").trim().to_string();
+            set_state(engine, run, "planning", Some("Replanning with your notes".into()));
+            run.board.lock().unwrap().steps.clear();
+            let steps = plan(engine, run, &format!("{}\n\nYou planned this before and the person reviewing the plan said:\n{feedback}\nMake a new plan that takes this into account.", run.task)).await?;
+            add_steps(engine, run, steps, None);
+            continue;
+        }
+        if let Some(edited) = ans["steps"].as_array() {
+            apply_edits(engine, run, edited);
+        }
+        engine.bus.emit(json!({"type": "note", "runId": run.id, "text": "You approved the plan.", "from": "you"}));
+        return Ok(());
+    }
+}
+
+/// Your edits to the plan: [{id?, goal, kind?, files?}] in the order you want.
+/// Steps you removed are dropped; steps without an id are new.
+fn apply_edits(engine: &Engine, run: &Run, edited: &[Value]) {
+    let mut b = run.board.lock().unwrap();
+    let old = b.steps.clone();
+    let mut out: Vec<Step> = vec![];
+    let mut n = 0;
+    for e in edited {
+        let goal = e["goal"].as_str().unwrap_or("").trim().to_string();
+        if goal.is_empty() {
+            continue;
+        }
+        let kind = e["kind"].as_str().filter(|k| SKILLS.contains(k) && *k != "plan").map(String::from);
+        let files: Option<Vec<String>> = e["files"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect());
+        let mut s = match e["id"].as_str().and_then(|id| old.iter().find(|s| s.id == id)) {
+            Some(s) => s.clone(),
+            None => {
+                n += 1;
+                Step {
+                    id: format!("u{n}"),
+                    kind: "code".into(),
+                    goal: goal.clone(),
+                    files: vec![],
+                    depends_on: out.last().map(|p| vec![p.id.clone()]).unwrap_or_default(),
+                    status: "waiting".into(),
+                    model: None,
+                    adapter: None,
+                    reason: None,
+                    summary: None,
+                    checkpoint: None,
+                }
+            }
+        };
+        s.goal = goal;
+        if let Some(k) = kind {
+            s.kind = k;
+        }
+        if let Some(f) = files {
+            s.files = f;
+        }
+        out.push(s);
+    }
+    if out.is_empty() {
+        return;
+    }
+    let ids: Vec<String> = out.iter().map(|s| s.id.clone()).collect();
+    for s in &mut out {
+        s.depends_on.retain(|d| ids.contains(d));
+    }
+    b.steps = out;
+    engine.bus.emit(json!({"type": "plan", "runId": run.id, "steps": b.steps}));
 }
 
 async fn plan(engine: &Arc<Engine>, run: &Arc<Run>, prompt: &str) -> Result<Vec<Step>> {
@@ -96,7 +220,10 @@ async fn plan(engine: &Arc<Engine>, run: &Arc<Run>, prompt: &str) -> Result<Vec<
     );
     let mut user = {
         let b = run.board.lock().unwrap();
-        let mut u = format!("{prompt}\n\nProject outline:\n{}", if b.repo_map.is_empty() { "(empty project)" } else { &b.repo_map });
+        let mut u = format!("{}{prompt}\n\nProject outline:\n{}", crate::context::block(engine, &[]), if b.repo_map.is_empty() { "(empty project)" } else { &b.repo_map });
+        if !b.messages.is_empty() {
+            u.push_str(&format!("\n\nThe person also said, during the run:\n- {}", b.messages.join("\n- ")));
+        }
         if !b.steps.is_empty() {
             u.push_str(&format!("\n\nWhat has been done so far:\n{}", b.brief("")));
         }
@@ -391,7 +518,7 @@ fn finish(engine: &Engine, run: &Run, ok: bool) {
     }
 
     // Log finished tasks so `lobe bench mine` and the night shift can replay them.
-    if ok {
+    if ok && run.mode == "build" {
         if let Some(base) = run.sandbox.base() {
             let b = run.board.lock().unwrap();
             engine.ledger.task(&json!({

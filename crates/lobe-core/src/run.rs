@@ -37,6 +37,14 @@ pub struct Run {
     pub look_scores: Mutex<std::collections::BTreeMap<String, f64>>,
     /// Your pick in a visual tournament you're judging: (step id, attempt index).
     pub pick: Mutex<Option<(String, usize)>>,
+    /// "build" (plan, edit, check) or "ask" (answer a question, change nothing).
+    pub mode: String,
+    /// Stop after planning so you can edit or approve the plan.
+    pub review: bool,
+    /// Your answer to the plan review: {"action": "approve"|"replan", ...}.
+    pub plan_answer: Mutex<Option<Value>>,
+    /// Where the task came from, when not typed: "follow-up", "issue #12", "schedule: nightly lint".
+    pub source: Option<String>,
 }
 
 #[derive(Debug)]
@@ -73,6 +81,10 @@ impl Run {
             checks: None,
             look_scores: Mutex::new(Default::default()),
             pick: Mutex::new(None),
+            mode: "build".into(),
+            review: false,
+            plan_answer: Mutex::new(None),
+            source: None,
         }
     }
 
@@ -88,7 +100,7 @@ impl Run {
     }
 
     pub fn active(&self) -> bool {
-        matches!(self.state().as_str(), "planning" | "running" | "checking")
+        matches!(self.state().as_str(), "planning" | "running" | "checking" | "review" | "queued")
     }
 
     pub fn summary(&self) -> Value {
@@ -105,6 +117,10 @@ impl Run {
             "started": self.started,
             "receipt": *self.receipt.lock().unwrap(),
             "look_scores": *self.look_scores.lock().unwrap(),
+            "mode": self.mode,
+            "review": self.review,
+            "source": self.source,
+            "messages": b.messages,
         })
     }
 }

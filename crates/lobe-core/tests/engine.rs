@@ -342,3 +342,69 @@ async fn design_brief_and_visual_tournament_you_pick() {
     assert!(page.contains("#7fe0c8"), "the coder followed the brief's accent");
     assert!(!run.look_scores.lock().unwrap().is_empty(), "the page got a look score");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plan_review_instructions_ask_and_follow_up() {
+    let ws = tmp_repo();
+    std::fs::write(std::path::Path::new(&ws).join("AGENTS.md"), "Run tests with: make test-zebra\n").unwrap();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}})), true);
+    e.call("addLesson", vec![json!("Use four spaces, never tabs")]).await.unwrap();
+
+    // Review: send the plan back once, then approve an edited version.
+    let run = e.start_run_opts("add a greeting module", lobe_core::engine::RunOpts { review: true, ..Default::default() }).unwrap();
+    let wait_state = |r: Arc<Run>, st: &'static str| async move {
+        for _ in 0..600 {
+            if r.state() == st {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never reached {st}, stuck in {}", r.state());
+    };
+    wait_state(run.clone(), "review").await;
+    assert_eq!(run.board.lock().unwrap().steps.len(), 4);
+    e.call("replan", vec![json!(run.id), json!("skip the changelog step")]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_state(run.clone(), "review").await;
+    assert_eq!(run.board.lock().unwrap().steps.len(), 3, "the planner dropped the changelog step");
+    let steps: Vec<Value> = run.board.lock().unwrap().steps.iter().map(|s| json!({"id": s.id, "goal": s.goal, "kind": s.kind, "files": s.files})).collect();
+    let mut edited = steps.clone();
+    edited[1]["goal"] = json!("Write the main module with a friendly greeting");
+    edited.remove(2);
+    e.call("approvePlan", vec![json!(run.id), json!(edited)]).await.unwrap();
+    wait_done(&run).await;
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+    let goals: Vec<String> = run.board.lock().unwrap().steps.iter().map(|s| s.goal.clone()).collect();
+    assert_eq!(goals.len(), 2);
+    assert!(goals[1].contains("friendly greeting"));
+
+    // Every step saw AGENTS.md and the lesson.
+    let dir = std::path::Path::new(&ws).join(".lobe/transcripts").join(&run.id);
+    let t = std::fs::read_to_string(dir.join("s2.json")).unwrap();
+    assert!(t.contains("make test-zebra") && t.contains("four spaces"), "instructions and lessons reach the prompt");
+
+    // Follow up: continues the branch, diff shows both runs' work.
+    let next = e.follow_up(&run, "also add a README for the module").await.unwrap();
+    wait_done(&next).await;
+    assert_eq!(next.state(), "done", "{:?}", next.error.lock().unwrap());
+    let diff = next.sandbox.diff().await;
+    assert!(diff.contains("lobe-demo/main.rs"), "the first run's changes are still in the diff");
+    assert!(e.runs.lock().unwrap().iter().all(|r| r.id != run.id), "the old run is retired");
+
+    // Ask: an answer, no task logged, nothing left to merge.
+    let tasks_before = std::fs::read_to_string(std::path::Path::new(&ws).join(".lobe/tasks.jsonl")).unwrap_or_default().lines().count();
+    let mut rx = e.bus.subscribe();
+    let q = e.start_run_opts("where does the greeting code live?", lobe_core::engine::RunOpts { mode: Some("ask".into()), ..Default::default() }).unwrap();
+    wait_done(&q).await;
+    assert_eq!(q.state(), "done");
+    let mut answer = None;
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "answer" {
+            answer = ev["text"].as_str().map(String::from);
+        }
+    }
+    assert!(answer.unwrap().contains("lobe-demo/"));
+    let tasks_after = std::fs::read_to_string(std::path::Path::new(&ws).join(".lobe/tasks.jsonl")).unwrap_or_default().lines().count();
+    assert_eq!(tasks_before, tasks_after, "questions aren't logged as replayable tasks");
+    assert!(!q.sandbox.is_worktree(), "the question's worktree is cleaned up");
+}

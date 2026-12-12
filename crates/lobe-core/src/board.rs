@@ -39,6 +39,8 @@ pub struct Board {
     /// In plan order.
     pub steps: Vec<Step>,
     pub notes: Vec<String>,
+    /// Things you said to the run while it worked. Every later step sees them.
+    pub messages: Vec<String>,
     pub last_failure: Option<String>,
     pub repo_map: String,
     bus: Bus,
@@ -46,7 +48,7 @@ pub struct Board {
 
 impl Board {
     pub fn new(run_id: String, task: String, bus: Bus) -> Self {
-        Self { run_id, task, steps: vec![], notes: vec![], last_failure: None, repo_map: String::new(), bus }
+        Self { run_id, task, steps: vec![], notes: vec![], messages: vec![], last_failure: None, repo_map: String::new(), bus }
     }
 
     pub fn note(&mut self, text: &str) -> String {
@@ -88,6 +90,9 @@ impl Board {
         if !self.notes.is_empty() {
             let start = self.notes.len().saturating_sub(12);
             out.push_str(&format!("\nNotes from earlier steps:\n- {}\n", self.notes[start..].join("\n- ")));
+        }
+        if !self.messages.is_empty() {
+            out.push_str(&format!("\nMessages from the person you work for, sent during this run (they override the plan where they disagree):\n- {}\n", self.messages.join("\n- ")));
         }
         if let Some(f) = &self.last_failure {
             out.push_str(&format!("\nThe last check failed with:\n{f}\n"));
