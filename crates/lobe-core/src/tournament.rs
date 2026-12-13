@@ -7,6 +7,13 @@
 //! fast-forwarded into the run and the rest are thrown away. Wins and losses
 //! are recorded, which is exactly the kind of paired example the night shift
 //! learns from.
+//!
+//! Best-of-N is the same thing for a whole task: in agent mode with
+//! `attempts` above 1, the agent's step is attempted that many times, by your
+//! coding models in turn (a model used again gets more variety), each in its
+//! own copy. It stops at the first attempt that passes your checks, unless
+//! you ask it to try them all. With one model it still works: the attempts
+//! just differ by sampling.
 
 use crate::board::Step;
 use crate::engine::Engine;
@@ -25,6 +32,9 @@ pub struct Outcome {
 /// Should this step be a tournament? Needs the run's own worktree and at
 /// least two models that can do the work; otherwise the step runs normally.
 pub fn wanted(engine: &Engine, run: &Run, step: &Step) -> bool {
+    if best_of(run, step) {
+        return run.sandbox.is_worktree();
+    }
     let t = engine.cfg.read().unwrap().tournament.clone();
     t.enabled
         && t.size >= 2
@@ -35,28 +45,59 @@ pub fn wanted(engine: &Engine, run: &Run, step: &Step) -> bool {
         && engine.router.ranked(&step.kind).len() >= 2
 }
 
+/// Is this step a best-of-N attempt at a whole task?
+pub fn best_of(run: &Run, step: &Step) -> bool {
+    run.style == "agent" && run.attempts > 1 && step.kind == "code"
+}
+
 pub async fn run(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) -> Result<Outcome> {
-    let size = engine.cfg.read().unwrap().tournament.size;
-    let mut entrants: Vec<(String, Option<String>)> = vec![];
+    let whole = best_of(run, step);
+    let size = if whole { run.attempts as usize } else { engine.cfg.read().unwrap().tournament.size };
+    // (model, adapter, temperature)
+    let mut entrants: Vec<(String, Option<String>, Option<f64>)> = vec![];
     if let (Some(m), a) = (step.model.clone(), step.adapter.clone()) {
-        entrants.push((m, a));
+        entrants.push((m, a, None));
     }
-    for c in engine.router.ranked(&step.kind) {
+    // A pinned model (a custom agent's, or yours) keeps the task: only it repeats.
+    let pinned = run.pins.contains_key(&step.kind);
+    let mut pool: Vec<(String, Option<String>)> = entrants.iter().map(|e| (e.0.clone(), e.1.clone())).collect();
+    if !pinned {
+        for c in engine.router.ranked(&step.kind) {
+            if !pool.iter().any(|e| e.0 == c.0) {
+                pool.push(c);
+            }
+        }
+    }
+    for c in pool.iter() {
         if entrants.len() >= size {
             break;
         }
         if !entrants.iter().any(|e| e.0 == c.0) {
-            entrants.push(c);
+            entrants.push((c.0.clone(), c.1.clone(), None));
+        }
+    }
+    if whole {
+        // More attempts than models: go round again, with more variety each time.
+        let mut round = 1;
+        while entrants.len() < size && !pool.is_empty() {
+            for c in &pool {
+                if entrants.len() >= size {
+                    break;
+                }
+                entrants.push((c.0.clone(), c.1.clone(), Some((0.2 + 0.25 * round as f64).min(0.95))));
+            }
+            round += 1;
         }
     }
     if entrants.len() < 2 {
         bail!("Only one model can do {} steps right now, so there's no one to compete with.", step.kind);
     }
-    engine.bus.emit(json!({"type": "tournament", "runId": run.id, "stepId": step.id, "state": "start", "models": entrants.iter().map(|e| e.0.clone()).collect::<Vec<_>>()}));
+    let stop_on_pass = whole && engine.cfg.read().unwrap().attempts_stop_on_pass;
+    engine.bus.emit(json!({"type": "tournament", "runId": run.id, "stepId": step.id, "state": "start", "best_of": whole, "models": entrants.iter().map(|e| e.0.clone()).collect::<Vec<_>>()}));
 
     let checks = run.checks.clone().unwrap_or_else(|| engine.cfg.read().unwrap().checker.commands.clone());
     let mut entries: Vec<(Arc<Run>, Step, Value)> = vec![];
-    for (i, (model, adapter)) in entrants.iter().enumerate() {
+    for (i, (model, adapter, temperature)) in entrants.iter().enumerate() {
         run.check_stopped()?;
         let sandbox = run.sandbox.child(&format!("{}-t{}", step.id, i + 1)).await?;
         let mut child = Run::new(run.id.clone(), run.task.clone(), sandbox, engine.bus.clone(), run.is_replay);
@@ -74,7 +115,9 @@ pub async fn run(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) -> Result<Ou
         s.id = format!("{}-t{}", step.id, i + 1);
         s.model = Some(model.clone());
         s.adapter = adapter.clone();
-        engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": s.id, "kind": s.kind, "model": model, "reason": format!("Tournament entrant {} of {}", i + 1, entrants.len()), "candidates": []}));
+        s.temperature = *temperature;
+        let label = if whole { format!("Attempt {} of {}", i + 1, entrants.len()) } else { format!("Tournament entrant {} of {}", i + 1, entrants.len()) };
+        engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": s.id, "kind": s.kind, "model": model, "reason": label, "candidates": []}));
 
         let worked = match engine.scheduler.acquire(model, adapter.as_deref()).await {
             Ok(()) => {
@@ -105,7 +148,12 @@ pub async fn run(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) -> Result<Ou
         let (added, removed) = child.sandbox.churn().await;
         let entry = json!({"n": i + 1, "model": model, "finished": finished, "passed": passed, "added": added, "removed": removed, "summary": summary});
         engine.bus.emit(json!({"type": "tournament", "runId": run.id, "stepId": step.id, "state": "entry", "entry": entry}));
+        let passed_now = entry["passed"] == true;
         entries.push((child, s, entry));
+        if stop_on_pass && passed_now && i + 1 < entrants.len() {
+            engine.bus.emit(json!({"type": "note", "runId": run.id, "text": format!("Attempt {} passed the checks, so the other {} weren't needed.", i + 1, entrants.len() - i - 1)}));
+            break;
+        }
     }
 
     // UI steps: look at every page and pick the best-looking one.
@@ -152,7 +200,8 @@ pub async fn run(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) -> Result<Ou
         }
     }
     engine.bus.emit(json!({"type": "tournament", "runId": run.id, "stepId": step.id, "state": "winner", "model": s.model, "why": why}));
-    let out = Outcome { model: s.model.clone().unwrap_or_default(), adapter: s.adapter.clone(), summary: format!("{} (won the tournament: {why})", entry["summary"].as_str().unwrap_or("")) };
+    let won = if whole { format!("best of {} attempts: {why}", entries.len()) } else { format!("won the tournament: {why}") };
+    let out = Outcome { model: s.model.clone().unwrap_or_default(), adapter: s.adapter.clone(), summary: format!("{} ({won})", entry["summary"].as_str().unwrap_or("")) };
     cleanup(&entries).await;
     Ok(out)
 }

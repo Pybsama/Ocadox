@@ -26,7 +26,7 @@ pub fn save(engine: &Engine, run: &Run) {
     let b = run.board.lock().unwrap();
     let v = json!({
         "id": run.id, "task": run.task, "state": run.state(), "error": *run.error.lock().unwrap(),
-        "mode": run.mode, "style": run.style, "agent": run.agent, "source": run.source, "started": run.started,
+        "mode": run.mode, "style": run.style, "agent": run.agent, "attempts": run.attempts, "source": run.source, "started": run.started,
         "receipt": *run.receipt.lock().unwrap(), "answer": *run.answer.lock().unwrap(),
         "steps": b.steps, "notes": b.notes, "messages": b.messages,
         "look_scores": *run.look_scores.lock().unwrap(),
@@ -69,6 +69,7 @@ pub fn restore(engine: &Arc<Engine>) -> usize {
         run.mode = v["mode"].as_str().unwrap_or("build").to_string();
         run.style = v["style"].as_str().unwrap_or("steps").to_string();
         run.agent = v["agent"].as_str().map(String::from);
+        run.attempts = v["attempts"].as_u64().unwrap_or(1) as u32;
         run.source = v["source"].as_str().map(String::from);
         run.started = v["started"].as_f64().unwrap_or(0.0);
         let mut state = v["state"].as_str().unwrap_or("stopped").to_string();

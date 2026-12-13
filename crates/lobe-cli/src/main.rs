@@ -135,6 +135,7 @@ async fn real_main() -> Result<()> {
                 model: a.flags.get("model").cloned(),
                 minutes: a.flags.get("minutes").and_then(|m| m.parse().ok()).unwrap_or(15),
                 fresh: a.flags.contains_key("fresh"),
+                attempts: a.flags.get("attempts").and_then(|n| n.parse().ok()).unwrap_or(1),
             };
             println!("Aider's polyglot benchmark: {}. Two tries each; the agent never sees the tests. Stop any time; run the same command again to carry on.\n", o.languages.join(", "));
             let report = lobe_core::benchmark::run(&engine, &root, &o, |r, i, n| {
@@ -158,6 +159,16 @@ async fn real_main() -> Result<()> {
             } else {
                 println!("{}", color("2", "That's part of the benchmark. Only a full run (all 6 languages, no --limit) compares directly with the published scores."));
             }
+        }
+        "skills" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            for k in lobe_core::skills::list(&engine) {
+                println!("  {:<20} {}", color("1", &k.name), k.description);
+                let files = k.files();
+                println!("  {:<20} {}", "", color("2", &format!("{}{}", k.source, if files.is_empty() { String::new() } else { format!(", {} more file(s)", files.len()) })));
+            }
+            println!("{}", color("2", "Add one: a folder with a SKILL.md in .lobe/skills/ (this project) or ~/.lobe/skills/ (every project). OpenCode and Claude skill folders work too."));
         }
         "agents" => {
             let cfg = load_cfg(&a)?;
@@ -630,8 +641,9 @@ async fn real_main() -> Result<()> {
   lobe bench share [--send]       your leaderboard as a LocalBench CSV and a submission (no task text or code)
   lobe board-server [--port=7890] [--data=leaderboard.jsonl]   host a shared leaderboard
   lobe report [--tasks]           one file to attach to a bug report (no keys, no task text unless --tasks)
-  lobe benchmark polyglot [--languages=rust,python] [--limit=N] [--model=id] [--fresh]
+  lobe benchmark polyglot [--languages=rust,python] [--limit=N] [--model=id] [--attempts=N] [--fresh]
                                   Aider's 225-exercise benchmark, to compare with published frontier scores
+  lobe skills                     know-how agents load when a task matches (SKILL.md folders)
   lobe agents                     your custom agents (use one: start a task with @name, or --agent=name)
   lobe lsp                        which language servers agents can use for lookups
   lobe init [--preset=3090]       create lobe.config.json here
@@ -643,7 +655,10 @@ async fn real_main() -> Result<()> {
                                   (no tasks yet, or --practice: 5 built-in tasks with hidden tests)
   lobe pull [--only=a,b] [--yes]  download missing Ollama models
   lobe night [export]             run the night shift now (or just export training data)
-  lobe run \"task\" [--yes]         run a task in the terminal (--review: check the plan first)
+  lobe run \"task\" [--yes]         run a task in the terminal: one agent works until the tests pass
+                                  --plan: the brain plans steps first (--review: check the plan)
+                                  --attempts=N: try the whole task N times; your tests pick
+                                  --agent=name: one of your custom agents (or start with @name)
   lobe ask \"question\"             answer a question about the project, change nothing
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
   lobe issue <n> [--pr]           work on a GitHub issue; --pr opens a pull request when it's done
@@ -680,6 +695,7 @@ async fn run(a: &Args) -> Result<()> {
         // --plan: the brain plans steps first. Default: the agent (or default_style in the config).
         style: if a.flags.contains_key("plan") || a.flags.contains_key("review") { Some("steps".into()) } else { a.flags.get("style").cloned() },
         agent: a.flags.get("agent").cloned(),
+        attempts: a.flags.get("attempts").and_then(|n| n.parse().ok()),
         review: a.flags.contains_key("review") && !yes,
         ..Default::default()
     };

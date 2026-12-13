@@ -107,7 +107,7 @@ pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &M
     let native = engine.native_tools(&model);
     // What a custom agent may use; built-in helpers only look.
     let allowed: Vec<String> = match &custom {
-        Some(a) => ["read", "glob", "grep", "lookup", "find_code", "docs", "edit", "write", "shell", "browser", "note"].iter().filter(|t| a.allows(t)).map(|t| t.to_string()).collect(),
+        Some(a) => ["read", "glob", "grep", "lookup", "find_code", "docs", "skill", "edit", "write", "shell", "browser", "note"].iter().filter(|t| a.allows(t)).map(|t| t.to_string()).collect(),
         None => READ_ONLY.iter().map(|t| t.to_string()).collect(),
     };
     let turns = custom.as_ref().and_then(|a| a.steps).map(|s| s as usize).unwrap_or(HELPER_TURNS).clamp(2, 40);
@@ -150,7 +150,7 @@ pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &M
 }
 
 /// Tools a subagent may use: they only look.
-const READ_ONLY: &[&str] = &["read", "glob", "grep", "lookup", "find_code", "docs"];
+const READ_ONLY: &[&str] = &["read", "glob", "grep", "lookup", "find_code", "docs", "skill"];
 const HELPER_TURNS: usize = 8;
 
 /// The helper's loop: tool calls (only the allowed ones) until it answers in words.
@@ -161,7 +161,7 @@ async fn look_around(engine: &Engine, run: &Arc<Run>, model: &crate::config::Mod
         run.check_stopped()?;
         let last = turn + 1 == turns;
         let tools = (native && !last).then(|| defs.clone());
-        let r = engine.chat_streaming_tools(model, messages, None, tools, &run.id, "helper").await?;
+        let r = engine.chat_streaming_tools(model, messages, None, tools, None, &run.id, "helper").await?;
         if r.tool_calls.is_empty() {
             return Ok(r.text);
         }

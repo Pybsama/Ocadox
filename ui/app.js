@@ -256,6 +256,7 @@
     $('promptOpts').hidden = active;
     $('reviewWrap').hidden = S.pmode !== 'plan';
     $('agentWrap').hidden = !(S.agents || []).some(a => a.mode !== 'subagent') || S.pmode !== 'build';
+    $('attemptsWrap').hidden = S.pmode !== 'build';
     $('stopBtn').hidden = !active;
     $('runBtn').textContent = active ? 'Send' : S.pmode === 'ask' ? 'Ask' : S.pmode === 'follow' ? 'Follow up' : 'Start run';
     $('task').placeholder = active
@@ -701,7 +702,7 @@
       case 'tournament': {
         if (e.runId !== S.runId) break;
         const t = S.tourneys[e.stepId] || (S.tourneys[e.stepId] = { models: [], entries: [] });
-        if (e.state === 'start') { t.models = e.models; activity('a-route', `<b>Tournament for ${esc(e.stepId)}</b> ${esc(e.models.join(' vs '))}`); }
+        if (e.state === 'start') { t.models = e.models; activity('a-route', e.best_of ? `<b>Best of ${e.models.length}</b> attempts by ${esc(e.models.join(', '))}` : `<b>Tournament for ${esc(e.stepId)}</b> ${esc(e.models.join(' vs '))}`); }
         if (e.state === 'entry') t.entries.push(e.entry);
         if (e.state === 'pages') {
           Object.assign(t, { pages: e.pages, choose: e.choose, suggested: e.suggested, reviewer: e.reviewer, reviewWhy: e.why });
@@ -756,6 +757,9 @@
         $('updateBtn').hidden = false;
         $('updateBtn').textContent = `Update to ${e.version}`;
         $('updateBtn').title = e.notes || `You have ${e.current}.`;
+        break;
+      case 'skill':
+        if (e.runId === S.runId) activity('a-note', `<b>Loaded the ${esc(e.name)} skill</b>${e.file ? ` (${esc(e.file)})` : ''}`);
         break;
       case 'benchmark':
         onBenchmark(e);
@@ -897,7 +901,7 @@
       $('oTSize').textContent = $('tSize').value;
       const n = S.state.replayable_tasks || 0;
       $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
-      loadNight(); loadCompare(); loadAgents(); loadBenchmark();
+      loadNight(); loadCompare(); loadAgents(); loadSkills(); loadBenchmark();
       api('benchLatest').then(r => { if (r) renderBoard(r); });
       $('improveClose').focus();
     } else {
@@ -1064,6 +1068,11 @@
     if (e.phase === 'error') { pgRunning(false); $('pgProgress').textContent = e.error; }
   }
 
+  async function loadSkills() {
+    const list = await api('skills').catch(() => []);
+    $('skillList').innerHTML = list.map(k => `<li><b>${esc(k.name)}</b> ${esc(k.description)}<span class="hint"> ${esc(k.source)}${k.files.length ? `, ${k.files.length} more file${k.files.length === 1 ? '' : 's'}` : ''}</span></li>`).join('');
+  }
+
   async function loadAgents() {
     const list = await api('agents').catch(() => []);
     S.agents = list;
@@ -1135,7 +1144,7 @@
         : gp ? await tryApi('reviewPr', gp[1])
         : S.pmode === 'follow'
         ? await tryApi('followUp', prevId, task)
-        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', agent: S.pmode === 'build' ? $('agentPick').value : '', review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
+        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', agent: S.pmode === 'build' ? $('agentPick').value : '', attempts: S.pmode === 'build' ? +$('attemptsPick').value : 1, review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
       if (!r) { S.runId = prevId; return; }
       S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
       S.run = { id: r.runId, task: r.task || task, state: 'planning', steps: [], mode: gp || S.pmode === 'ask' ? 'ask' : 'build', source: gi ? 'issue' : gp ? `pr #${gp[1]}` : undefined };
@@ -1261,12 +1270,17 @@
       const languages = [...document.querySelectorAll('#pgLangs input:checked')].map(i => i.value);
       if (!languages.length) { toast('Pick at least one language you have installed.'); return; }
       const limit = $('pgLimit').value ? +$('pgLimit').value : null;
-      const r = await tryApi('benchmarkStart', { languages, limit, model: $('pgModel').value, fresh: $('pgFresh').checked });
+      const r = await tryApi('benchmarkStart', { languages, limit, model: $('pgModel').value, attempts: +$('pgAttempts').value, fresh: $('pgFresh').checked });
       if (r) { pgRunning(true); $('pgFresh').checked = false; }
     });
     $('pgStop').addEventListener('click', async () => {
       await tryApi('benchmarkStop');
       $('pgProgress').textContent = 'Stopping after the exercise that is running…';
+    });
+    $('skillForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const r = await tryApi('saveSkill', $('skName').value, $('skDesc').value, $('skBody').value, $('skEverywhere').checked);
+      if (r) { toast('Saved. Agents will load it when a task matches.'); $('skillForm').reset(); loadSkills(); }
     });
     $('agentForm').addEventListener('submit', async ev => {
       ev.preventDefault();

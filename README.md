@@ -211,6 +211,25 @@ Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, o
 
 Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
 
+### Best of N
+
+Local attempts cost electricity, not money, so Lobe can try a whole task several times and keep the one that passes your tests. Pick *Best of 3* or *Best of 5* by the task box, run `lobe run --attempts=5 "..."`, or set `"attempts"` in the config. Each attempt works in its own copy of the project, by your coding models in turn; when there are more attempts than models, they go round again with more variety. It stops at the first attempt that passes the checks (`"attempts_stop_on_pass": false` tries them all and keeps the smallest passing change). Without checks, the reasoning model judges the attempts. It helps most on tasks with good tests, where it's the strongest way to make up for smaller models; `lobe benchmark polyglot --attempts=5` measures how much. In the benchmark the agent never sees the tests, so a judge picks between attempts there, as Aider's rules need.
+
+### Skills
+
+Skills are know-how that agents load when a task needs it. Each is a folder with a `SKILL.md`: a name and a one-line "when to use it" at the top, then instructions, plus any other files the instructions point to (templates, examples, checklists). Agents see every skill's one line and load the rest with the `skill` tool only when the task matches, so a long list costs almost nothing.
+
+```markdown
+---
+name: releases
+description: Use when making a release or changing the version number
+---
+1. Update the version in Cargo.toml and src-tauri/tauri.conf.json.
+2. Add the changes to CHANGELOG.md (see template.md in this folder).
+```
+
+Put them in `.lobe/skills/<name>/` for one project or `~/.lobe/skills/<name>/` for all of them, or use *New skill* in the Improve drawer. It's the same format OpenCode and Claude use, so skills in `.opencode/skills`, `.claude/skills` and `.agents/skills` work as they are. Five come built in, written for what small models get wrong: **debugging**, **writing-tests**, **ui-pages**, **safe-refactor** and **small-model-habits**. A skill with the same name replaces one. `lobe skills` lists them.
+
 ### Custom agents
 
 Make your own agent with its own instructions, model and tools, in a markdown file. It's the same format as [OpenCode's agents](https://opencode.ai/docs/agents/), so OpenCode agent files work as they are. Put them in `.lobe/agents/<name>.md` (or `.opencode/agent/`), or use *New agent* in the Improve drawer:
@@ -242,6 +261,7 @@ Agents work with the same kind of tools as [OpenCode](https://github.com/sst/ope
 | `glob` | Files by pattern, newest first |
 | `grep` | Lines matching a regex (or `literal` text), filtered by `include`, as `path:line: text` |
 | `todowrite` | The agent's own to-do list, shown in the app |
+| `skill` | Load a skill's instructions (or one of its files) when the task matches |
 | `subagent` | Hand a question to another of your models, which can read and search before it answers |
 | `lookup`, `find_code`, `docs`, `browser`, `note` | Language-server lookups, search by meaning, library docs at your versions, a real browser, notes for other steps |
 
@@ -603,6 +623,7 @@ crates/lobe-core/        The engine (library)
   src/leaderboard.rs     Sharing and pooling leaderboard results
   src/benchmark.rs       Aider's polyglot benchmark, run Aider's way
   src/agents.rs          Custom agents (OpenCode's file format)
+  src/skills.rs          Skills (SKILL.md folders) and the built-in ones
   src/lsp.rs             Language-server client for the lookup tool
   src/terminal.rs        The terminal pane
   src/report.rs          lobe report

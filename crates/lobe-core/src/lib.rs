@@ -54,6 +54,7 @@ pub mod search;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod setup;
+pub mod skills;
 pub mod specialist;
 pub mod symbols;
 pub mod terminal;

@@ -1098,3 +1098,67 @@ async fn custom_agents_run_tasks_and_help_others() {
     let t = lobe_core::agents::get(&e, "tester").unwrap();
     assert!(!t.allows("shell") && t.allows("write") && t.subagent() && !t.primary());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn best_of_n_tries_the_whole_task_and_stops_at_a_pass() {
+    let ws = tmp_repo();
+    // A check that passes, so the first attempt wins and the rest aren't needed.
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": ["true"]}})), true);
+    e.start();
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_opts("add a greeting module", lobe_core::engine::RunOpts { style: Some("agent".into()), attempts: Some(4), ..Default::default() }).unwrap();
+    assert_eq!(run.attempts, 4);
+    let mut start = Value::Null;
+    let mut entries = 0;
+    let mut skipped = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(90);
+    while (run.active() || run.receipt.lock().unwrap().is_none()) && std::time::Instant::now() < deadline {
+        if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+            if ev["type"] == "tournament" && ev["state"] == "start" {
+                start = ev.clone();
+            }
+            if ev["type"] == "tournament" && ev["state"] == "entry" {
+                entries += 1;
+            }
+            if ev["type"] == "note" && ev["text"].as_str().unwrap_or("").contains("weren't needed") {
+                skipped = true;
+            }
+        }
+    }
+    assert_eq!(start["best_of"], true, "{start}");
+    assert_eq!(start["models"].as_array().unwrap().len(), 4, "more attempts than coding models: they repeat");
+    assert_eq!(entries, 1, "stopped at the first pass");
+    assert!(skipped);
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+    let summary = run.board.lock().unwrap().steps[0].summary.clone().unwrap_or_default();
+    assert!(summary.contains("best of 1 attempts") || summary.contains("best of"), "{summary}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skills_are_listed_loaded_and_saved() {
+    let ws = tmp_repo();
+    let d = std::path::Path::new(&ws).join(".claude/skills/releases");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("SKILL.md"), "---\nname: releases\ndescription: Use when making a release\n---\nBump the version, then tag.\nSee checklist.md.").unwrap();
+    std::fs::write(d.join("checklist.md"), "- [ ] changelog").unwrap();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}})), true);
+    e.start();
+    let names: Vec<String> = e.call("skills", vec![]).await.unwrap().as_array().unwrap().iter().map(|k| k["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names[0], "releases", "project skills first: {names:?}");
+    assert!(names.contains(&"debugging".to_string()));
+    let run = e.start_run_opts("add a greeting module", Default::default()).unwrap();
+    wait_done(&run).await;
+    let mut a = serde_json::Map::new();
+    a.insert("name".into(), json!("releases"));
+    let (ok, body) = lobe_core::tools::call(&e, &run, &[], "skill", &a, None).await;
+    assert!(ok && body.contains("Bump the version") && body.contains("checklist.md"), "{body}");
+    a.insert("file".into(), json!("checklist.md"));
+    let (ok, f) = lobe_core::tools::call(&e, &run, &[], "skill", &a, None).await;
+    assert!(ok && f.contains("changelog"));
+    a.insert("file".into(), json!("../../../etc/passwd"));
+    assert!(!lobe_core::tools::call(&e, &run, &[], "skill", &a, None).await.0, "stays inside the skill's folder");
+    // Agents see the menu.
+    assert!(lobe_core::skills::menu(&e).contains("- releases: Use when making a release"));
+    e.call("saveSkill", vec![json!("Deploys"), json!("Use when deploying"), json!("Run make deploy.")]).await.unwrap();
+    assert!(lobe_core::skills::get(&e, "deploys").is_some());
+}

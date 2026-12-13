@@ -43,6 +43,8 @@ pub struct Run {
     pub style: String,
     /// A custom agent doing this run (see agents.rs).
     pub agent: Option<String>,
+    /// Best-of-N: how many attempts at the whole task (agent mode).
+    pub attempts: u32,
     /// Stop after planning so you can edit or approve the plan.
     pub review: bool,
     /// Your answer to the plan review: {"action": "approve"|"replan", ...}.
@@ -94,6 +96,7 @@ impl Run {
             mode: "build".into(),
             style: "steps".into(),
             agent: None,
+            attempts: 1,
             review: false,
             plan_answer: Mutex::new(None),
             source: None,
@@ -135,6 +138,7 @@ impl Run {
             "mode": self.mode,
             "style": self.style,
             "agent": self.agent,
+            "attempts": self.attempts,
             "review": self.review,
             "source": self.source,
             "messages": b.messages,

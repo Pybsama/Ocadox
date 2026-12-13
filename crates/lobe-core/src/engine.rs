@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
 ];
 
 /// How to start a run.
@@ -55,6 +55,8 @@ pub struct RunOpts {
     pub style: Option<String>,
     /// A custom agent by name (or start the task with "@name").
     pub agent: Option<String>,
+    /// Best-of-N attempts at the whole task; None uses the config's `attempts`.
+    pub attempts: Option<u32>,
 }
 
 impl RunOpts {
@@ -72,7 +74,7 @@ impl RunOpts {
                 (bytes.len() <= 8_000_000).then(|| (i["name"].as_str().unwrap_or("image.png").to_string(), bytes))
             })
             .collect();
-        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, style: v["style"].as_str().map(String::from), agent: v["agent"].as_str().filter(|a| !a.is_empty()).map(String::from), ..Default::default() }
+        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, style: v["style"].as_str().map(String::from), agent: v["agent"].as_str().filter(|a| !a.is_empty()).map(String::from), attempts: v["attempts"].as_u64().map(|n| n as u32), ..Default::default() }
     }
 }
 
@@ -261,7 +263,7 @@ impl Engine {
     }
 
     pub async fn chat_streaming(&self, model: &ModelSpec, messages: &[Value], schema: Option<Value>, run_id: &str, step_id: &str) -> Result<ChatResult> {
-        self.chat_streaming_tools(model, messages, schema, None, run_id, step_id).await
+        self.chat_streaming_tools(model, messages, schema, None, None, run_id, step_id).await
     }
 
     /// Whether to offer this model native tool calls: on unless its config says
@@ -275,7 +277,8 @@ impl Engine {
         self.no_native_tools.lock().unwrap().insert(model_id.to_string());
     }
 
-    pub async fn chat_streaming_tools(&self, model: &ModelSpec, messages: &[Value], schema: Option<Value>, tools: Option<Value>, run_id: &str, step_id: &str) -> Result<ChatResult> {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn chat_streaming_tools(&self, model: &ModelSpec, messages: &[Value], schema: Option<Value>, tools: Option<Value>, temperature: Option<f64>, run_id: &str, step_id: &str) -> Result<ChatResult> {
         let bus = self.bus.clone();
         let run_id_owned = run_id.to_string();
         let (run_id, step_id, mid) = (run_id.to_string(), step_id.to_string(), model.id.clone());
@@ -283,7 +286,7 @@ impl Engine {
             bus.emit(json!({"type": "token", "runId": run_id, "stepId": step_id, "model": mid, "text": t}));
         });
         let doubt = self.cfg.read().unwrap().doubt.enabled;
-        let r = self.chat(model, messages, ChatOpts { schema, tools, on_token: Some(on_token), logprobs: doubt, ..Default::default() }).await;
+        let r = self.chat(model, messages, ChatOpts { schema, tools, temperature, on_token: Some(on_token), logprobs: doubt, ..Default::default() }).await;
         if let (Ok(res), Some(run)) = (&r, self.runs.lock().unwrap().iter().find(|x| x.id == run_id_owned).cloned()) {
             run.tokens_in.fetch_add(crate::budget::tokens(messages) as u64, Ordering::SeqCst);
             run.tokens_out.fetch_add(res.tokens, Ordering::SeqCst);
@@ -611,13 +614,18 @@ impl Engine {
             }
             // Accept changes one at a time (from the editor): staged in your
             // project, and the run stays open for the rest.
+            "skills" => Ok(json!(crate::skills::list(self).iter().map(|k| k.to_json()).collect::<Vec<_>>())),
+            "saveSkill" => {
+                let path = crate::skills::save(self, &s(0), &s(1), &s(2), args.get(3).and_then(Value::as_bool).unwrap_or(false))?;
+                Ok(json!({"path": path}))
+            }
             "benchmarkStatus" => Ok(crate::benchmark::status(self).await),
             "benchmarkStart" => {
                 let o = args.first().cloned().unwrap_or(json!({}));
                 let languages: Vec<String> = o["languages"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| crate::benchmark::LANGUAGES.iter().map(|l| l.to_string()).collect());
                 crate::benchmark::start(
                     self,
-                    crate::benchmark::Options { languages, limit: o["limit"].as_u64().map(|n| n as usize), model: o["model"].as_str().filter(|m| !m.is_empty()).map(String::from), minutes: o["minutes"].as_u64().unwrap_or(15), fresh: o["fresh"].as_bool().unwrap_or(false) },
+                    crate::benchmark::Options { languages, limit: o["limit"].as_u64().map(|n| n as usize), model: o["model"].as_str().filter(|m| !m.is_empty()).map(String::from), minutes: o["minutes"].as_u64().unwrap_or(15), fresh: o["fresh"].as_bool().unwrap_or(false), attempts: o["attempts"].as_u64().unwrap_or(1) as u32 },
                 )?;
                 Ok(json!({"started": true}))
             }
@@ -936,7 +944,7 @@ impl Engine {
     }
 
     pub fn start_run_opts(self: &Arc<Self>, task: &str, opts: RunOpts) -> Result<Arc<Run>> {
-        let RunOpts { base, replay, mut pins, checks, mut mode, review, keep_base, unattended, source, images, mut style, agent } = opts;
+        let RunOpts { base, replay, mut pins, checks, mut mode, review, keep_base, unattended, source, images, mut style, agent, attempts } = opts;
         // A custom agent, named or @mentioned at the start of the task.
         let (agent, task_text) = match agent.and_then(|a| crate::agents::get(self, &a)) {
             Some(a) => (Some(a), task.to_string()),
@@ -1008,6 +1016,7 @@ impl Engine {
         run.source = source;
         run.attachments = attachments;
         run.agent = agent.as_ref().map(|a| a.name.clone());
+        run.attempts = attempts.unwrap_or_else(|| self.cfg.read().unwrap().attempts).clamp(1, 10);
         let run = Arc::new(run);
         self.runs.lock().unwrap().push(run.clone());
         self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "style": run.style, "source": run.source}));

@@ -476,6 +476,11 @@ pub struct Config {
     /// tests and calling your other models as helpers) or "steps" (the brain
     /// plans steps first and routes each to a model).
     pub default_style: String,
+    /// Best-of-N: how many times agent mode attempts a whole task (different
+    /// models, in separate copies); your checks pick the result. 1 = once.
+    pub attempts: u32,
+    /// With several attempts: stop at the first one that passes the checks.
+    pub attempts_stop_on_pass: bool,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -510,6 +515,8 @@ impl Default for Config {
             machines: vec![],
             leaderboard_url: String::new(),
             default_style: "agent".into(),
+            attempts: 1,
+            attempts_stop_on_pass: true,
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
             mcp: vec![],

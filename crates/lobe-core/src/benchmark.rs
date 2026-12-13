@@ -247,7 +247,7 @@ async fn git(dir: &Path, args: &[&str]) {
 }
 
 /// One attempt by Lobe's agent in `work`; its changes are kept in the folder.
-async fn attempt(engine: &Arc<Engine>, work: &Path, prompt: &str, pins: &BTreeMap<String, String>, minutes: u64) -> Result<Value> {
+async fn attempt(engine: &Arc<Engine>, work: &Path, prompt: &str, pins: &BTreeMap<String, String>, minutes: u64, attempts: u32) -> Result<Value> {
     let mut cfg = engine.cfg.read().unwrap().clone();
     let scores = cfg.state_dir().join("scores.json");
     cfg.workspace = work.to_string_lossy().into();
@@ -260,8 +260,8 @@ async fn attempt(engine: &Arc<Engine>, work: &Path, prompt: &str, pins: &BTreeMa
     let e = Engine::new(cfg, engine.demo);
     e.start();
     e.refresh_availability().await;
-    let run = e.start_run_opts(prompt, RunOpts { replay: true, checks: Some(vec![]), pins: pins.clone(), style: Some("agent".into()), ..Default::default() })?;
-    let deadline = Instant::now() + Duration::from_secs(minutes * 60);
+    let run = e.start_run_opts(prompt, RunOpts { replay: true, checks: Some(vec![]), pins: pins.clone(), style: Some("agent".into()), attempts: Some(attempts), ..Default::default() })?;
+    let deadline = Instant::now() + Duration::from_secs(minutes * 60 * attempts.max(1) as u64);
     while run.receipt.lock().unwrap().is_none() || run.active() {
         if Instant::now() > deadline {
             run.stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -277,7 +277,7 @@ async fn attempt(engine: &Arc<Engine>, work: &Path, prompt: &str, pins: &BTreeMa
 }
 
 /// Run one exercise: up to two tries, graded by its real tests.
-pub async fn one(engine: &Arc<Engine>, ex: &Exercise, pins: &BTreeMap<String, String>, minutes: u64, npm: Option<&Path>) -> Value {
+pub async fn one(engine: &Arc<Engine>, ex: &Exercise, pins: &BTreeMap<String, String>, minutes: u64, npm: Option<&Path>, best_of: u32) -> Value {
     let started = Instant::now();
     let work = match prepare(ex) {
         Ok(w) => w,
@@ -296,7 +296,7 @@ pub async fn one(engine: &Arc<Engine>, ex: &Exercise, pins: &BTreeMap<String, St
     let mut attempts = vec![];
     let mut last_error = String::new();
     for _ in 0..TRIES {
-        let a = attempt(engine, &work, &prompt, pins, minutes).await.unwrap_or_else(|e| json!({"error": e.to_string()}));
+        let a = attempt(engine, &work, &prompt, pins, minutes, best_of).await.unwrap_or_else(|e| json!({"error": e.to_string()}));
         attempts.push(a);
         match grade(ex, &work, npm).await {
             Ok(None) => {
@@ -360,6 +360,9 @@ pub struct Options {
     pub model: Option<String>,
     pub minutes: u64,
     pub fresh: bool,
+    /// Best-of-N per try. The agent can't see the tests, so with no checks a
+    /// judge model picks between attempts: the tests stay hidden, as Aider's rules need.
+    pub attempts: u32,
 }
 
 /// The whole benchmark, writing results as it goes; reruns pick up where it stopped.
@@ -395,7 +398,7 @@ pub async fn run(engine: &Arc<Engine>, root: &Path, o: &Options, progress: impl 
         if done.iter().any(|d| d["key"] == ex.key().as_str()) {
             continue;
         }
-        let r = one(engine, ex, &pins, o.minutes, npm.as_deref()).await;
+        let r = one(engine, ex, &pins, o.minutes, npm.as_deref(), o.attempts).await;
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
             let _ = writeln!(f, "{r}");
@@ -411,7 +414,7 @@ pub async fn run(engine: &Arc<Engine>, root: &Path, o: &Options, progress: impl 
         "benchmark": "aider-polyglot", "at": crate::now_secs() as u64, "summary": summary,
         "gpu": hw["gpu"]["name"], "vram_gb": hw["gpu"]["vram_total_gb"],
         "models": engine.cfg.read().unwrap().models.iter().filter(|m| m.enabled).map(|m| m.model.clone()).collect::<Vec<_>>(),
-        "pinned": o.model, "complete": mine.len() == 225,
+        "pinned": o.model, "attempts": o.attempts, "complete": mine.len() == 225,
     });
     std::fs::write(dir.join("polyglot-latest.json"), serde_json::to_string_pretty(&report)?)?;
     Ok(report)

@@ -91,7 +91,7 @@ You are the {} agent. Your instructions:
         }
 
         let reply = match engine
-            .chat_streaming_tools(&model, &messages, (!native).then(|| schema.clone()), native.then(|| defs.clone()), &run.id, &step.id)
+            .chat_streaming_tools(&model, &messages, (!native).then(|| schema.clone()), native.then(|| defs.clone()), step.temperature.or(agent.as_ref().and_then(|a| a.temperature)), &run.id, &step.id)
             .await
         {
             Ok(r) => r,
@@ -312,10 +312,11 @@ fn first_message(engine: &Engine, run: &Run, step: &Step, vision: bool) -> Value
     let checking = if cmds.is_empty() { String::new() } else { format!("Check your work with: {} (run it any time; Lobe runs it again when you call finish).\n", cmds.join(" && ")) };
     let helpers = crate::helpers::available(engine, step.model.as_deref().unwrap_or(""));
     let helpers = if helpers.is_empty() { String::new() } else { format!("Teammates you can ask with the subagent tool:\n{helpers}\n") };
+    let skills = crate::skills::menu(engine);
     let text = {
         let b = run.board.lock().unwrap();
         format!(
-            "Your role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n{checking}{helpers}\n{}{design}{}\nStart on step {}.",
+            "Your role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n{checking}{helpers}{skills}\n{}{design}{}\nStart on step {}.",
             step.kind,
             step.goal,
             if step.files.is_empty() { "none named".to_string() } else { step.files.join(", ") },

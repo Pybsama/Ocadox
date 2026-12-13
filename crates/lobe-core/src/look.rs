@@ -371,6 +371,7 @@ pub async fn look_and_fix(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) {
             status: "working".into(),
             model: step.model.clone(),
             adapter: step.adapter.clone(),
+            temperature: step.temperature,
             reason: Some("Visual fix by the step's own coder".into()),
             summary: None,
             checkpoint: None,

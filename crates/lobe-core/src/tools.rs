@@ -78,6 +78,12 @@ const BUILTIN: &[Def] = &[
         example: r#"{"agent": "reason", "description": "why login fails", "prompt": "Why does the login test get a 302?", "files": ["src/auth.py"]}"#,
     },
     Def {
+        name: "skill",
+        description: "Load a skill's instructions when the task matches its description (the list is in your task). Skills hold know-how for a kind of work: how to debug, write tests, build UI, refactor safely, and whatever this project has added. Use file to open one of the skill's other files.",
+        params: || obj(json!({"name": {"type": "string", "description": "The skill's name"}, "file": {"type": "string", "description": "One of the skill's other files, if its instructions point to one"}}), &["name"]),
+        example: r#"{"name": "debugging"}"#,
+    },
+    Def {
         name: "lookup",
         description: "Ask the language server about a symbol in a file: its definition, every reference, its type, or implementations. More exact than grep when names repeat.",
         params: || obj(json!({"symbol": {"type": "string"}, "path": {"type": "string", "description": "A file where the symbol appears"}, "line": {"type": "integer", "description": "Line where it appears, if you know it"}, "what": {"type": "string", "enum": ["definition", "references", "type", "implementations"]}}), &["symbol", "path"]),
@@ -268,6 +274,13 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
         "find_code" => Ok(crate::search::find_text(engine, &root, &s("query")).await),
         "subagent" => Box::pin(crate::helpers::ask(engine, run, caller, args)).await.map_err(|e| e.to_string()),
         "todowrite" => Ok(todowrite(engine, run, args)),
+        "skill" => {
+            let r = crate::skills::load(engine, &s("name"), &s("file")).map_err(|e| e.to_string());
+            if r.is_ok() {
+                engine.bus.emit(json!({"type": "skill", "runId": run.id, "name": s("name"), "file": s("file")}));
+            }
+            r
+        }
         "lookup" => {
             let what = Some(s("what")).filter(|w| !w.is_empty()).unwrap_or_else(|| "definition".into());
             let line = n("line").map(|l| l as usize);
