@@ -1891,7 +1891,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lobe-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "lobe-core",
@@ -1904,7 +1904,7 @@ dependencies = [
 
 [[package]]
 name = "lobe-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1917,7 +1917,7 @@ dependencies = [
 
 [[package]]
 name = "lobe-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",

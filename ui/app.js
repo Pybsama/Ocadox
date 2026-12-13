@@ -1144,7 +1144,7 @@
         : gp ? await tryApi('reviewPr', gp[1])
         : S.pmode === 'follow'
         ? await tryApi('followUp', prevId, task)
-        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', agent: S.pmode === 'build' ? $('agentPick').value : '', attempts: S.pmode === 'build' ? +$('attemptsPick').value : 1, review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
+        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', agent: S.pmode === 'build' ? $('agentPick').value : '', attempts: S.pmode === 'build' && +$('attemptsPick').value ? +$('attemptsPick').value : undefined, review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
       if (!r) { S.runId = prevId; return; }
       S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
       S.run = { id: r.runId, task: r.task || task, state: 'planning', steps: [], mode: gp || S.pmode === 'ask' ? 'ask' : 'build', source: gi ? 'issue' : gp ? `pr #${gp[1]}` : undefined };

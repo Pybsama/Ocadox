@@ -11,6 +11,7 @@ pub mod backends;
 pub mod bench;
 pub mod benchmark;
 pub mod board;
+pub mod checks;
 pub mod browser;
 pub mod budget;
 pub mod cluster;

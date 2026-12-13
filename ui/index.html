@@ -491,7 +491,7 @@
             <button type="button" role="radio" data-pmode="follow" aria-checked="false" id="followMode" hidden>Follow up</button>
           </div>
           <label class="check" id="reviewWrap" hidden><input type="checkbox" id="reviewPlan"> Check the plan before it starts</label>
-          <label class="agent-pick" id="attemptsWrap" title="Try the whole task several times, with different models; your tests pick the result"><span class="visually-hidden">Attempts</span><select id="attemptsPick"><option value="1">1 attempt</option><option value="3">Best of 3</option><option value="5">Best of 5</option></select></label>
+          <label class="agent-pick" id="attemptsWrap" title="Try the whole task several times, with different models; your tests pick the result. Automatic tries again with another model only when the first attempt fails the tests."><span class="visually-hidden">Attempts</span><select id="attemptsPick"><option value="0" selected>Automatic</option><option value="1">1 attempt</option><option value="3">Best of 3</option><option value="5">Best of 5</option></select></label>
           <label class="agent-pick" id="agentWrap" hidden><span class="visually-hidden">Agent</span><select id="agentPick" title="Run this task with one of your custom agents (or start the task with @name)"><option value="">Default agent</option></select></label>
         </div>
       </div>

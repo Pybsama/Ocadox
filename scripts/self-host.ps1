@@ -55,6 +55,31 @@ try {
     # Write UTF-8 without a byte-order mark (Set-Content -Encoding utf8 adds one in Windows PowerShell).
     $json = $cfg | ConvertTo-Json -Depth 32
     [IO.File]::WriteAllText((Join-Path (Get-Location) "lobe.config.json"), $json, (New-Object Text.UTF8Encoding $false))
+
+    # Ollama: flash attention and 8-bit context memory (half the memory per token,
+    # which Lobe's model sizes assume), and models stay loaded between tasks.
+    $want = [ordered]@{ OLLAMA_FLASH_ATTENTION = "1"; OLLAMA_KV_CACHE_TYPE = "q8_0"; OLLAMA_KEEP_ALIVE = "30m" }
+    $changed = $false
+    foreach ($k in $want.Keys) {
+        if ([Environment]::GetEnvironmentVariable($k, "User") -ne $want[$k]) {
+            [Environment]::SetEnvironmentVariable($k, $want[$k], "User")
+            $changed = $true
+        }
+        # Programs started from here (Ollama, below) see them straight away.
+        Set-Item "env:$k" $want[$k]
+    }
+    if ($changed) {
+        Write-Host "Set Ollama to use flash attention and 8-bit context memory, so models fit with room to work."
+        $running = Get-Process -Name "ollama app", "ollama" -ErrorAction SilentlyContinue
+        if ($running) {
+            Write-Host "Restarting Ollama so it uses them..."
+            $running | Stop-Process -Force
+            Start-Sleep -Seconds 2
+            $app = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
+            if (Test-Path $app) { Start-Process $app } else { Write-Host "Start Ollama again so it uses the new settings." }
+        }
+    }
+
     Write-Host ""
     Write-Host "Ready. Lobe works on: $Dev"
     Write-Host "Checks after each attempt: cargo check -p lobe-core, cargo test -p lobe-core --lib"

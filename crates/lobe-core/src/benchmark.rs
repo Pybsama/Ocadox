@@ -253,6 +253,8 @@ async fn attempt(engine: &Arc<Engine>, work: &Path, prompt: &str, pins: &BTreeMa
     cfg.workspace = work.to_string_lossy().into();
     cfg.path = None;
     cfg.checker.commands = vec![];
+    // The tests are hidden from the model on purpose; don't let it find others.
+    cfg.checker.detect = false;
     if scores.is_file() {
         let _ = std::fs::create_dir_all(cfg.state_dir());
         let _ = std::fs::copy(&scores, cfg.state_dir().join("scores.json"));

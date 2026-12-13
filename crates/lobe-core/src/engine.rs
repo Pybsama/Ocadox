@@ -1000,6 +1000,12 @@ impl Engine {
             );
             task = &with_images;
         }
+        // No checks given or configured: use the project's own tests.
+        let checks = checks.or_else(|| {
+            let c = self.cfg.read().unwrap();
+            (c.checker.commands.is_empty() && c.checker.detect).then(|| crate::checks::detect(std::path::Path::new(&c.workspace))).filter(|d| !d.is_empty())
+        });
+        let has_checks = checks.as_ref().is_some_and(|c| !c.is_empty()) || !self.cfg.read().unwrap().checker.commands.is_empty();
         let id = format!("{}-{:04x}", chrono_like_stamp(), rand::random::<u16>());
         let mut sandbox = Sandbox::new(self.cfg.clone(), self.governor.clone(), self.approvals.clone(), self.bus.clone(), id.clone());
         sandbox.start_at = base;
@@ -1016,7 +1022,9 @@ impl Engine {
         run.source = source;
         run.attachments = attachments;
         run.agent = agent.as_ref().map(|a| a.name.clone());
-        run.attempts = attempts.unwrap_or_else(|| self.cfg.read().unwrap().attempts).clamp(1, 10);
+        // The default extra attempts need checks to choose between them; an
+        // explicit number is used as given (a judge picks when there are no checks).
+        run.attempts = attempts.unwrap_or_else(|| if has_checks { self.cfg.read().unwrap().attempts } else { 1 }).clamp(1, 10);
         let run = Arc::new(run);
         self.runs.lock().unwrap().push(run.clone());
         self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "style": run.style, "source": run.source}));

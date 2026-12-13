@@ -211,9 +211,13 @@ Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, o
 
 Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
 
-### Best of N
+### Checks
 
-Local attempts cost electricity, not money, so Lobe can try a whole task several times and keep the one that passes your tests. Pick *Best of 3* or *Best of 5* by the task box, run `lobe run --attempts=5 "..."`, or set `"attempts"` in the config. Each attempt works in its own copy of the project, by your coding models in turn; when there are more attempts than models, they go round again with more variety. It stops at the first attempt that passes the checks (`"attempts_stop_on_pass": false` tries them all and keeps the smallest passing change). Without checks, the reasoning model judges the attempts. It helps most on tasks with good tests, where it's the strongest way to make up for smaller models; `lobe benchmark polyglot --attempts=5` measures how much. In the benchmark the agent never sees the tests, so a judge picks between attempts there, as Aider's rules need.
+Lobe makes agents prove their work: a task isn't done until the project's checks pass. With no `checker.commands` in the config, it uses the project's own tests, found from its files: `cargo test`, `npm test` (or pnpm, yarn, bun), `pytest`, `go test ./...`, `composer test`, Gradle or Maven, `deno test`, or a Makefile's `test` target. A folder with a Rust crate and a web app gets both. Set `checker.commands` to use your own (faster ones help: they run after every attempt), or `"checker": {"detect": false}` to turn this off.
+
+## Best of N
+
+Local attempts cost electricity, not money, so Lobe can try a whole task several times and keep the one that passes your tests. By default (*Automatic* by the task box) a task gets a second attempt, by another model, only when the first fails its checks. Pick *Best of 3* or *Best of 5*, run `lobe run --attempts=5 "..."`, or set `"attempts"` in the config. Each attempt works in its own copy of the project, by your coding models in turn; when there are more attempts than models, they go round again with more variety. It stops at the first attempt that passes the checks (`"attempts_stop_on_pass": false` tries them all and keeps the smallest passing change). Without checks, the reasoning model judges the attempts. It helps most on tasks with good tests, where it's the strongest way to make up for smaller models; `lobe benchmark polyglot --attempts=5` measures how much. In the benchmark the agent never sees the tests, so a judge picks between attempts there, as Aider's rules need.
 
 ### Skills
 

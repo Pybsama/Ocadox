@@ -123,8 +123,10 @@ fn yes() -> bool {
     true
 }
 
+/// Agents need room: the tool list, instructions and a few files overflow 8K,
+/// and Ollama silently drops the start of the conversation when they do.
 fn default_ctx() -> u64 {
-    8192
+    32_768
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,13 +186,17 @@ impl Default for SandboxSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CheckerSpec {
+    /// Commands that must pass before a task counts as done.
     pub commands: Vec<String>,
     pub max_retries: u32,
+    /// With no commands set, use the project's own tests (cargo test, npm test,
+    /// pytest, go test...), found from its files.
+    pub detect: bool,
 }
 
 impl Default for CheckerSpec {
     fn default() -> Self {
-        Self { commands: vec![], max_retries: 2 }
+        Self { commands: vec![], max_retries: 2, detect: true }
     }
 }
 
@@ -478,6 +484,8 @@ pub struct Config {
     pub default_style: String,
     /// Best-of-N: how many times agent mode attempts a whole task (different
     /// models, in separate copies); your checks pick the result. 1 = once.
+    /// The default is only used when the run has checks; with stop-on-pass, a
+    /// second attempt only happens when the first fails them.
     pub attempts: u32,
     /// With several attempts: stop at the first one that passes the checks.
     pub attempts_stop_on_pass: bool,
@@ -515,7 +523,7 @@ impl Default for Config {
             machines: vec![],
             leaderboard_url: String::new(),
             default_style: "agent".into(),
-            attempts: 1,
+            attempts: 2,
             attempts_stop_on_pass: true,
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
@@ -562,8 +570,33 @@ impl Config {
         cfg.workspace = plain_path(ws_path.canonicalize().unwrap_or(ws_path));
         cfg.path = path;
         cfg.merge_scores();
+        cfg.upgrade_old_contexts();
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Setups written before Lobe 0.3.1 gave the best coding models 8-12K of
+    /// context, too little for agent work. A model still at its old preset value
+    /// gets the new one, if it fits the memory budget. Sizes you chose stay.
+    fn upgrade_old_contexts(&mut self) {
+        const OLD: [(&str, u64); 3] = [("qwen3-coder-30b", 8192), ("qwen3.6-27b-coding", 12_288), ("glm-4.7-flash", 8192)];
+        let preset: serde_json::Value = serde_json::from_str(crate::setup::PRESET).unwrap_or_default();
+        let budget = self.governor.vram_budget_gb;
+        for m in &mut self.models {
+            let Some(&(_, old)) = OLD.iter().find(|(id, _)| *id == m.id) else { continue };
+            let Some(p) = preset["models"].as_array().into_iter().flatten().find(|p| p["id"] == m.id.as_str() && p["model"] == m.model.as_str()) else { continue };
+            if m.ctx != old {
+                continue;
+            }
+            let mut up = m.clone();
+            up.ctx = p["ctx"].as_u64().unwrap_or(old);
+            up.layers = up.layers.or(p["layers"].as_u64());
+            up.kv_heads = up.kv_heads.or(p["kv_heads"].as_u64());
+            up.head_dim = up.head_dim.or(p["head_dim"].as_u64());
+            if up.ctx > old && crate::hw::vram::estimate(&up, None).total <= budget {
+                *m = up;
+            }
+        }
     }
 
     /// No config yet: an empty one for `workspace`, to be written by the setup wizard.
@@ -654,6 +687,21 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_preset_contexts_are_raised_but_your_own_are_kept() {
+        let raw = serde_json::json!({
+            "backends": [{"id": "ollama", "kind": "ollama", "url": "http://127.0.0.1:11434"}],
+            "models": [
+                {"id": "qwen3-coder-30b", "backend": "ollama", "model": "qwen3-coder:30b", "ctx": 8192, "file_gb": 19, "params_b": 30, "kv_bits": 8},
+                {"id": "glm-4.7-flash", "backend": "ollama", "model": "glm-4.7-flash", "ctx": 4096, "file_gb": 19, "params_b": 30, "kv_bits": 8}
+            ]
+        });
+        let c = super::Config::from_json(raw, None, Some(".")).unwrap();
+        assert_eq!(c.models[0].ctx, 32_768);
+        assert_eq!(c.models[0].layers, Some(48));
+        assert_eq!(c.models[1].ctx, 4096);
+    }
+
     #[test]
     fn a_config_saved_with_a_byte_order_mark_loads() {
         let dir = std::env::temp_dir().join(format!("lobe-bom-{}", std::process::id()));

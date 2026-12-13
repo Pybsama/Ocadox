@@ -498,7 +498,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
             Err(e) => {
                 step.status = "failed".into();
                 step.summary = Some(e.to_string());
-                if !engine.cfg.read().unwrap().checker.commands.is_empty() {
+                if run.checks.as_ref().is_some_and(|c| !c.is_empty()) || !engine.cfg.read().unwrap().checker.commands.is_empty() {
                     engine.history.record(&route.model, &step.kind, false);
                 }
             }

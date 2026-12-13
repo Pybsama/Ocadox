@@ -62,6 +62,11 @@ if ! { python3 -c "$set_checks_py" "$checks" || python -c "$set_checks_py" "$che
   exit 1
 fi
 
+if [[ "$(uname -s)" != MINGW* && "$(uname -s)" != MSYS* ]]; then
+  echo "Tip: run \"$lobe tune\" once. It writes the Ollama settings (flash attention, 8-bit context memory)"
+  echo "that Lobe's model sizes assume, with the commands to apply them."
+fi
+
 cat <<MSG
 
 Ready. Lobe works on: $dev

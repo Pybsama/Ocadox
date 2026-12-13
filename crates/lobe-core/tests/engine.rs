@@ -1019,7 +1019,7 @@ async fn agent_mode_works_alone_checks_itself_and_asks_helpers() {
     let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "ask", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": ["test -f lobe-demo/ok"], "max_retries": 1}})), true);
     e.start();
     let mut rx = e.bus.subscribe();
-    let run = e.start_run_opts("add a greeting module", lobe_core::engine::RunOpts { style: Some("agent".into()), ..Default::default() }).unwrap();
+    let run = e.start_run_opts("add a greeting module", lobe_core::engine::RunOpts { style: Some("agent".into()), attempts: Some(1), ..Default::default() }).unwrap();
     assert_eq!(run.style, "agent");
     // Make the check pass partway through, as if the agent had fixed it.
     let mut sent_back = false;
@@ -1049,6 +1049,26 @@ async fn agent_mode_works_alone_checks_itself_and_asks_helpers() {
     let caller = run.board.lock().unwrap().steps[0].model.clone().unwrap();
     let (ok, answer) = lobe_core::tools::call(&e, &run, &[], "ask", &args, Some(&caller)).await;
     assert!(ok && answer.contains("says:") && answer.contains("upper-cased"), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_uses_the_projects_own_tests_when_none_are_set() {
+    let ws = tmp_repo();
+    std::fs::write(std::path::Path::new(&ws).join("Makefile"), "test:\n\ttrue\n").unwrap();
+    let e = Engine::new(demo_cfg(&ws, json!({"look": {"enabled": false}, "checker": {"commands": [], "detect": true}})), true);
+    e.start();
+    let run = e.start_run_opts("add a greeting module", Default::default()).unwrap();
+    assert_eq!(run.checks.as_deref(), Some(&["make test".to_string()][..]));
+    assert_eq!(run.attempts, 2, "with checks, a second attempt is ready if the first fails");
+    wait_done(&run).await;
+
+    // Turned off, or nothing to find: no checks, and one attempt.
+    let e = Engine::new(demo_cfg(&ws, json!({"look": {"enabled": false}, "checker": {"commands": [], "detect": false}})), true);
+    e.start();
+    let run = e.start_run_opts("add a greeting module", Default::default()).unwrap();
+    assert!(run.checks.is_none());
+    assert_eq!(run.attempts, 1);
+    wait_done(&run).await;
 }
 
 #[test]
