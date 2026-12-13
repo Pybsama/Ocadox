@@ -1,0 +1,158 @@
+@font-face { font-family: "Schibsted Grotesk"; src: url("fonts/schibsted-grotesk-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Schibsted Grotesk"; src: url("fonts/schibsted-grotesk-latin-500-normal.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Schibsted Grotesk"; src: url("fonts/schibsted-grotesk-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+
+/* The app's palette: an fMRI viewer's indigo field, bone text, activity in
+   the scanner's hot ramp, idle models in its cold blue. */
+:root {
+  --field: #152048;
+  --deep: #0e1636;
+  --panel: #1a2757;
+  --rule: #2b3a73;
+  --rule-strong: #3d4f92;
+  --bone: #ece6d8;
+  --bone-dim: #a6aed0;
+  --hot-1: #ffe45c;
+  --hot-2: #ff9a2e;
+  --hot-3: #e8412f;
+  --cold: #4fa3e0;
+  --font: "Schibsted Grotesk", system-ui, sans-serif;
+  --code: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+  --measure: 64ch;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--field); color: var(--bone); font: 400 18px/1.6 var(--font); -webkit-font-smoothing: antialiased; }
+a { color: var(--bone); text-decoration-color: var(--hot-2); text-underline-offset: 3px; }
+a:hover { color: var(--hot-1); }
+:focus-visible { outline: 2px solid var(--hot-1); outline-offset: 3px; }
+code { font-family: var(--code); font-size: .88em; background: var(--deep); padding: 1px 6px; border: 1px solid var(--rule); }
+h1, h2, h3 { font-weight: 700; line-height: 1.1; margin: 0; }
+h2 { font-size: clamp(30px, 4vw, 42px); letter-spacing: -.01em; margin-bottom: 20px; }
+h3 { font-size: 19px; margin-bottom: 6px; }
+p { margin: 0 0 14px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.small { font-size: 15px; color: var(--bone-dim); }
+.section-lede { max-width: var(--measure); color: var(--bone-dim); }
+
+.btn { display: inline-block; font: 500 17px var(--font); padding: 12px 22px; border: 1px solid var(--rule-strong); color: var(--bone); text-decoration: none; background: transparent; cursor: pointer; }
+.btn:hover { border-color: var(--bone); color: var(--bone); }
+.btn-hot { background: var(--hot-1); color: #1d1b16; border-color: var(--hot-1); }
+.btn-hot:hover { background: #fff08a; color: #1d1b16; }
+.btn-small { font-size: 14px; padding: 6px 12px; }
+
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 18px clamp(20px, 5vw, 64px); border-bottom: 1px solid var(--rule); }
+.mark { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 24px; text-decoration: none; letter-spacing: -.02em; }
+.bar nav { display: flex; gap: 22px; flex-wrap: wrap; font-size: 16px; }
+.bar nav a { text-decoration: none; color: var(--bone-dim); }
+.bar nav a:hover { color: var(--bone); }
+
+main > section { padding: clamp(56px, 9vw, 112px) clamp(20px, 5vw, 64px); max-width: 1280px; margin: 0 auto; }
+main > section + section { border-top: 1px solid var(--rule); }
+
+/* Hero */
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(32px, 5vw, 72px); align-items: center; }
+.hero h1 { font-size: clamp(46px, 6.4vw, 84px); letter-spacing: -.03em; line-height: .98; margin-bottom: 26px; }
+.lede { font-size: 20px; max-width: 34em; }
+.cta { display: flex; gap: 12px; flex-wrap: wrap; margin: 28px 0 14px; }
+
+/* The routed plan */
+.plan { margin: 0; background: var(--deep); border: 1px solid var(--rule-strong); padding: 22px 24px 18px; }
+.vram { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; font-size: 14px; color: var(--bone-dim); }
+.vram-track { position: relative; height: 10px; background: var(--panel); display: flex; overflow: hidden; }
+.v { display: block; height: 100%; }
+.v-brain { width: 10%; background: var(--cold); }
+.v-reason { width: 0; background: var(--hot-2); }
+.v-code { width: 0; background: var(--hot-1); }
+.v-eyes { width: 0; background: var(--hot-3); }
+.vram-num { white-space: nowrap; }
+.nums { position: relative; display: inline-block; width: 2.4em; height: 1em; vertical-align: baseline; }
+.nums .n { position: absolute; right: 0; bottom: -.2em; opacity: 0; }
+.nums .n4 { opacity: 1; }
+.task { font-size: 17px; margin: 18px 0 14px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+.steps { list-style: none; margin: 0; padding: 0; }
+.st { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--rule); font-size: 16px; }
+.kind { color: var(--bone-dim); font-size: 14px; }
+.who { font-weight: 500; color: var(--cold); text-align: right; white-space: nowrap; }
+.checked { display: flex; align-items: center; gap: 10px; margin: 14px 0 0; font-size: 15px; color: var(--bone-dim); }
+.dot { width: 9px; height: 9px; background: var(--hot-1); border-radius: 50%; }
+
+/* One orchestrated sequence on load: steps arrive, each model lights up while
+   it works, and the VRAM bar loads and unloads models to fit. */
+@media (prefers-reduced-motion: no-preference) {
+  .plan * { animation-duration: 8s; animation-fill-mode: both; animation-timing-function: ease-out; }
+  .task { animation-name: show-0; }
+  .st1 { animation-name: show-1; } .st2 { animation-name: show-2; } .st3 { animation-name: show-3; } .st4 { animation-name: show-4; }
+  .st1 .who { animation-name: work-1; } .st2 .who { animation-name: work-2; } .st3 .who { animation-name: work-3; } .st4 .who { animation-name: work-4; }
+  .checked { animation-name: show-5; }
+  .v-reason { animation-name: load-reason; }
+  .v-code { animation-name: load-code; }
+  .v-eyes { animation-name: load-eyes; }
+  .nums .n1 { animation-name: num-1; } .nums .n2 { animation-name: num-2; } .nums .n3 { animation-name: num-3; } .nums .n4 { animation-name: num-4; }
+}
+@keyframes show-0 { 0%, 3% { opacity: 0; } 8%, 100% { opacity: 1; } }
+@keyframes show-1 { 0%, 12% { opacity: 0; } 15%, 100% { opacity: 1; } }
+@keyframes show-2 { 0%, 14% { opacity: 0; } 17%, 100% { opacity: 1; } }
+@keyframes show-3 { 0%, 16% { opacity: 0; } 19%, 100% { opacity: 1; } }
+@keyframes show-4 { 0%, 18% { opacity: 0; } 21%, 100% { opacity: 1; } }
+@keyframes show-5 { 0%, 88% { opacity: 0; } 92%, 100% { opacity: 1; } }
+@keyframes work-1 { 0%, 22% { color: var(--bone-dim); } 24%, 38% { color: var(--hot-1); } 41%, 100% { color: var(--cold); } }
+@keyframes work-2 { 0%, 40% { color: var(--bone-dim); } 42%, 55% { color: var(--hot-1); } 58%, 100% { color: var(--cold); } }
+@keyframes work-3 { 0%, 56% { color: var(--bone-dim); } 58%, 70% { color: var(--hot-1); } 73%, 100% { color: var(--cold); } }
+@keyframes work-4 { 0%, 70% { color: var(--bone-dim); } 73%, 86% { color: var(--hot-1); } 89%, 100% { color: var(--cold); } }
+@keyframes load-reason { 0%, 22% { width: 0; } 27%, 38% { width: 40%; } 42%, 100% { width: 0; } }
+@keyframes load-code { 0%, 40% { width: 0; } 46%, 100% { width: 64.5%; } }
+@keyframes load-eyes { 0%, 70% { width: 0; } 75%, 100% { width: 22%; } }
+@keyframes num-1 { 0%, 24% { opacity: 1; } 25%, 100% { opacity: 0; } }
+@keyframes num-2 { 0%, 24% { opacity: 0; } 25%, 42% { opacity: 1; } 43%, 100% { opacity: 0; } }
+@keyframes num-3 { 0%, 42% { opacity: 0; } 43%, 72% { opacity: 1; } 73%, 100% { opacity: 0; } }
+@keyframes num-4 { 0%, 72% { opacity: 0; } 73%, 100% { opacity: 1; } }
+
+/* How a run goes: a real sequence, so it's numbered. */
+.flow { list-style: none; counter-reset: s; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; margin: 12px 0 56px; padding: 0; border-top: 2px solid var(--hot-1); }
+.flow li { counter-increment: s; padding: 18px 20px 0 0; }
+.flow li::before { content: counter(s); display: block; font-weight: 700; font-size: 15px; color: var(--hot-1); margin-bottom: 10px; }
+.flow p { font-size: 16px; color: var(--bone-dim); }
+.shot { display: block; width: 100%; height: auto; border: 1px solid var(--rule-strong); }
+
+/* Features: a definition list, two columns, ruled. */
+.features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 56px; margin: 40px 0 0; }
+.features div { padding: 22px 0; border-top: 1px solid var(--rule); }
+.features dt { font-weight: 700; font-size: 20px; margin-bottom: 6px; }
+.features dd { margin: 0; color: var(--bone-dim); max-width: 46ch; }
+
+.measure { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 56px; align-items: start; }
+.measure p { max-width: var(--measure); }
+.term { margin: 0; background: var(--deep); border: 1px solid var(--rule-strong); padding: 22px; white-space: pre-wrap; word-break: break-word; font: 15px/1.7 var(--code); }
+.term code { background: none; border: 0; padding: 0; font-size: inherit; }
+.term .p { color: var(--hot-1); }
+.term .c { color: var(--bone-dim); }
+
+.hw { list-style: none; padding: 0; margin: 8px 0 28px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
+.hw li { padding: 18px 20px 18px 0; border-top: 1px solid var(--rule); color: var(--bone-dim); }
+.hw strong { display: block; color: var(--bone); font-size: 22px; }
+
+.ways { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 56px; margin-bottom: 28px; }
+.way { border-top: 2px solid var(--hot-1); padding-top: 20px; }
+.way h3 + p { color: var(--bone-dim); }
+.way h3:not(:first-child) { margin-top: 22px; }
+.copy { display: flex; gap: 10px; align-items: stretch; margin: 8px 0; }
+.copy code { flex: 1; min-width: 0; display: block; padding: 10px 12px; overflow-x: auto; white-space: nowrap; font-size: 14px; }
+
+.foot { padding: 40px clamp(20px, 5vw, 64px); border-top: 1px solid var(--rule); color: var(--bone-dim); font-size: 15px; display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.foot p { margin: 0; }
+.foot a + a { margin-left: 18px; }
+
+@media (max-width: 900px) {
+  .hero, .measure, .ways { grid-template-columns: minmax(0, 1fr); }
+  .flow { grid-template-columns: 1fr; border-top: 0; }
+  .flow li { border-top: 1px solid var(--rule); padding: 16px 0; }
+  .features, .hw { grid-template-columns: 1fr 1fr; }
+  .bar nav a:not(:last-child) { display: none; }
+}
+@media (max-width: 560px) {
+  .features, .hw { grid-template-columns: 1fr; }
+  .st { grid-template-columns: 52px 1fr; }
+  .who { grid-column: 2; text-align: left; }
+}

@@ -927,7 +927,8 @@
   }
 
   // ---- terminal pane ---------------------------------------------------------------------
-  const T = { id: null, history: [], at: -1, style: '' };
+  // `early`: commands so quick they ended before startTerm returned their id.
+  const T = { id: null, history: [], at: -1, style: '', early: {} };
   const ANSI = ['#1d1b16', '#e8412f', '#7fd49a', '#ffe45c', '#4fa3e0', '#c78bf0', '#5fd4d4', '#ece6d8'];
   const BRIGHT = ['#6b7299', '#ff7a66', '#a6f0b8', '#fff08a', '#8cc8f5', '#e0b0ff', '#8ff0f0', '#ffffff'];
   function sgr(codes, st) {
@@ -976,6 +977,7 @@
   function termEvent(e) {
     if (e.start != null) { termWrite(`\n$ ${e.start}\n`, 'term-cmd'); return; }
     if (e.data) { termWrite(e.data, e.stream === 'err' ? 'term-err' : ''); return; }
+    if ('exit' in e && e.id !== T.id) { T.early[e.id] = e; return; }
     if ('exit' in e && e.id === T.id) {
       T.id = null;
       T.st = { fg: null, bold: false, dim: false };
@@ -1096,6 +1098,7 @@
       $('termStatus').textContent = 'Running… Ctrl+C stops it';
       $('termPrompt').textContent = '›';
       $('termCmd').placeholder = 'Type input for the command, or Ctrl+C to stop it';
+      if (T.early[r.id]) { const done = T.early[r.id]; delete T.early[r.id]; termEvent(done); }
     });
     $('termCmd').addEventListener('keydown', ev => {
       if (ev.ctrlKey && ev.key === 'c' && T.id && !window.getSelection().toString()) { ev.preventDefault(); api('termStop', T.id); return; }

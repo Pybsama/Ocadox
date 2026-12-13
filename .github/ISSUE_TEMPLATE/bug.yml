@@ -16,7 +16,10 @@ body:
     attributes: { label: Models and quants involved }
   - type: input
     id: os
-    attributes: { label: OS and PHP version, placeholder: "Debian 12, PHP 8.4" }
+    attributes: { label: OS and Lobe version, description: "`lobe --version`", placeholder: "Windows 11, lobe 0.3.0" }
+  - type: textarea
+    id: report
+    attributes: { label: Diagnostic report, description: "Optional: run `lobe report` and attach the file it writes. It holds your config, hardware and recent errors, with tokens and keys removed." }
   - type: textarea
     id: config
     attributes: { label: Relevant part of lobe.config.json, render: json }

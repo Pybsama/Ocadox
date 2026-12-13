@@ -42,6 +42,7 @@ pub mod proc;
 pub mod repair;
 pub mod run;
 pub mod runstore;
+pub mod report;
 pub mod router;
 pub mod sandbox;
 pub mod schedules;

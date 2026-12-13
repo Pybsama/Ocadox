@@ -1,0 +1,19 @@
+name: How a model did
+description: A model that worked well or badly in Lobe. These shape the presets and the setup wizard.
+labels: [models]
+body:
+  - type: input
+    id: model
+    attributes: { label: Model and quant, placeholder: "qwen2.5-coder:14b Q4_K_M" }
+    validations: { required: true }
+  - type: input
+    id: hw
+    attributes: { label: GPU and VRAM, placeholder: "RTX 3090, 24 GB" }
+    validations: { required: true }
+  - type: dropdown
+    id: role
+    attributes: { label: Kind of work, options: [code, reason, plan, vision, fast] }
+  - type: textarea
+    id: how
+    attributes: { label: How it went, description: "Leaderboard score if you ran `lobe bench mine`, tool-call problems, speed, context size that fit." }
+    validations: { required: true }

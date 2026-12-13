@@ -90,6 +90,13 @@ async fn main() {
 async fn real_main() -> Result<()> {
     let a = args();
     match a.cmd.as_str() {
+        "report" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            let p = lobe_core::report::write(&engine, a.flags.contains_key("tasks")).await?;
+            println!("Wrote {}", p.display());
+            println!("{}", color("2", "Keys and tokens are removed, and your task text is left out (add --tasks to include it). Read it before you share it."));
+        }
         "lsp" => {
             for l in lobe_core::lsp::available() {
                 match l["server"].as_str() {
@@ -526,6 +533,7 @@ async fn real_main() -> Result<()> {
                                   the same tasks through Lobe and other agents; hidden tests decide
   lobe bench share [--send]       your leaderboard as a LocalBench CSV and a submission (no task text or code)
   lobe board-server [--port=7890] [--data=leaderboard.jsonl]   host a shared leaderboard
+  lobe report [--tasks]           one file to attach to a bug report (no keys, no task text unless --tasks)
   lobe lsp                        which language servers agents can use for lookups
   lobe init [--preset=3090]       create lobe.config.json here
   lobe models                     list models with VRAM estimates

@@ -1,0 +1,13 @@
+name: Idea or request
+description: Something Lobe should do
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: What are you trying to do, description: "The job, not the solution: e.g. 'review a run on my phone while it's still going'." }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: How you'd like it to work }
+  - type: input
+    id: setup
+    attributes: { label: Your GPU and models, placeholder: "RTX 4070 12 GB, qwen3:8b + qwen2.5-coder:7b" }

@@ -2,6 +2,8 @@
 
 Lobe is an agentic development environment for **local models**. You give it a task. A small "brain" model splits the task into steps, and each step goes to whichever of your local models is best at that kind of work: a coder for edits, a reasoner for debugging, a vision model for screenshots, a small fast model for docs. A VRAM-aware scheduler swaps models in and out so it all runs on one GPU, and a governor keeps your hardware inside the limits you set.
 
+It runs on Nvidia cards (Windows and Linux), Apple Silicon Macs (unified memory) and AMD cards on Linux, or on the CPU with smaller models.
+
 It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HTML, CSS and JavaScript interface (no frontend framework, no bundler). The same engine also runs headless in your browser or terminal through the `lobe` command.
 
 ![A run in progress: the reasoner lobe is working, the coder is unloaded, and a command waits for approval](docs/screenshot-run.png)
@@ -23,7 +25,7 @@ It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HT
   - LoRA adapters on llama-server are switched in milliseconds instead of reloading the model.
 - **Hardware governor.**
   - VRAM budget.
-  - GPU power cap (`nvidia-smi -pl`).
+  - GPU power cap (`nvidia-smi -pl`, Nvidia only).
   - Pause above a GPU temperature.
   - Pause while chosen programs run (games, renders).
   - Manual pause.
@@ -48,6 +50,20 @@ It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HT
 - **MCP tools.** Add any stdio MCP server, and its tools show up to the agents.
 - **LocalBench import.** Turn benchmark results into skill scores, so routing uses measured numbers instead of guesses.
 - **Private, and you can prove it.** No telemetry, no cloud calls. Offline mode blocks anything that would leave your network and shows a report of every connection Lobe made. The browser mode listens on 127.0.0.1 only, behind a session token, unless you turn on phone access.
+
+## Install
+
+Download the app for Windows, macOS or Linux from [Releases](https://github.com/kennethyork/Lobe/releases/latest). It updates itself. For the `lobe` command alone:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | sh      # macOS, Linux
+```
+
+```powershell
+irm https://raw.githubusercontent.com/kennethyork/Lobe/main/install.ps1 | iex           # Windows
+```
+
+Both check the download's checksum before installing. Then run `lobe setup` in a project.
 
 ## Try it in two minutes (no GPU needed)
 
@@ -80,6 +96,10 @@ cargo run -p lobe-app -- --demo
 ```
 
 On Windows, agent commands run in Git Bash if it's installed, otherwise in PowerShell. The bubblewrap sandbox and the CPU/RAM caps for commands are Linux-only; use `"mode": "docker"` (Docker Desktop) for isolation on Windows.
+
+### macOS
+
+Install [Rust](https://rustup.rs) and the Xcode command line tools (`xcode-select --install`), then `cargo run -p lobe-app -- --demo`. On Apple Silicon, Lobe counts the share of unified memory macOS lets the GPU use (about two thirds of RAM, three quarters above 36 GB, or `iogpu.wired_limit_mb` if you raised it). Agent commands run in macOS's own sandbox (`"mode": "seatbelt"`, set by `lobe setup`): they can write only inside the run's folder, and with the network off they can reach only your Mac. GPU temperature and power need root on macOS, so those limits don't apply there.
 
 ### Linux
 
@@ -196,6 +216,18 @@ lobe run "add rate limiting to the login route" --review
 lobe ask "why does checkout round prices twice?"
 ```
 
+### Screenshots in the task
+
+Paste or drop up to four images into the task box: a screenshot of a bug, a mockup, an error dialog. The planner is told about them, a vision step reads them, and if the run builds a page the visual check compares the result against them.
+
+### Commit messages
+
+After you merge, the fast model reads what's staged and writes a commit message: a subject line of up to 72 characters and a few lines on what changed. Edit it and press *Commit*, or skip it. Pull requests opened from Lobe get the same summary.
+
+### Terminal
+
+*Terminal* in the header (or Ctrl+\`) opens a command pane at the bottom: run `git status`, your tests or a dev server in your project or in a run's copy of it. Output keeps its colours, ↑ and ↓ go through history, and Ctrl+C stops the command. Commands you type here are yours, so they skip agent approval and the sandbox. It isn't available over phone access. It isn't a full terminal emulator, so use your own terminal for full-screen programs like vim.
+
 ### Runs survive restarts
 
 Every run is saved in `.lobe/runs/` as it goes. Close Lobe and open it again, and your finished runs are still there to review, merge or discard, with their worktrees and checkpoints. A run that was in the middle of working comes back stopped, with a note saying so; follow up on it to carry on. The last 50 runs are kept.
@@ -228,7 +260,7 @@ Through the `gh` command-line tool (`gh auth login` once), so Lobe never holds a
 
 ### VS Code
 
-`editors/vscode` is a small extension with no build step: start a task or a question from a selection, open a run's changes as side-by-side diffs, pick changes to merge, message a running task, and get notified when a run finishes. It also gives **inline completion** from a model Lobe already has loaded (`autocomplete.model` picks one) and never loads a model for a keystroke while a run works. See [its README](editors/vscode/README.md) to install it; it connects to `lobe serve` by itself through `.lobe/serve.json`.
+`editors/vscode` is a small extension with no build step: start a task or a question from a selection, **review a run's changes right in your files** (each change shows above the lines it replaces, with *Accept* and *Reject*, and the new code on hover; accepting stages just that change and the run stays open), open changes as side-by-side diffs, pick changes to merge, message a running task, and get notified when a run finishes. It also gives **inline completion** from a model Lobe already has loaded (`autocomplete.model` picks one) and never loads a model for a keystroke while a run works. See [its README](editors/vscode/README.md) to install it; it connects to `lobe serve` by itself through `.lobe/serve.json`.
 
 ### Scheduled tasks
 
@@ -284,6 +316,10 @@ Models get `find_symbol` (where something is defined and every use) and `find_co
 ```
 
 `lobe map`, `lobe find "..."` and `lobe symbol <name>` show the same from the terminal.
+
+### Language servers
+
+When a language server is installed, models also get `lookup`: the exact definition of a symbol, every real reference, its type, or its implementations, from the server itself. That tells a `save` function apart from a `save` method with the same name, which a name index can't. Lobe starts the server on first use and keeps it running. It knows rust-analyzer, pyright (or basedpyright, pylsp), typescript-language-server, gopls, intelephense (or phpactor) and clangd; `lobe lsp` shows which you have. Without one, `lookup` answers from the tree-sitter index.
 
 ### Library docs, offline
 
@@ -437,6 +473,22 @@ Turn on *Offline mode* in Limits, `lobe offline on`, or `"offline": true` in the
 
 When a plan has steps that don't depend on each other, use different models, touch different files, and fit in VRAM together (on one GPU or across machines), Lobe runs them at the same time, each in its own copy of the worktree, and folds the results back in as they finish. If two steps clash after all, the later one simply goes again on the updated code. Set `parallel_steps` (default 2) and `governor.max_concurrency` to control it.
 
+## Reporting a problem
+
+`lobe report` writes one file with your Lobe and OS version, hardware, backends and whether they answer, each model's availability and fit, how each model's steps have gone, errors from recent runs, and your config with keys and tokens removed. Your task text and code are left out (`--tasks` adds the task text). Attach it to a [bug report](https://github.com/kennethyork/Lobe/issues/new/choose).
+
+## Releasing
+
+Push a tag like `v0.3.0` (matching the version in `Cargo.toml` and `src-tauri/tauri.conf.json`). The Release workflow builds installers for Windows, macOS (Apple Silicon and Intel) and Linux, plus the `lobe` command for each, into a draft release for you to check and publish. To make installed apps update themselves, generate an updater key once:
+
+```bash
+npx @tauri-apps/cli signer generate -w ~/.tauri/lobe.key
+```
+
+Then, in the repository's Settings > Secrets and variables > Actions, add the private key as the secret `TAURI_SIGNING_PRIVATE_KEY` (and its password as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), and the public key as the variable `TAURI_UPDATER_PUBKEY`. Code-signing certificates for macOS and Windows are optional secrets listed at the top of `.github/workflows/release.yml`; without them the installers are unsigned.
+
+The site in `site/` is published to GitHub Pages by the Site workflow once Pages is set to deploy from GitHub Actions.
+
 ## How a run works
 
 1. **Plan.** The planning lobe reads the task and the repo map, and returns up to 8 steps with kinds, files and dependencies.
@@ -489,6 +541,10 @@ crates/lobe-core/        The engine (library)
   src/pack.rs            Brain packs
   src/compare.rs         Head-to-head harness and the built-in task suite
   src/leaderboard.rs     Sharing and pooling leaderboard results
+  src/lsp.rs             Language-server client for the lookup tool
+  src/terminal.rs        The terminal pane
+  src/report.rs          lobe report
+  src/hw/gpu.rs          Nvidia, AMD and Apple Silicon readers
   src/backends/          OpenAI-compatible backend, demo backend
   tests/engine.rs        Routing, scheduling, sandbox, import, end-to-end run
 crates/lobe-cli/         The `lobe` command
@@ -496,13 +552,14 @@ src-tauri/               The desktop app
 ui/                      Vanilla HTML, CSS, JS (scan.js draws the brain)
 editors/vscode/          The VS Code extension
 scripts/                 LoRA training and GGUF conversion for the night shift
+site/                    The project's web page (GitHub Pages)
+docs/                    Field-test checklist, launch drafts, good first issues
 ```
 
 ## Roadmap
 
-- AMD GPUs (rocm-smi) in the monitor
+- Intel Arc GPUs, and AMD on Windows, in the monitor
 - JetBrains and Neovim plugins
-- Language-server lookups (go to definition, references) alongside tree-sitter
 - One-click LocalBench runs against the current model set
 - Night shift for llama.cpp and llama-swap models (Ollama only for now)
 - DPO on tournament pairs, not just SFT

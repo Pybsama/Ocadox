@@ -18,3 +18,7 @@ Drive Lobe from your editor. It talks to `lobe serve` running in the same projec
    - Or package it: `npx @vscode/vsce package` in this folder, then `code --install-extension lobe-0.1.0.vsix`.
 
 If Lobe runs somewhere else (another machine through an SSH tunnel), set `lobe.url` and `lobe.token` in your settings.
+
+## Reviewing in the editor
+
+When a run finishes, choose *Review in editor* (or run **Lobe: Review changes in the editor**). Each change appears above the lines it would replace, with **✓ Accept** and **✗ Reject**; hover to see the new code. Accepting stages that one change in your project and leaves the run open for the rest. Files with several changes also get *accept all* and *reject all* at the top. **Lobe: Stop reviewing in the editor** clears it.

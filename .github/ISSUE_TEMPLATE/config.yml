@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Read the README first
+    url: https://github.com/kennethyork/Lobe#readme
+    about: Setup, backends, every feature and what each setting does.
