@@ -170,6 +170,8 @@ fn copy_tree(from: &Path, to: &Path, skip: &dyn Fn(&str) -> bool, rel: &str) -> 
 
 /// Put the tests back (in their checked form) and run them. Ok(None) means they passed.
 pub async fn grade(ex: &Exercise, work: &Path, npm: Option<&Path>) -> Result<Option<String>> {
+    let xtest = regex::Regex::new(r"\bxtest\(")?;
+    let disabled = regex::Regex::new(r"@Disabled\([^)]*\)\s*\n")?;
     for t in &ex.tests {
         let to = work.join(t);
         if let Some(p) = to.parent() {
@@ -178,10 +180,10 @@ pub async fn grade(ex: &Exercise, work: &Path, npm: Option<&Path>) -> Result<Opt
         let mut text = std::fs::read_to_string(ex.dir.join(t))?;
         // Turn on every test, as Aider does.
         if ex.language == "javascript" {
-            text = regex::Regex::new(r"\bxtest\(")?.replace_all(&text, "test(").into_owned();
+            text = xtest.replace_all(&text, "test(").into_owned();
         }
         if ex.language == "java" {
-            text = regex::Regex::new(r"@Disabled\([^)]*\)\s*\n")?.replace_all(&text, "").into_owned();
+            text = disabled.replace_all(&text, "").into_owned();
         }
         std::fs::write(to, text)?;
     }
