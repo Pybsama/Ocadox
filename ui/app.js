@@ -757,6 +757,9 @@
         $('updateBtn').textContent = `Update to ${e.version}`;
         $('updateBtn').title = e.notes || `You have ${e.current}.`;
         break;
+      case 'benchmark':
+        onBenchmark(e);
+        break;
       case 'todos':
         if (e.todos && e.todos.length) activity('a-note', `<b>To do</b> ${e.todos.map(t => `${t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▸' : '·'} ${esc(t.content)}`).join('  ')}`);
         break;
@@ -894,7 +897,7 @@
       $('oTSize').textContent = $('tSize').value;
       const n = S.state.replayable_tasks || 0;
       $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
-      loadNight(); loadCompare(); loadAgents();
+      loadNight(); loadCompare(); loadAgents(); loadBenchmark();
       api('benchLatest').then(r => { if (r) renderBoard(r); });
       $('improveClose').focus();
     } else {
@@ -1017,6 +1020,48 @@
 
   function readFile(file) {
     return new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = fail; r.readAsDataURL(file); });
+  }
+
+  function pgTable(s) {
+    if (!s || !s.exercises) return '';
+    const row = (name, v) => `<tr><td>${esc(name)}</td><td>${v.exercises}</td><td>${v.pass_rate_1.toFixed(1)}%</td><td><b>${v.pass_rate_2.toFixed(1)}%</b></td></tr>`;
+    return `<table class="cmp"><thead><tr><th>Language</th><th>Exercises</th><th>First try</th><th>After 2 tries</th></tr></thead><tbody>
+      ${Object.entries(s.languages).map(([l, v]) => row(l, v)).join('')}${row('Total', s)}</tbody></table>`;
+  }
+
+  async function loadBenchmark() {
+    const st = await api('benchmarkStatus').catch(() => null);
+    if (!st) return;
+    $('pgLangs').innerHTML = '<legend>Languages</legend>' + st.languages.map(l => `<label title="${esc(l.why || '')}"><input type="checkbox" value="${l.language}" ${l.ok ? 'checked' : 'disabled'}>${esc(l.language)}${l.ok ? '' : ' (not installed)'}</label>`).join('');
+    const models = (S.state && S.state.models || []).filter(m => m.enabled);
+    $('pgModel').innerHTML = '<option value="">Your lineup (the brain picks)</option>' + models.map(m => `<option value="${esc(m.id)}">Only ${esc(m.id)}</option>`).join('');
+    pgRunning(st.running);
+    const latest = st.latest && st.latest.summary;
+    if (latest) {
+      $('pgResult').innerHTML = pgTable(latest) + `<p class="hint">${st.latest.complete ? 'A full run: compare "After 2 tries" with the published polyglot scores at aider.chat/docs/leaderboards.' : 'Part of the benchmark. Only all 225 exercises compare directly with the published scores.'}</p>`;
+    } else if (st.done) {
+      $('pgResult').innerHTML = `<p class="hint">${st.done} exercises done so far.</p>` + pgTable(st.so_far);
+    }
+  }
+
+  function pgRunning(on) {
+    $('pgStart').hidden = on;
+    $('pgStop').hidden = !on;
+  }
+
+  function onBenchmark(e) {
+    if (e.phase === 'download') { pgRunning(true); $('pgProgress').textContent = 'Getting the exercises ready…'; }
+    if (e.phase === 'progress') {
+      const r = e.result, o = r.outcomes || [];
+      const how = o[0] ? 'passed' : o.includes(true) ? 'passed on the second try' : 'failed';
+      $('pgProgress').textContent = `${e.index} of ${e.total}: ${r.key} ${how} (${r.seconds}s).`;
+    }
+    if (e.phase === 'done') {
+      pgRunning(false);
+      $('pgProgress').textContent = e.stopped ? 'Stopped. Run it again to carry on.' : 'Finished.';
+      loadBenchmark();
+    }
+    if (e.phase === 'error') { pgRunning(false); $('pgProgress').textContent = e.error; }
   }
 
   async function loadAgents() {
@@ -1212,6 +1257,17 @@
     $('parRuns').addEventListener('change', () => tryApi('setParallel', +$('parRuns').value).then(refreshSoon));
     $('doctorBtn').addEventListener('click', () => tryApi('doctor', []));
     const packParts = () => Object.fromEntries([...document.querySelectorAll('#packParts input')].map(i => [i.value, i.checked]));
+    $('pgStart').addEventListener('click', async () => {
+      const languages = [...document.querySelectorAll('#pgLangs input:checked')].map(i => i.value);
+      if (!languages.length) { toast('Pick at least one language you have installed.'); return; }
+      const limit = $('pgLimit').value ? +$('pgLimit').value : null;
+      const r = await tryApi('benchmarkStart', { languages, limit, model: $('pgModel').value, fresh: $('pgFresh').checked });
+      if (r) { pgRunning(true); $('pgFresh').checked = false; }
+    });
+    $('pgStop').addEventListener('click', async () => {
+      await tryApi('benchmarkStop');
+      $('pgProgress').textContent = 'Stopping after the exercise that is running…';
+    });
     $('agentForm').addEventListener('submit', async ev => {
       ev.preventDefault();
       const off = [...document.querySelectorAll('.agOff:checked')].map(i => i.value);

@@ -99,6 +99,66 @@ async fn real_main() -> Result<()> {
             println!("Wrote {}", p.display());
             println!("{}", color("2", "Keys and tokens are removed, and your task text is left out (add --tasks to include it). Read it before you share it."));
         }
+        "benchmark" => {
+            if a.pos.first().map(String::as_str) != Some("polyglot") {
+                bail!("Usage: lobe benchmark polyglot [--languages=rust,python] [--limit=N] [--model=id] [--minutes=15] [--fresh]");
+            }
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            engine.start();
+            engine.monitor.refresh().await;
+            engine.refresh_availability().await;
+            let root = lobe_core::benchmark::home();
+            if !root.join("python").is_dir() {
+                println!("Downloading the 225 exercises to {} (once)…", root.display());
+            }
+            lobe_core::benchmark::fetch(&root).await?;
+            let tools = lobe_core::benchmark::toolchains().await;
+            let wanted: Vec<String> = match a.flags.get("languages") {
+                Some(l) => l.split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect(),
+                None => lobe_core::benchmark::LANGUAGES.iter().map(|l| l.to_string()).collect(),
+            };
+            let mut languages = vec![];
+            for l in &wanted {
+                match tools.get(l) {
+                    Some(Ok(())) => languages.push(l.clone()),
+                    Some(Err(why)) => println!("{}", color("2", &format!("Skipping {l}: {why}"))),
+                    None => println!("{}", color("2", &format!("Skipping {l}: not one of {}", lobe_core::benchmark::LANGUAGES.join(", ")))),
+                }
+            }
+            if languages.is_empty() {
+                bail!("None of those languages can be tested on this computer.");
+            }
+            let o = lobe_core::benchmark::Options {
+                languages,
+                limit: a.flags.get("limit").and_then(|n| n.parse().ok()),
+                model: a.flags.get("model").cloned(),
+                minutes: a.flags.get("minutes").and_then(|m| m.parse().ok()).unwrap_or(15),
+                fresh: a.flags.contains_key("fresh"),
+            };
+            println!("Aider's polyglot benchmark: {}. Two tries each; the agent never sees the tests. Stop any time; run the same command again to carry on.\n", o.languages.join(", "));
+            let report = lobe_core::benchmark::run(&engine, &root, &o, |r, i, n| {
+                let o: Vec<bool> = r["outcomes"].as_array().map(|a| a.iter().map(|x| x == true).collect()).unwrap_or_default();
+                let mark = match (o.first(), o.contains(&true)) {
+                    (Some(true), _) => color("32", "pass"),
+                    (_, true) => color("33", "pass on try 2"),
+                    _ => color("31", "fail"),
+                };
+                println!("  [{i:>3}/{n}] {:<32} {mark}  {}s", r["key"].as_str().unwrap_or(""), r["seconds"]);
+                if !o.contains(&true) {
+                    if let Some(e) = r["last_error"].as_str().filter(|e| !e.is_empty()).or_else(|| r["error"].as_str()) {
+                        println!("  {}", color("2", &format!("{:>40}{e}", "")));
+                    }
+                }
+            })
+            .await?;
+            println!("\n{}", lobe_core::benchmark::table(&report["summary"]));
+            if report["complete"] == true {
+                println!("Compare \"After 2 tries\" with the published polyglot results (aider.chat/docs/leaderboards): same 225 exercises, same two-try rule.");
+            } else {
+                println!("{}", color("2", "That's part of the benchmark. Only a full run (all 6 languages, no --limit) compares directly with the published scores."));
+            }
+        }
         "agents" => {
             let cfg = load_cfg(&a)?;
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
@@ -570,6 +630,8 @@ async fn real_main() -> Result<()> {
   lobe bench share [--send]       your leaderboard as a LocalBench CSV and a submission (no task text or code)
   lobe board-server [--port=7890] [--data=leaderboard.jsonl]   host a shared leaderboard
   lobe report [--tasks]           one file to attach to a bug report (no keys, no task text unless --tasks)
+  lobe benchmark polyglot [--languages=rust,python] [--limit=N] [--model=id] [--fresh]
+                                  Aider's 225-exercise benchmark, to compare with published frontier scores
   lobe agents                     your custom agents (use one: start a task with @name, or --agent=name)
   lobe lsp                        which language servers agents can use for lookups
   lobe init [--preset=3090]       create lobe.config.json here

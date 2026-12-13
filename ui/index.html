@@ -340,6 +340,23 @@
       <label class="field"><span>Models per tournament <output id="oTSize"></output></span><input type="range" id="tSize" min="2" max="5" step="1"></label>
     </section>
 
+    <section class="imp" id="pgSection">
+      <h3 class="sub-title">How you compare with frontier models</h3>
+      <p class="hint">Runs Aider's polyglot benchmark on your models: 225 exercises in six languages, the same ones frontier models have published scores on. Each gets two tries and is graded by tests the agent never sees. A full run takes hours, so it's a good overnight job; stop any time and it carries on from where it was.</p>
+      <fieldset class="days" id="pgLangs"><legend>Languages</legend></fieldset>
+      <div class="imp-row">
+        <label class="field"><span>How much</span><select id="pgLimit"><option value="3">Quick: 3 per language</option><option value="10">10 per language</option><option value="">All 225 (comparable)</option></select></label>
+        <label class="field"><span>Model</span><select id="pgModel"><option value="">Your lineup (the brain picks)</option></select></label>
+      </div>
+      <div class="imp-row">
+        <button class="btn btn-hot" id="pgStart" type="button">Run the benchmark</button>
+        <button class="btn btn-quiet" id="pgStop" type="button" hidden>Stop after this exercise</button>
+        <label class="check"><input type="checkbox" id="pgFresh"> Start over</label>
+      </div>
+      <p class="hint" id="pgProgress" aria-live="polite"></p>
+      <div id="pgResult"></div>
+    </section>
+
     <section class="imp">
       <h3 class="sub-title">Agents</h3>
       <p class="hint">Your own agents, each with its own instructions, model and tools. Start a task with <code>@name</code> or pick one by the task box; agents marked as helpers can also be called by other agents. Files live in <code>.lobe/agents/</code>, and OpenCode agent files work too.</p>

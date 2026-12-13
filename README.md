@@ -424,6 +424,18 @@ lobe compare --agent-mine="my-agent --prompt {task}" --suite=./my-tasks --minute
 
 Each agent gets each task alone, in a fresh copy of the starting files, with nobody watching. When it finishes, tests it never saw are copied in and the same check command decides pass or fail for everyone. Aider, OpenCode and Goose are known by name (point them at the same local models Lobe uses, so the comparison is fair); any other agent works with `--agent-NAME="command {task}"` (`{dir}` and `{task_file}` are filled in too). With no `--suite`, a built-in set of five Python tasks is used: write a function, fix a bug, rename across files, parse a CSV, add a command-line flag. A suite of your own is a folder with one subfolder per task, each holding `task.md`, `check.txt`, `files/` and `hidden/`. Results are saved to `.lobe/compare/` and the latest table shows in the Improve drawer.
 
+### How you compare with frontier models
+
+`lobe benchmark polyglot` (or *How you compare with frontier models* in the Improve drawer) runs [Aider's polyglot benchmark](https://github.com/Aider-AI/polyglot-benchmark) on your own models: 225 Exercism exercises in C++, Go, Java, JavaScript, Python and Rust, the same set frontier models have [published scores](https://aider.chat/docs/leaderboards/) on. It follows Aider's rules, so the numbers line up: the agent gets the instructions and the solution files but never the tests or the example solution; the tests then run, and if they fail the agent gets their output and one more try. The headline is the percent passing after two tries.
+
+```bash
+lobe benchmark polyglot --languages=rust,python --limit=3   # a quick look
+lobe benchmark polyglot                                       # all 225: an overnight job
+lobe benchmark polyglot --model=coder-24b                     # one model alone, without the brain
+```
+
+No model is called but yours. The exercises are downloaded once with git (to `~/.lobe/benchmarks`); grading each language needs its tools installed (`pytest`, Rust, Go, Node.js, CMake and a C++ compiler, a Java JDK), and languages you don't have are skipped. The JavaScript tests install their test packages once with npm, and Java's Gradle downloads itself the first time. Results are saved as each exercise finishes, so you can stop and run the same command again to carry on (`--fresh` starts over). Only a full run of all 225 compares directly with the published scores.
+
 ### A shared leaderboard
 
 Public benchmarks don't say how a 14B model at Q4 does on real tasks on a 3090. Your own leaderboard does, and you can pool it with other people's:
@@ -589,6 +601,8 @@ crates/lobe-core/        The engine (library)
   src/pack.rs            Brain packs
   src/compare.rs         Head-to-head harness and the built-in task suite
   src/leaderboard.rs     Sharing and pooling leaderboard results
+  src/benchmark.rs       Aider's polyglot benchmark, run Aider's way
+  src/agents.rs          Custom agents (OpenCode's file format)
   src/lsp.rs             Language-server client for the lookup tool
   src/terminal.rs        The terminal pane
   src/report.rs          lobe report

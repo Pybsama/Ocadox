@@ -9,6 +9,7 @@
 pub mod agents;
 pub mod backends;
 pub mod bench;
+pub mod benchmark;
 pub mod board;
 pub mod browser;
 pub mod budget;

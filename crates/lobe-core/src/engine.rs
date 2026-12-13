@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
 ];
 
 /// How to start a run.
@@ -611,6 +611,20 @@ impl Engine {
             }
             // Accept changes one at a time (from the editor): staged in your
             // project, and the run stays open for the rest.
+            "benchmarkStatus" => Ok(crate::benchmark::status(self).await),
+            "benchmarkStart" => {
+                let o = args.first().cloned().unwrap_or(json!({}));
+                let languages: Vec<String> = o["languages"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| crate::benchmark::LANGUAGES.iter().map(|l| l.to_string()).collect());
+                crate::benchmark::start(
+                    self,
+                    crate::benchmark::Options { languages, limit: o["limit"].as_u64().map(|n| n as usize), model: o["model"].as_str().filter(|m| !m.is_empty()).map(String::from), minutes: o["minutes"].as_u64().unwrap_or(15), fresh: o["fresh"].as_bool().unwrap_or(false) },
+                )?;
+                Ok(json!({"started": true}))
+            }
+            "benchmarkStop" => {
+                crate::benchmark::stop();
+                Ok(Value::Null)
+            }
             "agents" => Ok(json!(crate::agents::list(self)
                 .into_iter()
                 .map(|a| {
