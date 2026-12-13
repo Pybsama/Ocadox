@@ -90,6 +90,14 @@ async fn main() {
 async fn real_main() -> Result<()> {
     let a = args();
     match a.cmd.as_str() {
+        "lsp" => {
+            for l in lobe_core::lsp::available() {
+                match l["server"].as_str() {
+                    Some(sv) => println!("  {:<11} {}", l["language"].as_str().unwrap_or(""), color("32", sv)),
+                    None => println!("  {:<11} {}", l["language"].as_str().unwrap_or(""), color("2", "none installed (lookups use the code index)")),
+                }
+            }
+        }
         "version" | "--version" | "-V" => println!("lobe {}", env!("CARGO_PKG_VERSION")),
         "init" => {
             let target = Path::new("lobe.config.json");
@@ -518,6 +526,7 @@ async fn real_main() -> Result<()> {
                                   the same tasks through Lobe and other agents; hidden tests decide
   lobe bench share [--send]       your leaderboard as a LocalBench CSV and a submission (no task text or code)
   lobe board-server [--port=7890] [--data=leaderboard.jsonl]   host a shared leaderboard
+  lobe lsp                        which language servers agents can use for lookups
   lobe init [--preset=3090]       create lobe.config.json here
   lobe models                     list models with VRAM estimates
   lobe fit <model> [--ctx=N]      will it fit? longest context that fits

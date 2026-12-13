@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks",
 ];
 
 /// How to start a run.
@@ -539,6 +539,18 @@ impl Engine {
             "hunks" => {
                 let r = self.run(&s(0))?;
                 Ok(json!(crate::patch::parse(&r.sandbox.diff().await)))
+            }
+            // Accept changes one at a time (from the editor): staged in your
+            // project, and the run stays open for the rest.
+            "acceptHunks" => {
+                let r = self.run(&s(0))?;
+                let chosen: Vec<(String, usize)> = args
+                    .get(1)
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|x| Some((x[0].as_str()?.to_string(), x[1].as_u64()? as usize))).collect())
+                    .unwrap_or_default();
+                let (ok, message) = r.sandbox.merge_hunks(&chosen).await;
+                Ok(json!({"ok": ok, "message": message}))
             }
             "mergeHunks" => {
                 let r = self.run(&s(0))?;

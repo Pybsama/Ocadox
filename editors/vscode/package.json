@@ -2,7 +2,7 @@
   "name": "lobe",
   "displayName": "Lobe",
   "description": "Run Lobe (local-model agents) from VS Code: tasks from your selection, review and merge changes hunk by hunk, and inline completion from a model on your own GPU.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "kennethyork",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/kennethyork/Lobe" },
@@ -17,6 +17,8 @@
       { "command": "lobe.taskFromSelection", "title": "Lobe: Do something with the selection" },
       { "command": "lobe.showChanges", "title": "Lobe: Show the run's changes" },
       { "command": "lobe.merge", "title": "Lobe: Merge changes into the project" },
+      { "command": "lobe.reviewInline", "title": "Lobe: Review changes in the editor" },
+      { "command": "lobe.endReview", "title": "Lobe: Stop reviewing in the editor" },
       { "command": "lobe.message", "title": "Lobe: Tell the running task something" },
       { "command": "lobe.openApp", "title": "Lobe: Open the app" },
       { "command": "lobe.reconnect", "title": "Lobe: Reconnect" }

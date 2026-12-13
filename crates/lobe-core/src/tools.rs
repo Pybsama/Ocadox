@@ -11,11 +11,12 @@ use std::sync::Arc;
 
 const MAX_RESULT: usize = 6000;
 
-const BUILTIN: [(&str, &str, &str, &[&str]); 12] = [
+const BUILTIN: [(&str, &str, &str, &[&str]); 13] = [
     ("list_files", "List files under a folder (recursive, skips .git and build folders).", r#"{"path": "."}"#, &[]),
     ("read_file", "Read a file. Optional 1-based line range.", r#"{"path": "src/main.rs", "start": 1, "end": 120}"#, &["path"]),
     ("search", "Search file contents with a regular expression.", r#"{"pattern": "fn login", "path": "."}"#, &["pattern"]),
     ("find_symbol", "Where a function, class or type is defined, and every place it's used.", r#"{"name": "login"}"#, &["name"]),
+    ("lookup", "Ask the language server about a symbol in a file: its definition, every reference, its type, or implementations. More exact than find_symbol when names repeat.", r#"{"symbol": "save", "path": "src/store.py", "line": 42, "what": "definition"}"#, &["symbol", "path"]),
     ("find_code", "Find code by what it does, when you don't know its name.", r#"{"query": "where passwords are checked"}"#, &["query"]),
     ("docs", "Look up a library's real API at the exact version this project uses (READMEs and public signatures with their doc comments). Use it before calling a library function you're not sure about.", r#"{"package": "serde_json", "query": "parse a string into a value"}"#, &["query"]),
     ("write_file", "Create or overwrite a whole file.", r#"{"path": "src/new.rs", "content": "..."}"#, &["path", "content"]),
@@ -74,6 +75,20 @@ pub async fn call(engine: &crate::engine::Engine, run: &Run, mcp: &[Arc<McpClien
             Ok(tokio::task::spawn_blocking(move || crate::symbols::find_symbol(&r, Some(&cache), &name)).await.unwrap_or_default())
         }
         "find_code" => Ok(crate::search::find_text(engine, &root, &s("query")).await),
+        "lookup" => {
+            let what = Some(s("what")).filter(|w| !w.is_empty()).unwrap_or_else(|| "definition".into());
+            let line = args.get("line").and_then(|l| l.as_u64().or_else(|| l.as_str().and_then(|x| x.parse().ok()))).map(|l| l as usize);
+            match crate::lsp::lookup(Path::new(&root), &s("path"), &s("symbol"), line, &what).await {
+                Ok(t) => Ok(t),
+                // No server for this language (or it failed): the tree-sitter index still knows names.
+                Err(e) => {
+                    let cache = engine.cfg.read().unwrap().state_dir().join("index");
+                    let (r, name) = (root.clone(), s("symbol"));
+                    let found = tokio::task::spawn_blocking(move || crate::symbols::find_symbol(&r, Some(&cache), &name)).await.unwrap_or_default();
+                    Ok(format!("(No language server answered: {e}. From the code index instead.)\n{found}"))
+                }
+            }
+        }
         "docs" => {
             let (ws, state) = {
                 let c = engine.cfg.read().unwrap();

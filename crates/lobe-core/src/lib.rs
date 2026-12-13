@@ -29,6 +29,7 @@ pub mod hooks;
 pub mod hw;
 pub mod leaderboard;
 pub mod ledger;
+pub mod lsp;
 pub mod localbench;
 pub mod look;
 pub mod mcp;

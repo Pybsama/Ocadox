@@ -883,3 +883,33 @@ async fn compare_runs_agents_against_hidden_checks() {
     assert_eq!(latest["report"]["agents"], json!(["doer", "idle"]));
     assert_eq!(lobe_core::compare::builtin().len(), 5);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hunks_can_be_accepted_one_at_a_time() {
+    let ws = tmp_repo();
+    let lines: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(std::path::Path::new(&ws).join("notes.txt"), &lines).unwrap();
+    for c in [vec!["add", "-A"], vec!["commit", "-qm", "notes"]] {
+        std::process::Command::new("git").args(&c).current_dir(&ws).output().unwrap();
+    }
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}})), true);
+    e.start();
+    let run = e.start_run_opts("add a greeting module", Default::default()).unwrap();
+    wait_done(&run).await;
+    // Two separate edits in the run's copy, far apart so they're two hunks.
+    let p = std::path::Path::new(&run.sandbox.root()).join("notes.txt");
+    let changed = lines.replace("line 2\n", "line two\n").replace("line 38\n", "line thirty-eight\n");
+    std::fs::write(&p, changed).unwrap();
+    let files = e.call("hunks", vec![json!(run.id)]).await.unwrap();
+    let notes = files.as_array().unwrap().iter().find(|f| f["path"] == "notes.txt").unwrap().clone();
+    assert_eq!(notes["hunks"].as_array().unwrap().len(), 2);
+    let r = e.call("acceptHunks", vec![json!(run.id), json!([["notes.txt", 1]])]).await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let now = std::fs::read_to_string(std::path::Path::new(&ws).join("notes.txt")).unwrap();
+    assert!(now.contains("line thirty-eight") && now.contains("line 2\n"));
+    assert_ne!(run.state(), "merged", "the run stays open");
+    let r = e.call("acceptHunks", vec![json!(run.id), json!([["notes.txt", 0]])]).await.unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let now = std::fs::read_to_string(std::path::Path::new(&ws).join("notes.txt")).unwrap();
+    assert!(now.contains("line two") && now.contains("line thirty-eight"));
+}
