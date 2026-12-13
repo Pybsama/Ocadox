@@ -31,6 +31,8 @@ globset = "0.4"
 # RAM, CPU load and process names on Windows, macOS and Linux.
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 flate2 = "1"
+# Local time for schedules and night runs, without starting a program to ask the OS.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tree-sitter = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-python = "0.25"

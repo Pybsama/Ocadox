@@ -15,13 +15,34 @@ pub struct Output {
 
 const MAX_BYTES: usize = 200_000;
 
+/// Windows: start the program without a console window. The desktop app has no
+/// console, so without this every command Lobe runs pops up its own window.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+pub fn no_window_std(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Run `argv` in `cwd`, with a timeout. Output past 200 KB is cut.
 pub async fn run(argv: &[String], cwd: Option<&str>, timeout: Duration) -> Output {
     let Some((prog, rest)) = argv.split_first() else {
         return Output { code: 127, err: "empty command".into(), ..Default::default() };
     };
     let mut cmd = Command::new(prog);
-    cmd.args(rest)
+    no_window(&mut cmd)
+        .args(rest)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

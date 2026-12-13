@@ -33,6 +33,7 @@ pub async fn start(engine: &Arc<Engine>, command: &str, run_id: Option<&str>) ->
     };
     let argv = crate::proc::shell(command);
     let mut cmd = tokio::process::Command::new(&argv[0]);
+    crate::proc::no_window(&mut cmd);
     cmd.args(&argv[1..])
         .current_dir(&cwd)
         .env("FORCE_COLOR", "1")

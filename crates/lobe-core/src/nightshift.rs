@@ -269,15 +269,9 @@ async fn train_and_gate(shift: &Shift<'_>, engine: &Arc<Engine>, job: &Job<'_>) 
     Ok(json!({"model": base.id, "skill": skill, "examples": n, "candidate": new_id, "old_score": old, "new_score": new, "result": if promoted { "promoted" } else { "kept" }}))
 }
 
-/// Local "HH:MM", from the OS so time zones are right without a date library.
+/// Local "HH:MM".
 pub async fn local_hhmm() -> Option<String> {
-    let r = if cfg!(windows) {
-        proc::run_str(&["powershell", "-NoProfile", "-Command", "Get-Date -Format HH:mm"], None, 10).await
-    } else {
-        proc::run_str(&["date", "+%H:%M"], None, 5).await
-    };
-    let s = r.out.trim().to_string();
-    (s.len() == 5).then_some(s)
+    Some(chrono::Local::now().format("%H:%M").to_string())
 }
 
 pub fn in_window(now: &str, start: &str, end: &str) -> bool {

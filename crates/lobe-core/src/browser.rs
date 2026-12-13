@@ -62,6 +62,7 @@ impl Session {
         let profile = std::env::temp_dir().join(format!("lobe-cdp-{:08x}", rand::random::<u32>()));
         std::fs::create_dir_all(&profile)?;
         let mut cmd = tokio::process::Command::new(browser);
+        crate::proc::no_window(&mut cmd);
         cmd.args([
             "--headless=new",
             "--disable-gpu",

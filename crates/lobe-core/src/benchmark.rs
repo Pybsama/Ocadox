@@ -142,7 +142,7 @@ fn link_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         // A junction needs no admin rights, unlike a symlink.
-        let st = std::process::Command::new("cmd").args(["/C", "mklink", "/J", &link.to_string_lossy(), &target.to_string_lossy()]).output()?;
+        let st = crate::proc::no_window_std(&mut std::process::Command::new("cmd")).args(["/C", "mklink", "/J", &link.to_string_lossy(), &target.to_string_lossy()]).output()?;
         if st.status.success() {
             Ok(())
         } else {

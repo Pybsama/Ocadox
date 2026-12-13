@@ -26,6 +26,7 @@ pub struct McpClient {
 impl McpClient {
     pub async fn start(spec: &McpServerSpec, cwd: &str) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(&spec.command);
+        crate::proc::no_window(&mut cmd);
         cmd.args(&spec.args).envs(&spec.env).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
         let mut child = cmd.spawn().map_err(|e| anyhow!("couldn't start {}: {e}", spec.command))?;
         let stdin = child.stdin.take().unwrap();

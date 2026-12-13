@@ -54,7 +54,7 @@ pub fn server_for(path: &str) -> Option<(&'static str, Vec<String>)> {
     for c in cmds.iter() {
         if let Some(bin) = crate::proc::which(c[0]) {
             // rustup installs a rust-analyzer shim even without the component.
-            if c[0] == "rust-analyzer" && std::process::Command::new(&bin).arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+            if c[0] == "rust-analyzer" && crate::proc::no_window_std(&mut std::process::Command::new(&bin)).arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
                 continue;
             }
             let mut v = vec![bin];
@@ -205,6 +205,7 @@ impl Server {
 
 async fn start(root: &Path, argv: &[String]) -> Result<Server> {
     let mut cmd = tokio::process::Command::new(&argv[0]);
+    crate::proc::no_window(&mut cmd);
     cmd.args(&argv[1..]).current_dir(root).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     let mut child = cmd.spawn()?;
     let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;

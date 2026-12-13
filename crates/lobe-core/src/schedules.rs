@@ -6,7 +6,6 @@
 
 use crate::config::ScheduleSpec;
 use crate::engine::{Engine, RunOpts};
-use crate::proc;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -23,17 +22,10 @@ pub struct Now {
 
 /// Local time, weekday and date, without depending on the locale.
 pub async fn now() -> Option<Now> {
-    let r = if cfg!(windows) {
-        proc::run_str(&["powershell", "-NoProfile", "-Command", "$d=Get-Date; '{0:HH:mm} {1} {0:yyyy-MM-dd}' -f $d,[int]$d.DayOfWeek"], None, 10).await
-    } else {
-        proc::run_str(&["date", "+%H:%M %u %F"], None, 5).await
-    };
-    let parts: Vec<&str> = r.out.split_whitespace().collect();
-    let [hhmm, d, date] = parts.as_slice() else { return None };
-    let n: usize = d.parse().ok()?;
-    // date %u: Monday=1..Sunday=7. PowerShell DayOfWeek: Sunday=0..Saturday=6.
-    let idx = if cfg!(windows) { (n + 6) % 7 } else { n.checked_sub(1)? };
-    Some(Now { hhmm: hhmm.to_string(), day: DAYS.get(idx)?.to_string(), date: date.to_string() })
+    use chrono::Datelike;
+    let t = chrono::Local::now();
+    let idx = t.weekday().num_days_from_monday() as usize;
+    Some(Now { hhmm: t.format("%H:%M").to_string(), day: DAYS.get(idx)?.to_string(), date: t.format("%Y-%m-%d").to_string() })
 }
 
 fn minutes(hhmm: &str) -> Option<i32> {
