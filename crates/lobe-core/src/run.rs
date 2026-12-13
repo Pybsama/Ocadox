@@ -45,6 +45,8 @@ pub struct Run {
     pub plan_answer: Mutex<Option<Value>>,
     /// Where the task came from, when not typed: "follow-up", "issue #12", "schedule: nightly lint".
     pub source: Option<String>,
+    /// Images attached to the task, written into the run's folder once it exists.
+    pub attachments: Vec<(String, Vec<u8>)>,
     /// Ask mode's answer.
     pub answer: Mutex<Option<String>>,
     /// Let in by the run queue (counts toward parallel_runs).
@@ -89,6 +91,7 @@ impl Run {
             review: false,
             plan_answer: Mutex::new(None),
             source: None,
+            attachments: vec![],
             admitted: AtomicBool::new(false),
             answer: Mutex::new(None),
         }

@@ -68,11 +68,11 @@ impl OpenAiBackend {
             .json(&body)
             .send()
             .await
-            .map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+            .map_err(|e| anyhow!(unreachable_msg(&self.spec.kind, &self.spec.url, &e.to_string())))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            bail!("{} returned {status}: {}", self.spec.id, text.chars().take(400).collect::<String>());
+            bail!(http_msg(&self.spec.kind, &self.spec.id, status.as_u16(), &text, &model.model));
         }
 
         let mut stream = resp.bytes_stream();
@@ -134,11 +134,11 @@ impl OpenAiBackend {
             body["logprobs"] = json!(true);
         }
         let start = Instant::now();
-        let resp = self.req(reqwest::Method::POST, "/api/chat").json(&body).send().await.map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
+        let resp = self.req(reqwest::Method::POST, "/api/chat").json(&body).send().await.map_err(|e| anyhow!(unreachable_msg(&self.spec.kind, &self.spec.url, &e.to_string())))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            bail!("{} returned {status}: {}", self.spec.id, text.chars().take(400).collect::<String>());
+            bail!(http_msg(&self.spec.kind, &self.spec.id, status.as_u16(), &text, &model.model));
         }
         let mut stream = resp.bytes_stream();
         let mut buf = String::new();
@@ -153,7 +153,7 @@ impl OpenAiBackend {
                 buf.drain(..=nl);
                 let Ok(j) = serde_json::from_str::<Value>(&line) else { continue };
                 if let Some(e) = j["error"].as_str() {
-                    bail!("{}: {e}", self.spec.id);
+                    bail!(http_msg(&self.spec.kind, &self.spec.id, 500, e, &model.model));
                 }
                 if let Some(d) = j["message"]["content"].as_str() {
                     if !d.is_empty() {
@@ -348,5 +348,55 @@ mod tests {
         assert_eq!(o["content"], "look");
         assert_eq!(o["images"][0], "QUJD");
         assert_eq!(to_ollama_message(&json!({"role": "system", "content": "hi"}))["content"], "hi");
+    }
+}
+
+/// What to do when the model server can't be reached at all.
+pub fn unreachable_msg(kind: &str, url: &str, raw: &str) -> String {
+    let start = match kind {
+        "ollama" => "Start Ollama (open the Ollama app, or run `ollama serve`)",
+        "llama-swap" => "Start llama-swap",
+        "llamacpp" => "Start llama-server",
+        _ => "Start your model server",
+    };
+    if raw.contains("timed out") || raw.contains("operation timed out") {
+        return format!("The model server at {url} stopped answering. It may still be loading a big model; wait a moment or restart it, then try again.");
+    }
+    format!("Nothing is answering at {url}. {start}, then try again. (Improve > Set up models finds running servers.)")
+}
+
+/// An error reply from the model server, said plainly with the fix.
+pub fn http_msg(kind: &str, backend: &str, status: u16, body: &str, model: &str) -> String {
+    let b = body.to_lowercase();
+    let short: String = body.trim().chars().take(240).collect();
+    if b.contains("out of memory") || b.contains("cuda error") || b.contains("requires more system memory") || b.contains("failed to allocate") || b.contains("not enough memory") || b.contains("insufficient memory") {
+        return format!("{model} didn't fit in memory. Lower its context (ctx) in the model's settings, set it to a smaller quant, or turn on a smaller model for this kind of work. ({short})");
+    }
+    if status == 404 || (b.contains("model") && (b.contains("not found") || b.contains("no such") || b.contains("try pulling"))) {
+        return if kind == "ollama" {
+            format!("Ollama doesn't have {model} downloaded. Run `ollama pull {model}`, or use Improve > Set up models.")
+        } else {
+            format!("{backend} doesn't know a model called {model}. Check the name in lobe.config.json matches what the server lists.")
+        };
+    }
+    if b.contains("context") && (b.contains("exceed") || b.contains("too long") || b.contains("too large")) {
+        return format!("The conversation got longer than {model}'s context. Raise its ctx if it fits, or let compaction run sooner. ({short})");
+    }
+    if status == 401 || status == 403 {
+        return format!("{backend} refused the request ({status}). If it needs an API key, set api_key for that backend in lobe.config.json.");
+    }
+    format!("{backend} returned an error ({status}) for {model}: {short}")
+}
+
+#[cfg(test)]
+mod msg_tests {
+    use super::*;
+
+    #[test]
+    fn errors_say_what_to_do() {
+        assert!(unreachable_msg("ollama", "http://127.0.0.1:11434", "connection refused").contains("ollama serve"));
+        assert!(http_msg("ollama", "ollama", 404, r#"{"error":"model 'qwen3:8b' not found, try pulling it first"}"#, "qwen3:8b").contains("ollama pull qwen3:8b"));
+        assert!(http_msg("ollama", "ollama", 500, "CUDA error: out of memory", "big:70b").contains("didn't fit"));
+        assert!(http_msg("openai", "vllm", 400, "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens; prompt too long, exceeds", "m").contains("context"));
     }
 }

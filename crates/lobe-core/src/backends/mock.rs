@@ -46,6 +46,8 @@ impl MockBackend {
             pick(&last_user)
         } else if system.contains("[[lobe:plan]]") {
             plan(&last_user)
+        } else if system.contains("[[lobe:commit]]") {
+            "Add a greeting module\n\nAdds greet() with a test, and a short changelog entry.".to_string()
         } else if system.contains("[[lobe:compact]]") {
             "Earlier steps listed the project files and wrote the first draft. Nothing failed.".to_string()
         } else {

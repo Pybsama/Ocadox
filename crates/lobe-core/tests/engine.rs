@@ -913,3 +913,67 @@ async fn hunks_can_be_accepted_one_at_a_time() {
     let now = std::fs::read_to_string(std::path::Path::new(&ws).join("notes.txt")).unwrap();
     assert!(now.contains("line two") && now.contains("line thirty-eight"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pasted_images_reach_the_run() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}})), true);
+    e.start();
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let opts = lobe_core::engine::RunOpts::from_json(&json!({"images": [{"name": "Screen Shot.PNG", "data": png}]}));
+    let run = e.start_run_opts("make it look like this", opts).unwrap();
+    assert!(run.task.contains(".lobe/attachments/image-1.png"), "{}", run.task);
+    wait_done(&run).await;
+    assert!(std::path::Path::new(&run.sandbox.root()).join(".lobe/attachments/image-1.png").is_file());
+    let files = e.call("hunks", vec![json!(run.id)]).await.unwrap();
+    let paths: Vec<String> = files.as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap().to_string()).collect();
+    assert!(paths.iter().all(|p| !p.starts_with(".lobe/")), "attachments stay out of the changes: {paths:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merged_changes_get_a_written_commit() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}})), true);
+    e.start();
+    let run = e.start_run_opts("add a greeting module", Default::default()).unwrap();
+    wait_done(&run).await;
+    assert!(e.call("commit", vec![json!("x")]).await.is_err(), "nothing staged yet");
+    e.call("merge", vec![json!(run.id)]).await.unwrap();
+    let m = e.call("commitMessage", vec![json!(run.id)]).await.unwrap();
+    assert_eq!(m["subject"], "Add a greeting module", "{m}");
+    let c = e.call("commit", vec![m["subject"].clone(), m["body"].clone()]).await.unwrap();
+    assert!(!c["commit"].as_str().unwrap().is_empty());
+    let log = std::process::Command::new("git").args(["log", "-1", "--format=%s%n%b"]).current_dir(&ws).output().unwrap();
+    let log = String::from_utf8_lossy(&log.stdout);
+    assert!(log.starts_with("Add a greeting module") && log.contains("changelog"), "{log}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_streams_takes_input_and_stops() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    let mut rx = e.bus.subscribe();
+    let r = e.call("termStart", vec![json!("printf '\\033[32mok\\033[0m\\n'; read name; echo hi $name; sleep 30"), json!("")]).await.unwrap();
+    let id = r["id"].as_str().unwrap().to_string();
+    e.call("termInput", vec![json!(id), json!("Ada")]).await.unwrap();
+    let mut text = String::new();
+    let mut exit = None;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline && exit.is_none() {
+        if let Ok(Ok(ev)) = tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
+            if ev["type"] == "term" && ev["id"] == id.as_str() {
+                text += ev["data"].as_str().unwrap_or("");
+                if ev.get("exit").is_some() {
+                    exit = Some(ev["exit"].clone());
+                }
+            }
+        }
+        if text.contains("hi Ada") && exit.is_none() {
+            e.call("termStop", vec![json!(id)]).await.unwrap();
+        }
+    }
+    assert!(text.contains("\u{1b}[32mok"), "colours kept: {text:?}");
+    assert!(text.contains("hi Ada"));
+    assert_eq!(exit, Some(Value::Null), "stopped, so no exit code");
+}

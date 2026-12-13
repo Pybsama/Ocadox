@@ -52,6 +52,7 @@ pub mod server;
 pub mod setup;
 pub mod specialist;
 pub mod symbols;
+pub mod terminal;
 pub mod tools;
 pub mod tournament;
 pub mod tune;

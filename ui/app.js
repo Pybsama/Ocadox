@@ -745,6 +745,9 @@
       case 'check':
         activity(e.ok ? 'a-pass' : 'a-fail', `<b>Check ${e.ok ? 'passed' : 'failed'}</b> ${esc(e.command)}${e.ok ? '' : '<br>' + esc(e.output.slice(-300))}`);
         break;
+      case 'term':
+        termEvent(e);
+        break;
       case 'app-update':
         $('updateBtn').hidden = false;
         $('updateBtn').textContent = `Update to ${e.version}`;
@@ -923,6 +926,83 @@
     if (d) renderDesign(d);
   }
 
+  // ---- terminal pane ---------------------------------------------------------------------
+  const T = { id: null, history: [], at: -1, style: '' };
+  const ANSI = ['#1d1b16', '#e8412f', '#7fd49a', '#ffe45c', '#4fa3e0', '#c78bf0', '#5fd4d4', '#ece6d8'];
+  const BRIGHT = ['#6b7299', '#ff7a66', '#a6f0b8', '#fff08a', '#8cc8f5', '#e0b0ff', '#8ff0f0', '#ffffff'];
+  function sgr(codes, st) {
+    const c = codes.split(';').map(Number);
+    for (let i = 0; i < c.length; i++) {
+      const n = c[i] || 0;
+      if (n === 0) Object.assign(st, { fg: null, bold: false, dim: false });
+      else if (n === 1) st.bold = true;
+      else if (n === 2) st.dim = true;
+      else if (n === 22) { st.bold = false; st.dim = false; }
+      else if (n >= 30 && n <= 37) st.fg = ANSI[n - 30];
+      else if (n >= 90 && n <= 97) st.fg = BRIGHT[n - 90];
+      else if (n === 39) st.fg = null;
+      else if (n === 38 && c[i + 1] === 5) { const k = c[i + 2]; st.fg = k < 8 ? ANSI[k] : k < 16 ? BRIGHT[k - 8] : null; i += 2; }
+      else if (n === 38 && c[i + 1] === 2) { st.fg = `rgb(${c[i + 2]},${c[i + 3]},${c[i + 4]})`; i += 4; }
+    }
+  }
+  T.st = { fg: null, bold: false, dim: false };
+  function termWrite(text, cls) {
+    const out = $('termOut');
+    const atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+    // A bare \r (progress bars) rewrites the line: keep only what comes after the last one.
+    text = text.split('\n').map(l => { const k = l.lastIndexOf('\r'); return k >= 0 && k < l.length - 1 ? l.slice(k + 1) : l.replace(/\r$/, ''); }).join('\n');
+    const re = /\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07]*\x07/g;
+    let last = 0, m;
+    const push = s => {
+      if (!s) return;
+      const span = document.createElement('span');
+      if (cls) span.className = cls;
+      if (T.st.fg) span.style.color = T.st.fg;
+      if (T.st.bold) span.style.fontWeight = '700';
+      if (T.st.dim) span.style.opacity = '.7';
+      span.textContent = s;
+      out.appendChild(span);
+    };
+    while ((m = re.exec(text))) {
+      push(text.slice(last, m.index));
+      if (m[2] === 'm') sgr(m[1], T.st);
+      last = re.lastIndex;
+    }
+    push(text.slice(last));
+    // Keep the pane light: drop the oldest output past ~4000 pieces.
+    while (out.childNodes.length > 4000) out.removeChild(out.firstChild);
+    if (atEnd) out.scrollTop = out.scrollHeight;
+  }
+  function termEvent(e) {
+    if (e.start != null) { termWrite(`\n$ ${e.start}\n`, 'term-cmd'); return; }
+    if (e.data) { termWrite(e.data, e.stream === 'err' ? 'term-err' : ''); return; }
+    if ('exit' in e && e.id === T.id) {
+      T.id = null;
+      T.st = { fg: null, bold: false, dim: false };
+      $('termStatus').textContent = e.exit === 0 ? `Done in ${e.seconds}s` : e.exit == null ? 'Stopped' : `Exited with ${e.exit} after ${e.seconds}s`;
+      $('termPrompt').textContent = '$';
+      $('termCmd').placeholder = 'git status, cargo test, npm run dev…';
+    }
+  }
+  function toggleTerm(show) {
+    const open = show != null ? show : $('term').hidden;
+    $('term').hidden = !open;
+    $('termBtn').setAttribute('aria-expanded', String(open));
+    if (open) {
+      const sel = $('termWhere'), cur = sel.value;
+      const runs = (S.state && S.state.runs || []).filter(r => r.root && !['merged', 'discarded'].includes(r.state) && !r.replay);
+      sel.innerHTML = '<option value="">In your project</option>' + runs.slice(-5).reverse().map(r => `<option value="${esc(r.id)}">In the run “${esc(r.task.split('\n')[0].slice(0, 40))}”</option>`).join('');
+      sel.value = [...sel.options].some(o => o.value === cur) ? cur : '';
+      $('termCmd').focus();
+    }
+  }
+
+  function renderAttach() {
+    const l = $('attachList');
+    l.hidden = !S.attach.length;
+    l.innerHTML = S.attach.map((a, i) => `<li><img src="${a.data}" alt="Attached image ${i + 1}"><button type="button" class="btn btn-quiet" data-unattach="${i}" aria-label="Remove image ${i + 1}">Remove</button></li>`).join('');
+  }
+
   function readFile(file) {
     return new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = fail; r.readAsDataURL(file); });
   }
@@ -986,17 +1066,65 @@
         : gp ? await tryApi('reviewPr', gp[1])
         : S.pmode === 'follow'
         ? await tryApi('followUp', prevId, task)
-        : await tryApi('startRun', task, { mode: S.pmode, review: S.pmode === 'build' && $('reviewPlan').checked });
+        : await tryApi('startRun', task, { mode: S.pmode, review: S.pmode === 'build' && $('reviewPlan').checked, images: S.attach });
       if (!r) { S.runId = prevId; return; }
       S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
       S.run = { id: r.runId, task: r.task || task, state: 'planning', steps: [], mode: gp || S.pmode === 'ask' ? 'ask' : 'build', source: gi ? 'issue' : gp ? `pr #${gp[1]}` : undefined };
       S.pmode = S.pmode === 'ask' ? 'ask' : 'build';
       $('activity').innerHTML = '';
       $('task').value = '';
+      S.attach = []; renderAttach();
       showScan();
       renderRun();
     });
     $('stopBtn').addEventListener('click', () => api('stopRun', S.runId));
+    $('termBtn').addEventListener('click', () => toggleTerm());
+    $('termClose').addEventListener('click', () => toggleTerm(false));
+    $('termClear').addEventListener('click', () => { $('termOut').textContent = ''; });
+    document.addEventListener('keydown', ev => { if (ev.ctrlKey && ev.key === '`') { ev.preventDefault(); toggleTerm(); } });
+    $('termForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const v = $('termCmd').value;
+      $('termCmd').value = '';
+      if (T.id) { termWrite(v + '\n', 'term-cmd'); await tryApi('termInput', T.id, v); return; }
+      if (!v.trim()) return;
+      if (v.trim() === 'clear' || v.trim() === 'cls') { $('termOut').textContent = ''; return; }
+      T.history.push(v); T.at = T.history.length;
+      const r = await tryApi('termStart', v, $('termWhere').value);
+      if (!r) return;
+      T.id = r.id;
+      $('termStatus').textContent = 'Running… Ctrl+C stops it';
+      $('termPrompt').textContent = '›';
+      $('termCmd').placeholder = 'Type input for the command, or Ctrl+C to stop it';
+    });
+    $('termCmd').addEventListener('keydown', ev => {
+      if (ev.ctrlKey && ev.key === 'c' && T.id && !window.getSelection().toString()) { ev.preventDefault(); api('termStop', T.id); return; }
+      if (T.id || !T.history.length) return;
+      if (ev.key === 'ArrowUp') { ev.preventDefault(); T.at = Math.max(0, T.at - 1); $('termCmd').value = T.history[T.at]; }
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); T.at = Math.min(T.history.length, T.at + 1); $('termCmd').value = T.history[T.at] || ''; }
+    });
+    // Screenshots and mockups: paste or drop into the task box (up to 4).
+    S.attach = [];
+    const addImages = async files => {
+      for (const f of files) {
+        if (!f.type.startsWith('image/')) continue;
+        if (S.attach.length >= 4) { toast('Up to 4 images per task.'); break; }
+        if (f.size > 8e6) { toast(`${f.name || 'That image'} is over 8 MB.`); continue; }
+        S.attach.push({ name: f.name || `pasted-${S.attach.length + 1}.png`, data: await readFile(f) });
+      }
+      renderAttach();
+    };
+    $('task').addEventListener('paste', ev => {
+      const files = [...(ev.clipboardData ? ev.clipboardData.files : [])];
+      if (files.some(f => f.type.startsWith('image/'))) { ev.preventDefault(); addImages(files); }
+    });
+    $('task').addEventListener('dragover', ev => { ev.preventDefault(); $('task').classList.add('drop'); });
+    $('task').addEventListener('dragleave', () => $('task').classList.remove('drop'));
+    $('task').addEventListener('drop', ev => { ev.preventDefault(); $('task').classList.remove('drop'); addImages([...ev.dataTransfer.files]); });
+    $('attachList').addEventListener('click', ev => {
+      const b = ev.target.closest('[data-unattach]');
+      if (b) { S.attach.splice(+b.dataset.unattach, 1); renderAttach(); }
+    });
     $('prBtn').addEventListener('click', async () => {
       $('prBtn').disabled = true;
       toast('Pushing a branch and opening the pull request…');
@@ -1277,7 +1405,22 @@
       const { all, picked } = pickedHunks();
       const r = all && picked.length < all ? await api('mergeHunks', S.runId, picked) : await api('merge', S.runId);
       toast(r.message);
-      if (r.ok !== false && S.run) { S.run.closed = true; renderComposer(); }
+      if (r.ok !== false && S.run) {
+        S.run.closed = true; renderComposer();
+        $('commitBox').hidden = false;
+        $('commitMsg').value = '';
+        $('commitMsg').placeholder = 'Writing a message from the changes…';
+        const m = await api('commitMessage', S.runId).catch(() => null);
+        if (m && !$('commitMsg').value) $('commitMsg').value = m.body ? `${m.subject}\n\n${m.body}` : m.subject;
+        $('commitMsg').placeholder = 'What this change does';
+      }
+    });
+    $('commitSkip').addEventListener('click', () => { $('commitBox').hidden = true; });
+    $('commitBox').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const [subject, ...rest] = $('commitMsg').value.split('\n');
+      const r = await tryApi('commit', subject, rest.join('\n').trim());
+      if (r) { $('commitBox').hidden = true; toast(`Committed ${r.commit}.`); }
     });
     $('undoBtn').addEventListener('click', async () => {
       const r = await api('undo', S.runId);

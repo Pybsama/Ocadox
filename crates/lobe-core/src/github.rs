@@ -135,11 +135,9 @@ pub async fn open_pr(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Value> {
         cleanup().await;
         bail!("Couldn't combine the run's commits: {}", sq.err.trim());
     }
-    let title: String = {
-        let t = run.task.split("\n\n(This follows up").next().unwrap_or(&run.task);
-        let first = t.lines().next().unwrap_or("Changes from Lobe").trim();
-        first.chars().take(72).collect()
-    };
+    let task = run.task.split("\n\n(This follows up").next().unwrap_or(&run.task).to_string();
+    let staged = git(engine, Some(&tmp), &["diff", "--cached"]).await.out;
+    let (title, summary) = engine.write_up(&task, &staged).await;
     let steps: Vec<String> = run
         .board
         .lock()
@@ -149,7 +147,11 @@ pub async fn open_pr(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Value> {
         .filter(|s| s.status == "done")
         .map(|s| format!("- {} ({}): {}", s.goal, s.model.as_deref().unwrap_or("?"), s.summary.as_deref().unwrap_or("").lines().next().unwrap_or("")))
         .collect();
-    let mut body = format!("Made with [Lobe](https://github.com/kennethyork/Lobe) on local models.\n\n**Steps**\n{}\n", steps.join("\n"));
+    let mut body = String::new();
+    if !summary.is_empty() {
+        body.push_str(&format!("{summary}\n\n"));
+    }
+    body.push_str(&format!("Made with [Lobe](https://github.com/kennethyork/Lobe) on local models.\n\n**Steps**\n{}\n", steps.join("\n")));
     if let Some(r) = run.receipt.lock().unwrap().clone() {
         let toks = r["tokens_in"].as_u64().unwrap_or(0) + r["tokens_out"].as_u64().unwrap_or(0);
         body.push_str(&format!("\n{} tokens in {}s on your own GPU.\n", toks, r["seconds"]));

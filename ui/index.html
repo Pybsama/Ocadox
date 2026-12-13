@@ -34,6 +34,7 @@
     </div>
     <div class="top-actions">
       <button class="btn btn-quiet" id="pauseBtn" type="button">Pause models</button>
+      <button class="btn btn-quiet" id="termBtn" type="button" aria-expanded="false" aria-controls="term" title="Ctrl+`">Terminal</button>
       <button class="btn btn-quiet" id="improveBtn" type="button" aria-expanded="false" aria-controls="improve">Improve</button>
       <button class="btn btn-quiet" id="limitsBtn" type="button" aria-expanded="false" aria-controls="limits">Limits</button>
     </div>
@@ -122,6 +123,14 @@
           </div>
         </div>
         <p class="changes-note" id="changesNote"></p>
+        <form class="commit-box" id="commitBox" hidden>
+          <label for="commitMsg">Commit message</label>
+          <textarea id="commitMsg" rows="4" spellcheck="true"></textarea>
+          <div class="changes-actions">
+            <button class="btn btn-hot" type="submit">Commit</button>
+            <button class="btn btn-quiet" type="button" id="commitSkip">Not now</button>
+          </div>
+        </form>
         <p class="changes-note doubt-legend" id="doubtLegend" hidden><span class="doubt-mark">?</span> marks lines the model was least sure about. Check those first.</p>
         <div class="diff" id="diff"></div>
       </div>
@@ -418,7 +427,8 @@
     <form class="prompt" id="promptForm">
       <div class="prompt-main">
         <label for="task" class="visually-hidden">Task</label>
-        <textarea id="task" rows="2" placeholder="What should the brain build?"></textarea>
+        <textarea id="task" rows="2" placeholder="What should the brain build? Paste or drop a screenshot to show what you mean."></textarea>
+        <ul class="attach-list" id="attachList" aria-label="Attached images" hidden></ul>
         <div class="prompt-opts" id="promptOpts">
           <div class="seg" role="radiogroup" aria-label="What to do">
             <button type="button" role="radio" data-pmode="build" aria-checked="true">Build</button>
@@ -435,6 +445,22 @@
     </form>
     <p class="toast" id="toast" role="status" hidden></p>
   </footer>
+
+  <section class="term" id="term" hidden aria-label="Terminal">
+    <div class="term-head">
+      <label for="termWhere" class="visually-hidden">Run commands in</label>
+      <select id="termWhere"><option value="">In your project</option></select>
+      <span class="term-status" id="termStatus" aria-live="polite"></span>
+      <button class="btn btn-quiet" id="termClear" type="button">Clear</button>
+      <button class="btn btn-quiet" id="termClose" type="button">Close</button>
+    </div>
+    <pre class="term-out" id="termOut" tabindex="0"></pre>
+    <form class="term-in" id="termForm">
+      <span class="term-prompt" aria-hidden="true" id="termPrompt">$</span>
+      <label for="termCmd" class="visually-hidden">Command</label>
+      <input id="termCmd" type="text" autocomplete="off" spellcheck="false" placeholder="git status, cargo test, npm run dev…">
+    </form>
+  </section>
 
   <script src="bridge.js"></script>
   <script src="scan.js"></script>

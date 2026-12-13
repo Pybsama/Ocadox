@@ -79,6 +79,13 @@ async fn admit(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
 
 async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
     run.sandbox.prepare().await?;
+    for (name, bytes) in &run.attachments {
+        let p = std::path::Path::new(&run.sandbox.root()).join(name);
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, bytes);
+    }
     let root = run.sandbox.root();
     let cache = engine.cfg.read().unwrap().state_dir().join("index");
     let focus = run.task.clone();

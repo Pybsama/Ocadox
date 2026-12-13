@@ -111,7 +111,7 @@ pub async fn serve(engine: Arc<Engine>, port: u16, lan: bool) -> Result<()> {
         }
     }
     println!("Press Ctrl+C to stop.");
-    axum::serve(listener, router(state)).await?;
+    axum::serve(listener, router(state).into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 
@@ -124,7 +124,7 @@ pub async fn start_lan(engine: Arc<Engine>, port: u16) -> Result<(String, tokio:
     let url = format!("http://{ip}:{port}/?t={token}");
     let state = AppState { engine, token, lan: true };
     let h = tokio::spawn(async move {
-        let _ = axum::serve(listener, router(state)).await;
+        let _ = axum::serve(listener, router(state).into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
     });
     Ok((url, h.abort_handle()))
 }
@@ -162,12 +162,16 @@ async fn events(State(s): State<AppState>, Query(q): Query<HashMap<String, Strin
     Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::default()).into_response()
 }
 
-async fn api(State(s): State<AppState>, Path(method): Path<String>, headers: HeaderMap, body: Option<Json<Vec<Value>>>) -> Response {
+async fn api(State(s): State<AppState>, axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>, Path(method): Path<String>, headers: HeaderMap, body: Option<Json<Vec<Value>>>) -> Response {
     if headers.get("x-lobe-token").and_then(|v| v.to_str().ok()) != Some(s.token.as_str()) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"ok": false, "error": "Missing or wrong token. Open the URL printed in the terminal."}))).into_response();
     }
     if !API.contains(&method.as_str()) {
         return (StatusCode::NOT_FOUND, Json(json!({"ok": false, "error": format!("Unknown API method {method}")}))).into_response();
+    }
+    // The terminal runs anything you type, so only on this computer, not from a phone.
+    if method.starts_with("term") && !peer.ip().is_loopback() {
+        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "The terminal only works on the computer Lobe runs on."}))).into_response();
     }
     let args = body.map(|Json(a)| a).unwrap_or_default();
     match s.engine.call(&method, args).await {

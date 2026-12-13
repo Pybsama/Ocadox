@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop",
 ];
 
 /// How to start a run.
@@ -49,12 +49,26 @@ pub struct RunOpts {
     /// Nobody is watching (scheduled tasks).
     pub unattended: bool,
     pub source: Option<String>,
+    /// Images you pasted or dropped into the task: (file name, bytes).
+    pub images: Vec<(String, Vec<u8>)>,
 }
 
 impl RunOpts {
     /// Options from the app: {"mode": "ask", "review": true}.
     pub fn from_json(v: &Value) -> Self {
-        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), ..Default::default() }
+        let images = v["images"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(4)
+            .filter_map(|i| {
+                let data = i["data"].as_str()?;
+                let b64 = data.split_once(',').map(|x| x.1).unwrap_or(data);
+                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim()).ok()?;
+                (bytes.len() <= 8_000_000).then(|| (i["name"].as_str().unwrap_or("image.png").to_string(), bytes))
+            })
+            .collect();
+        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, ..Default::default() }
     }
 }
 
@@ -272,6 +286,39 @@ impl Engine {
             .await;
         self.scheduler.release(&route.model);
         Ok(r?.text.trim().to_string())
+    }
+
+    /// A commit message for a diff, by the fast lobe: a subject line of at
+    /// most 72 characters and a short body. Falls back to the task's first line.
+    pub async fn write_up(&self, task: &str, diff: &str) -> (String, String) {
+        let fallback = || (task.lines().next().unwrap_or("Changes from Lobe").trim().chars().take(72).collect::<String>(), String::new());
+        let Ok(route) = self.router.route("fast") else { return fallback() };
+        let Ok(model) = self.model(&route.model) else { return fallback() };
+        if self.scheduler.acquire(&route.model, route.adapter.as_deref()).await.is_err() {
+            return fallback();
+        }
+        let clipped: String = diff.chars().take(12000).collect();
+        let r = self
+            .chat(
+                &model,
+                &[
+                    json!({"role": "system", "content": "[[lobe:commit]] Write a git commit message for this change. First line: what it does, in the imperative, at most 72 characters, no period. Then a blank line and up to 5 short lines saying what changed and why, plain text. Describe only what the diff shows. Reply with the message only."}),
+                    json!({"role": "user", "content": format!("Task: {task}\n\nDiff:\n{clipped}")}),
+                ],
+                ChatOpts { max_tokens: Some(300), ..Default::default() },
+            )
+            .await;
+        self.scheduler.release(&route.model);
+        let Ok(r) = r else { return fallback() };
+        let no_think = regex::Regex::new(r"(?s)<think>.*?</think>").map(|re| re.replace_all(&r.text, "").to_string()).unwrap_or(r.text.clone());
+        let text = no_think.trim().trim_matches('`').trim().to_string();
+        let mut lines = text.lines();
+        let subject: String = lines.next().unwrap_or("").trim().trim_end_matches('.').chars().take(72).collect();
+        if subject.len() < 4 {
+            return fallback();
+        }
+        let body = lines.collect::<Vec<_>>().join("\n").trim().to_string();
+        (subject, body)
     }
 
     fn run(&self, id: &str) -> Result<Arc<Run>> {
@@ -542,6 +589,38 @@ impl Engine {
             }
             // Accept changes one at a time (from the editor): staged in your
             // project, and the run stays open for the rest.
+            "termStart" => crate::terminal::start(self, &s(0), Some(s(1).as_str())).await,
+            "termInput" => crate::terminal::input(&s(0), &s(1)).await.map(|_| Value::Null),
+            "termStop" => crate::terminal::stop(&s(0)).await.map(|_| Value::Null),
+            "commitMessage" => {
+                let r = self.run(&s(0))?;
+                let ws = self.cfg.read().unwrap().workspace.clone();
+                // What's staged in your project (after a merge), else the run's own diff.
+                let staged = crate::proc::run_str(&["git", "diff", "--cached"], Some(&ws), 30).await.out;
+                let diff = if staged.trim().is_empty() { r.sandbox.diff().await } else { staged };
+                let (subject, body) = self.write_up(&r.task, &diff).await;
+                Ok(json!({"subject": subject, "body": body}))
+            }
+            "commit" => {
+                let ws = self.cfg.read().unwrap().workspace.clone();
+                let (subject, body) = (s(0), s(1));
+                if subject.trim().is_empty() {
+                    bail!("Write a commit message first.");
+                }
+                if crate::proc::run_str(&["git", "diff", "--cached", "--quiet"], Some(&ws), 30).await.code == 0 {
+                    bail!("Nothing is staged. Merge the run's changes first.");
+                }
+                let mut argv = vec!["git", "commit", "-q", "-m", subject.trim()];
+                if !body.trim().is_empty() {
+                    argv.extend(["-m", body.trim()]);
+                }
+                let c = crate::proc::run_str(&argv, Some(&ws), 60).await;
+                if c.code != 0 {
+                    bail!("git couldn't commit: {}", if c.err.trim().is_empty() { c.out.trim() } else { c.err.trim() });
+                }
+                let id = crate::proc::run_str(&["git", "rev-parse", "--short", "HEAD"], Some(&ws), 10).await.out.trim().to_string();
+                Ok(json!({"commit": id}))
+            }
             "acceptHunks" => {
                 let r = self.run(&s(0))?;
                 let chosen: Vec<(String, usize)> = args
@@ -807,7 +886,7 @@ impl Engine {
     }
 
     pub fn start_run_opts(self: &Arc<Self>, task: &str, opts: RunOpts) -> Result<Arc<Run>> {
-        let RunOpts { base, replay, pins, checks, mut mode, review, keep_base, unattended, source } = opts;
+        let RunOpts { base, replay, pins, checks, mut mode, review, keep_base, unattended, source, images } = opts;
         // Slash commands expand into their template.
         let expanded;
         let mut task = task.trim();
@@ -829,6 +908,25 @@ impl Engine {
         if task.is_empty() {
             bail!("Describe what you want built first.");
         }
+        // Pasted images go in the run's folder; the planner is told where, so a
+        // vision step reads them and the visual check compares against them.
+        let attachments: Vec<(String, Vec<u8>)> = images
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, bytes))| {
+                let ext = std::path::Path::new(&name).extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).filter(|e| ["png", "jpg", "jpeg", "webp", "gif"].contains(&e.as_str())).unwrap_or_else(|| "png".into());
+                (format!(".lobe/attachments/image-{}.{ext}", i + 1), bytes)
+            })
+            .collect();
+        let with_images;
+        if !attachments.is_empty() {
+            with_images = format!(
+                "{task}\n\nI attached {} image(s): {}. They show what I mean (a screenshot, a mockup or an error). Have a vision step look at them, and if this builds a page, list them in that step's files so the result is compared against them.",
+                attachments.len(),
+                attachments.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(", ")
+            );
+            task = &with_images;
+        }
         let id = format!("{}-{:04x}", chrono_like_stamp(), rand::random::<u16>());
         let mut sandbox = Sandbox::new(self.cfg.clone(), self.governor.clone(), self.approvals.clone(), self.bus.clone(), id.clone());
         sandbox.start_at = base;
@@ -840,6 +938,7 @@ impl Engine {
         run.mode = if mode.as_deref() == Some("ask") { "ask".into() } else { "build".into() };
         run.review = review && !replay && !unattended && run.mode == "build";
         run.source = source;
+        run.attachments = attachments;
         let run = Arc::new(run);
         self.runs.lock().unwrap().push(run.clone());
         self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "source": run.source}));
