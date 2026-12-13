@@ -1,31 +1,132 @@
-//! The tools a specialist can call. Every call is one JSON object:
-//!   {"tool": "<name>", "args": {...}}
+//! The tools agents can call, modelled on OpenCode's: read, edit, write,
+//! shell, glob, grep, todowrite and subagent, plus Lobe's own lookup,
+//! find_code, docs, browser and note. With native tool calling a model can
+//! make several calls in one turn; in text mode each reply is one JSON object
+//! {"tool": "<name>", "args": {...}}.
 
 use crate::mcp::McpClient;
-use crate::proc;
 use crate::repair::ToolSpec;
 use crate::run::Run;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const MAX_RESULT: usize = 6000;
 
-const BUILTIN: [(&str, &str, &str, &[&str]); 14] = [
-    ("list_files", "List files under a folder (recursive, skips .git and build folders).", r#"{"path": "."}"#, &[]),
-    ("read_file", "Read a file. Optional 1-based line range.", r#"{"path": "src/main.rs", "start": 1, "end": 120}"#, &["path"]),
-    ("search", "Search file contents with a regular expression.", r#"{"pattern": "fn login", "path": "."}"#, &["pattern"]),
-    ("find_symbol", "Where a function, class or type is defined, and every place it's used.", r#"{"name": "login"}"#, &["name"]),
-    ("lookup", "Ask the language server about a symbol in a file: its definition, every reference, its type, or implementations. More exact than find_symbol when names repeat.", r#"{"symbol": "save", "path": "src/store.py", "line": 42, "what": "definition"}"#, &["symbol", "path"]),
-    ("find_code", "Find code by what it does, when you don't know its name.", r#"{"query": "where passwords are checked"}"#, &["query"]),
-    ("docs", "Look up a library's real API at the exact version this project uses (READMEs and public signatures with their doc comments). Use it before calling a library function you're not sure about.", r#"{"package": "serde_json", "query": "parse a string into a value"}"#, &["query"]),
-    ("write_file", "Create or overwrite a whole file.", r#"{"path": "src/new.rs", "content": "..."}"#, &["path", "content"]),
-    ("edit_file", "Replace one exact snippet in a file. \"find\" must match exactly once.", r#"{"path": "src/a.rs", "find": "old text", "replace": "new text"}"#, &["path", "find", "replace"]),
-    ("run_command", "Run a shell command in the project (sandboxed, may need approval).", r#"{"command": "cargo test"}"#, &["command"]),
-    ("browser", "Open a page from the project (or localhost) in a real headless browser and use it: open, click, type, press, wait_for, text, eval. Returns what happened, the page text and any console errors.", r##"{"actions": [{"open": "index.html"}, {"click": "#start"}, {"type": ["#name", "Ada"]}, {"press": "Enter"}, {"text": "main"}]}"##, &["actions"]),
-    ("ask", "Ask another of your team's models for help and get its answer: lobe \"reason\" to think a problem through, \"vision\" to look at images or screenshots (name them in files), \"fast\" for quick writing, \"plan\" to order a big job.", r#"{"lobe": "reason", "question": "Why does the login test fail with a 302?", "files": ["src/auth.py"]}"#, &["lobe", "question"]),
-    ("note", "Leave a note on the shared task board for later steps.", r#"{"text": "Auth lives in src/auth.rs"}"#, &["text"]),
-    ("finish", "End this step with a one or two sentence summary of what you did.", r#"{"summary": "..."}"#, &["summary"]),
+/// The tools agents get, shaped like OpenCode's: each has a name, a
+/// description and a JSON schema for its input, so models that support native
+/// tool calling get real tool definitions. Models that don't get the same list
+/// as text and reply with one JSON object.
+struct Def {
+    name: &'static str,
+    description: &'static str,
+    params: fn() -> Value,
+    example: &'static str,
+}
+
+fn obj(props: Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": props, "required": required})
+}
+
+const BUILTIN: &[Def] = &[
+    Def {
+        name: "read",
+        description: "Read a file or list a directory. Each line comes back prefixed with its 1-based number as `<n>: `; the prefix isn't part of the file, so leave it out of edits. Reads up to 2000 lines at a time; use offset and limit for big files, and grep to find a spot first.",
+        params: || obj(json!({"path": {"type": "string", "description": "File or directory to read"}, "offset": {"type": "integer", "description": "Line to start from (1-based)"}, "limit": {"type": "integer", "description": "How many lines to read (default and most 2000)"}}), &["path"]),
+        example: r#"{"path": "src/main.rs", "offset": 1, "limit": 200}"#,
+    },
+    Def {
+        name: "edit",
+        description: "Change a file by replacing exact text. oldString must match the file exactly once, including indentation (copy it from read, without the line numbers); add surrounding lines to make it unique, or set replaceAll to change every occurrence. If there's no exact match it retries ignoring curly quotes, dash and space variants, then trailing spaces on each line. Line endings are kept.",
+        params: || obj(json!({"path": {"type": "string", "description": "File to edit"}, "oldString": {"type": "string", "description": "Exact text to find"}, "newString": {"type": "string", "description": "Text to put in its place (different from oldString)"}, "replaceAll": {"type": "boolean", "description": "Replace every occurrence (default false)"}}), &["path", "oldString", "newString"]),
+        example: r#"{"path": "src/a.rs", "oldString": "let x = 1;", "newString": "let x = 2;"}"#,
+    },
+    Def {
+        name: "write",
+        description: "Create a file, or overwrite one completely. Folders are created as needed. For changes to part of a file, use edit.",
+        params: || obj(json!({"path": {"type": "string", "description": "File to write"}, "content": {"type": "string", "description": "The whole new content"}}), &["path", "content"]),
+        example: r#"{"path": "src/new.rs", "content": "..."}"#,
+    },
+    Def {
+        name: "shell",
+        description: "Run a shell command in the project (sandboxed). Your test command and read-only commands run straight away; others may need approval. Returns the exit code and output. Prefer workdir over `cd`.",
+        params: || obj(json!({"command": {"type": "string", "description": "The command to run"}, "workdir": {"type": "string", "description": "Folder in the project to run it in (default: the project root)"}, "timeout": {"type": "integer", "description": "Milliseconds before it's stopped (default 120000, most 600000)"}}), &["command"]),
+        example: r#"{"command": "cargo test"}"#,
+    },
+    Def {
+        name: "glob",
+        description: "Find files by name pattern, newest first (for example \"**/*.ts\" or \"src/**/test_*.py\"; a pattern without / matches file names anywhere).",
+        params: || obj(json!({"pattern": {"type": "string", "description": "Glob pattern"}, "path": {"type": "string", "description": "Folder to search (default: the project)"}, "limit": {"type": "integer", "description": "Most files to return (default 100)"}}), &["pattern"]),
+        example: r#"{"pattern": "**/*.py"}"#,
+    },
+    Def {
+        name: "grep",
+        description: "Search file contents with a regular expression (or exact text with literal). Returns path:line: text for each match. Narrow it with path or include.",
+        params: || obj(json!({"pattern": {"type": "string", "description": "Regular expression, or exact text with literal"}, "path": {"type": "string", "description": "File or folder to search (default: the project)"}, "include": {"type": "string", "description": "Only files matching this glob, like \"*.js\" or \"*.{ts,tsx}\""}, "literal": {"type": "boolean", "description": "Treat pattern as exact text (default false)"}, "caseSensitive": {"type": "boolean", "description": "Match case (default true)"}, "limit": {"type": "integer", "description": "Most matching lines (default 100)"}}), &["pattern"]),
+        example: r#"{"pattern": "fn login", "include": "*.rs"}"#,
+    },
+    Def {
+        name: "todowrite",
+        description: "Keep a short to-do list for this task and update it as you go: mark one item in_progress at a time and completed as soon as it's done. Use it for work with three or more parts.",
+        params: || obj(json!({"todos": {"type": "array", "description": "The whole updated list", "items": {"type": "object", "properties": {"content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"]}}, "required": ["content", "status"]}}}), &["todos"]),
+        example: r#"{"todos": [{"content": "Add the route", "status": "in_progress"}, {"content": "Write a test", "status": "pending"}]}"#,
+    },
+    Def {
+        name: "subagent",
+        description: "Hand a question or a piece of research to another of your team's models and get its answer. agent: \"reason\" to think a problem through, \"vision\" to look at images or screenshots (name them in files), \"fast\" for quick writing, \"plan\" to order a big job. It can read and search the project itself.",
+        params: || obj(json!({"agent": {"type": "string", "enum": ["reason", "vision", "fast", "plan"], "description": "Which teammate"}, "description": {"type": "string", "description": "3-5 word label"}, "prompt": {"type": "string", "description": "What it should find out or do"}, "files": {"type": "array", "items": {"type": "string"}, "description": "Files or images it should look at"}}), &["agent", "prompt"]),
+        example: r#"{"agent": "reason", "description": "why login fails", "prompt": "Why does the login test get a 302?", "files": ["src/auth.py"]}"#,
+    },
+    Def {
+        name: "lookup",
+        description: "Ask the language server about a symbol in a file: its definition, every reference, its type, or implementations. More exact than grep when names repeat.",
+        params: || obj(json!({"symbol": {"type": "string"}, "path": {"type": "string", "description": "A file where the symbol appears"}, "line": {"type": "integer", "description": "Line where it appears, if you know it"}, "what": {"type": "string", "enum": ["definition", "references", "type", "implementations"]}}), &["symbol", "path"]),
+        example: r#"{"symbol": "save", "path": "src/store.py", "line": 42, "what": "definition"}"#,
+    },
+    Def {
+        name: "find_code",
+        description: "Find code by what it does when you don't know its name.",
+        params: || obj(json!({"query": {"type": "string", "description": "What the code does, in words"}}), &["query"]),
+        example: r#"{"query": "where passwords are checked"}"#,
+    },
+    Def {
+        name: "docs",
+        description: "Look up a library's real API at the exact version this project uses (READMEs and public signatures). Use it before calling a library function you're not sure about.",
+        params: || obj(json!({"package": {"type": "string", "description": "Package name, if you know it"}, "query": {"type": "string", "description": "What you want to do"}}), &["query"]),
+        example: r#"{"package": "serde_json", "query": "parse a string into a value"}"#,
+    },
+    Def {
+        name: "browser",
+        description: "Open a page from the project (or localhost) in a real headless browser and use it: open, click, type, press, wait_for, text, eval. Returns what happened, the page text and any console errors.",
+        params: || obj(json!({"actions": {"type": "array", "description": "Steps like {\"open\": \"index.html\"}, {\"click\": \"#start\"}, {\"type\": [\"#name\", \"Ada\"]}, {\"press\": \"Enter\"}, {\"text\": \"main\"}", "items": {"type": "object"}}}), &["actions"]),
+        example: r##"{"actions": [{"open": "index.html"}, {"click": "#start"}, {"text": "main"}]}"##,
+    },
+    Def {
+        name: "note",
+        description: "Leave a note on the shared task board for other steps and teammates.",
+        params: || obj(json!({"text": {"type": "string"}}), &["text"]),
+        example: r#"{"text": "Auth lives in src/auth.rs"}"#,
+    },
+    Def {
+        name: "finish",
+        description: "Say you're done, with a one or two sentence summary. (Replying without a tool call also ends your turn.) Lobe runs the checks first; if they fail you'll get the error to fix.",
+        params: || obj(json!({"summary": {"type": "string"}}), &["summary"]),
+        example: r#"{"summary": "..."}"#,
+    },
+];
+
+/// Older tool names, still accepted (models trained on them, text mode, scripts).
+const ALIASES: &[(&str, &[&str])] = &[
+    ("list_files", &[]),
+    ("read_file", &["path"]),
+    ("search", &["pattern"]),
+    ("find_symbol", &["name"]),
+    ("write_file", &["path", "content"]),
+    ("edit_file", &["path", "find", "replace"]),
+    ("run_command", &["command"]),
+    ("ask", &["question"]),
+    ("bash", &["command"]),
+    ("task", &["prompt"]),
 ];
 
 pub struct ToolInfo {
@@ -33,53 +134,143 @@ pub struct ToolInfo {
     pub description: String,
     pub args: String,
     pub required: Vec<String>,
+    pub params: Value,
 }
 
 pub fn specs(mcp: &[Arc<McpClient>]) -> Vec<ToolInfo> {
     let mut v: Vec<ToolInfo> = BUILTIN
         .iter()
-        .map(|(n, d, a, r)| ToolInfo { name: n.to_string(), description: d.to_string(), args: a.to_string(), required: r.iter().map(|s| s.to_string()).collect() })
+        .map(|d| {
+            let params = (d.params)();
+            let required = params["required"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            ToolInfo { name: d.name.to_string(), description: d.description.to_string(), args: d.example.to_string(), required, params }
+        })
         .collect();
     for c in mcp {
         for t in c.tools() {
+            let mut params = t["inputSchema"].clone();
+            if !params.is_object() {
+                params = obj(json!({}), &[]);
+            }
             v.push(ToolInfo {
                 name: format!("{}.{}", c.name, t["name"].as_str().unwrap_or("")),
                 description: t["description"].as_str().unwrap_or("").to_string(),
                 args: t["inputSchema"]["properties"].to_string(),
                 required: t["inputSchema"]["required"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+                params,
             });
         }
     }
     v
 }
 
+/// Native tool definitions, in the OpenAI format both Ollama and OpenAI-style servers take.
+pub fn definitions(specs: &[ToolInfo]) -> Value {
+    Value::Array(
+        specs
+            .iter()
+            .map(|s| json!({"type": "function", "function": {"name": s.name.replace('.', "__"), "description": s.description, "parameters": s.params}}))
+            .collect(),
+    )
+}
+
+/// The definitions for just these tools (read-only helpers, for subagents).
+pub fn definitions_for(names: &[&str]) -> Value {
+    let specs: Vec<ToolInfo> = specs(&[]).into_iter().filter(|s| names.contains(&s.name.as_str())).collect();
+    definitions(&specs)
+}
+
 pub fn repair_specs(specs: &[ToolInfo]) -> Vec<(String, ToolSpec)> {
-    specs.iter().map(|s| (s.name.clone(), ToolSpec { required: s.required.clone() })).collect()
+    let mut v: Vec<(String, ToolSpec)> = specs.iter().map(|s| (s.name.clone(), ToolSpec { required: s.required.clone() })).collect();
+    v.extend(ALIASES.iter().map(|(n, r)| (n.to_string(), ToolSpec { required: r.iter().map(|x| x.to_string()).collect() })));
+    v
 }
 
 pub fn describe(specs: &[ToolInfo]) -> String {
     specs.iter().map(|s| format!("- {}: {} args: {}\n", s.name, s.description, s.args)).collect()
 }
 
-/// Run a tool. Returns (ok, result text).
+/// An old tool name and its arguments, in today's shape. MCP names come back from
+/// native calls with `__` in place of the dot (dots aren't allowed in tool names).
+pub fn canonical(tool: &str, args: &Map<String, Value>) -> (String, Map<String, Value>) {
+    let mut a = args.clone();
+    let mv = |a: &mut Map<String, Value>, from: &str, to: &str| {
+        if let Some(v) = a.remove(from) {
+            a.entry(to.to_string()).or_insert(v);
+        }
+    };
+    let name = match tool {
+        "list_files" => {
+            let p = a.remove("path");
+            a.clear();
+            a.insert("pattern".into(), json!("**/*"));
+            if let Some(p) = p {
+                a.insert("path".into(), p);
+            }
+            "glob"
+        }
+        "read_file" => {
+            let start = a.remove("start").and_then(|v| v.as_u64());
+            let end = a.remove("end").and_then(|v| v.as_u64());
+            if let Some(s) = start {
+                a.insert("offset".into(), json!(s));
+            }
+            if let (Some(e), s) = (end, start.unwrap_or(1)) {
+                a.insert("limit".into(), json!(e.saturating_sub(s) + 1));
+            }
+            "read"
+        }
+        "search" => "grep",
+        "write_file" => "write",
+        "edit_file" => {
+            mv(&mut a, "find", "oldString");
+            mv(&mut a, "replace", "newString");
+            "edit"
+        }
+        "run_command" | "bash" => "shell",
+        "ask" | "task" => {
+            mv(&mut a, "lobe", "agent");
+            mv(&mut a, "question", "prompt");
+            mv(&mut a, "subagent_type", "agent");
+            "subagent"
+        }
+        t if t.contains("__") && !t.starts_with("__") => return (t.replacen("__", ".", 1), a),
+        t => t,
+    };
+    (name.to_string(), a)
+}
+
+/// Run a tool. Returns (ok, result text). `caller` is the model making the
+/// call (a subagent lets go of it while it works).
 pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<McpClient>], tool: &str, args: &Map<String, Value>, caller: Option<&str>) -> (bool, String) {
+    let (tool, args) = canonical(tool, args);
+    let args = &args;
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let n = |k: &str| args.get(k).and_then(Value::as_u64);
+    let n = |k: &str| args.get(k).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|x| x.trim().parse().ok())));
+    let b = |k: &str| args.get(k).and_then(|v| v.as_bool().or_else(|| v.as_str().map(|x| x == "true")));
     let root = run.sandbox.root();
-    let r: Result<String, String> = match tool {
-        "list_files" => list_files(&root, &s("path")),
-        "read_file" => read_file(&root, &s("path"), n("start").unwrap_or(1), n("end")),
-        "search" => search(&root, &s("pattern"), &s("path")).await,
+    let r: Result<String, String> = match tool.as_str() {
+        "read" => read(&root, &s("path"), n("offset"), n("limit")),
+        "glob" => {
+            let (r, p, d, l) = (root.clone(), s("pattern"), s("path"), n("limit").unwrap_or(100) as usize);
+            tokio::task::spawn_blocking(move || glob(&r, &p, &d, l)).await.unwrap_or_else(|e| Err(e.to_string()))
+        }
+        "grep" => {
+            let o = GrepOpts { pattern: s("pattern"), path: s("path"), include: s("include"), literal: b("literal").unwrap_or(false), case_sensitive: b("caseSensitive").unwrap_or(true), limit: n("limit").unwrap_or(100) as usize };
+            let r = root.clone();
+            tokio::task::spawn_blocking(move || grep(&r, &o)).await.unwrap_or_else(|e| Err(e.to_string()))
+        }
         "find_symbol" => {
             let cache = engine.cfg.read().unwrap().state_dir().join("index");
             let (r, name) = (root.clone(), s("name"));
             Ok(tokio::task::spawn_blocking(move || crate::symbols::find_symbol(&r, Some(&cache), &name)).await.unwrap_or_default())
         }
         "find_code" => Ok(crate::search::find_text(engine, &root, &s("query")).await),
-        "ask" => crate::helpers::ask(engine, run, caller, args).await.map_err(|e| e.to_string()),
+        "subagent" => Box::pin(crate::helpers::ask(engine, run, caller, args)).await.map_err(|e| e.to_string()),
+        "todowrite" => Ok(todowrite(engine, run, args)),
         "lookup" => {
             let what = Some(s("what")).filter(|w| !w.is_empty()).unwrap_or_else(|| "definition".into());
-            let line = args.get("line").and_then(|l| l.as_u64().or_else(|| l.as_str().and_then(|x| x.parse().ok()))).map(|l| l as usize);
+            let line = n("line").map(|l| l as usize);
             match crate::lsp::lookup(Path::new(&root), &s("path"), &s("symbol"), line, &what).await {
                 Ok(t) => Ok(t),
                 // No server for this language (or it failed): the tree-sitter index still knows names.
@@ -100,8 +291,8 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
             Ok(tokio::task::spawn_blocking(move || crate::docs::search(&ws, &state, &p, &q)).await.unwrap_or_default())
         }
         "browser" => crate::browser::tool(crate::browser::browser_path(engine), &root, args).await.map_err(|e| e.to_string()),
-        "write_file" | "edit_file" => {
-            let r = if tool == "write_file" { write_file(&root, &s("path"), &s("content")) } else { edit_file(&root, &s("path"), &s("find"), &s("replace")) };
+        "write" | "edit" => {
+            let r = if tool == "write" { write_file(&root, &s("path"), &s("content")) } else { edit(&root, &s("path"), &s("oldString"), &s("newString"), b("replaceAll").unwrap_or(false)) };
             match r {
                 Ok(mut msg) => {
                     let path = s("path");
@@ -116,21 +307,29 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
                 Err(e) => Err(e),
             }
         }
-        "run_command" => match crate::hooks::before_command(engine, run, &s("command")).await {
+        "shell" => match crate::hooks::before_command(engine, run, &s("command")).await {
             Some(blocked) => Err(blocked),
-            None => Ok(run_command(run, &s("command")).await),
+            None => {
+                let dir = s("workdir");
+                match if dir.is_empty() { Ok(()) } else { resolve(&root, &dir).map(|_| ()) } {
+                    Err(e) => Err(e),
+                    Ok(()) => {
+                        let secs = (n("timeout").unwrap_or(120_000) / 1000).clamp(1, 600);
+                        Ok(run_command(run, &s("command"), &dir, secs).await)
+                    }
+                }
+            }
         },
         "note" => Ok(run.board.lock().unwrap().note(&s("text"))),
         "finish" => Ok("ok".into()),
-        _ => {
-            match mcp.iter().find(|c| tool.starts_with(&format!("{}.", c.name))) {
-                Some(c) => c.call(&tool[c.name.len() + 1..], args).await.map_err(|e| e.to_string()),
-                None => Err(format!("Unknown tool {tool}.")),
-            }
-        }
+        _ => match mcp.iter().find(|c| tool.starts_with(&format!("{}.", c.name))) {
+            Some(c) => c.call(&tool[c.name.len() + 1..], args).await.map_err(|e| e.to_string()),
+            None => Err(format!("There's no tool called {tool}. The tools are: {}.", BUILTIN.iter().map(|d| d.name).collect::<Vec<_>>().join(", "))),
+        },
     };
     match r {
-        Ok(t) => (true, clip(t)),
+        // read pages itself (by lines and size), so its pages aren't cut again.
+        Ok(t) => (true, if tool == "read" { t } else { clip(t) }),
         Err(e) => (false, e),
     }
 }
@@ -204,62 +403,6 @@ pub fn rel_of(root: &str, p: &str) -> String {
     Path::new(p).strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.to_string())
 }
 
-fn list_files(root: &str, rel: &str) -> Result<String, String> {
-    let dir = resolve(root, if rel.is_empty() { "." } else { rel })?;
-    let files = project_files(&dir);
-    let list: Vec<String> = files.iter().map(|f| rel_of(root, f)).collect();
-    if list.is_empty() {
-        return Ok("(empty)".into());
-    }
-    if list.len() > 400 {
-        return Ok(format!("{}\n… and {} more", list[..400].join("\n"), list.len() - 400));
-    }
-    Ok(list.join("\n"))
-}
-
-fn read_file(root: &str, rel: &str, start: u64, end: Option<u64>) -> Result<String, String> {
-    let p = resolve(root, rel)?;
-    let text = std::fs::read_to_string(&p).map_err(|_| format!("{rel} doesn't exist or isn't text."))?;
-    let lines: Vec<&str> = text.lines().collect();
-    let start = start.max(1) as usize;
-    let end = (end.map(|e| e as usize).unwrap_or(start + 299)).min(lines.len());
-    let mut out = String::new();
-    for i in start..=end {
-        if let Some(l) = lines.get(i - 1) {
-            out.push_str(&format!("{i:>5}  {l}\n"));
-        }
-    }
-    if end < lines.len() {
-        out.push_str(&format!("… file has {} lines; read more with start={}", lines.len(), end + 1));
-    }
-    Ok(if out.is_empty() { "(empty file)".into() } else { out })
-}
-
-async fn search(root: &str, pattern: &str, rel: &str) -> Result<String, String> {
-    let dir = resolve(root, if rel.is_empty() { "." } else { rel })?;
-    if proc::which("rg").is_some() {
-        let d = dir.to_string_lossy().into_owned();
-        let r = proc::run_str(&["rg", "-n", "--max-count", "20", "-g", "!.lobe", "-e", pattern, &d], None, 20).await;
-        let r_root = root.trim_end_matches(['/', '\\']);
-        let out = r.out.replace(&format!("{r_root}/"), "").replace(&format!("{r_root}\\"), "");
-        return Ok(if out.trim().is_empty() { "No matches.".into() } else { out });
-    }
-    let re = regex::Regex::new(pattern).map_err(|e| format!("Bad pattern: {e}"))?;
-    let mut hits = vec![];
-    'outer: for f in project_files(&dir) {
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
-        for (i, line) in text.lines().enumerate() {
-            if re.is_match(line) {
-                hits.push(format!("{}:{}:{}", rel_of(root, &f), i + 1, line.trim_end()));
-                if hits.len() >= 200 {
-                    break 'outer;
-                }
-            }
-        }
-    }
-    Ok(if hits.is_empty() { "No matches.".into() } else { hits.join("\n") })
-}
-
 fn write_file(root: &str, rel: &str, content: &str) -> Result<String, String> {
     let p = resolve(root, rel)?;
     if let Some(parent) = p.parent() {
@@ -270,44 +413,359 @@ fn write_file(root: &str, rel: &str, content: &str) -> Result<String, String> {
     Ok(format!("{} {rel} ({} lines).", if existed { "Overwrote" } else { "Created" }, content.lines().count().max(1)))
 }
 
-fn edit_file(root: &str, rel: &str, find: &str, replace: &str) -> Result<String, String> {
+const READ_LIMIT: u64 = 2000;
+// Local models have small windows, so a page is about 20 KB.
+const READ_BYTES: usize = 20_000;
+const LINE_CHARS: usize = 2000;
+
+/// `read`: numbered lines of a file, or a folder's entries.
+fn read(root: &str, rel: &str, offset: Option<u64>, limit: Option<u64>) -> Result<String, String> {
+    let rel = if rel.trim().is_empty() { "." } else { rel.trim() };
     let p = resolve(root, rel)?;
-    let src = std::fs::read_to_string(&p).map_err(|_| format!("{rel} doesn't exist. Use write_file to create it."))?;
-    if find.is_empty() {
-        return Err("\"find\" can't be empty.".into());
+    let start = offset.unwrap_or(1).max(1) as usize;
+    let limit = limit.unwrap_or(READ_LIMIT).clamp(1, READ_LIMIT) as usize;
+    if p.is_dir() {
+        let mut entries: Vec<String> = std::fs::read_dir(&p)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.path().is_dir() {
+                    format!("{name}/")
+                } else {
+                    name
+                }
+            })
+            .filter(|n| n != ".git/")
+            .collect();
+        entries.sort();
+        let total = entries.len();
+        let page: Vec<String> = entries.into_iter().skip(start - 1).take(limit).collect();
+        let mut out = vec![if page.is_empty() { format!("Read directory {rel}, 0 entries") } else { format!("Read directory {rel}, entries {start}-{}", start + page.len() - 1) }];
+        out.extend(page.iter().cloned());
+        if start - 1 + page.len() < total {
+            out.push(format!("[More entries. Continue reading with offset: {}]", start + page.len()));
+        }
+        return Ok(out.join("\n"));
     }
-    let count = src.matches(find).count();
-    if count == 0 {
-        let first = find.lines().next().unwrap_or("").trim();
-        let hint = src
-            .lines()
-            .enumerate()
-            .find(|(_, l)| !first.is_empty() && similarity(l.trim(), first) > 0.7)
-            .map(|(n, l)| format!(" The closest line is {rel}:{}: {}", n + 1, l.trim()))
-            .unwrap_or_default();
-        return Err(format!("\"find\" text wasn't found in {rel}. Read the file and copy the text exactly.{hint}"));
+    let ext = rel.rsplit('.').next().unwrap_or("").to_lowercase();
+    if ["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "pdf"].contains(&ext.as_str()) {
+        return Ok(format!("{rel} is an image or PDF. To see it, ask the vision teammate: subagent with agent \"vision\" and files [\"{rel}\"]."));
     }
-    if count > 1 {
-        return Err(format!("\"find\" matches {count} places in {rel}. Include more surrounding lines so it matches once."));
+    let bytes = std::fs::read(&p).map_err(|_| format!("File not found: {rel}"))?;
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Err(format!("{rel} is a binary file."));
     }
-    std::fs::write(&p, src.replacen(find, replace, 1)).map_err(|e| e.to_string())?;
-    Ok(format!("Edited {rel}."))
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let total = if text.ends_with('\n') { lines.len() - 1 } else { lines.len() };
+    if total == 0 {
+        return Ok(format!("Read file {rel}, 0 lines (empty)"));
+    }
+    if start > total {
+        return Ok(format!("Read file {rel}: offset {start} is past the end; the file has {total} lines."));
+    }
+    let mut out = vec![];
+    let mut used = 0;
+    let mut last = start - 1;
+    for (i, line) in lines.iter().enumerate().skip(start - 1).take(limit) {
+        if i >= total {
+            break;
+        }
+        let line = line.trim_end_matches('\r');
+        let shown: String = if line.chars().count() > LINE_CHARS { format!("{}… [line is {} characters; cut]", line.chars().take(LINE_CHARS).collect::<String>(), line.chars().count()) } else { line.to_string() };
+        used += shown.len() + 8;
+        if used > READ_BYTES && !out.is_empty() {
+            break;
+        }
+        out.push(format!("{}: {shown}", i + 1));
+        last = i + 1;
+    }
+    let mut head = vec![format!("Read file {rel}, lines {start}-{last} of {total}")];
+    head.extend(out);
+    if last < total {
+        head.push(format!("[Output truncated. Continue reading with offset: {}]", last + 1));
+    }
+    Ok(head.join("\n"))
 }
 
-/// Share of characters of `b` found in order in `a` (cheap fuzzy match for hints).
-fn similarity(a: &str, b: &str) -> f64 {
-    if b.is_empty() {
-        return 0.0;
-    }
-    let mut it = a.chars();
-    let hits = b.chars().filter(|c| it.any(|x| x == *c)).count();
-    hits as f64 / b.chars().count() as f64
+fn glob_matcher(pattern: &str) -> Result<globset::GlobMatcher, String> {
+    // A pattern without a slash matches file names anywhere, the way people expect.
+    let p = if pattern.contains('/') { pattern.to_string() } else { format!("**/{pattern}") };
+    globset::GlobBuilder::new(&p).literal_separator(true).build().map(|g| g.compile_matcher()).map_err(|e| format!("Invalid glob pattern {pattern}: {e}"))
 }
 
-async fn run_command(run: &Run, command: &str) -> String {
-    let (r, denied) = run.sandbox.command(command, 180, false).await;
+/// `glob`: files matching a pattern, newest first.
+fn glob(root: &str, pattern: &str, rel: &str, limit: usize) -> Result<String, String> {
+    if pattern.trim().is_empty() {
+        return Err("Give a pattern, like \"**/*.py\".".into());
+    }
+    let dir = resolve(root, if rel.trim().is_empty() { "." } else { rel })?;
+    let m = glob_matcher(pattern.trim().trim_start_matches("./"))?;
+    let base = dir.to_string_lossy().into_owned();
+    let mut hits: Vec<(std::time::SystemTime, String)> = project_files(&dir)
+        .into_iter()
+        .filter(|f| m.is_match(rel_of(&base, f)))
+        .map(|f| (std::fs::metadata(&f).and_then(|x| x.modified()).unwrap_or(std::time::UNIX_EPOCH), rel_of(root, &f)))
+        .collect();
+    if hits.is_empty() {
+        return Ok(format!("No files match {pattern}."));
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let total = hits.len();
+    let limit = limit.clamp(1, 1000);
+    let mut out: Vec<String> = hits.into_iter().take(limit).map(|h| h.1).collect();
+    if total > limit {
+        out.push(format!("(Showing the newest {limit} of {total}. Use a more specific path or pattern.)"));
+    }
+    Ok(out.join("\n"))
+}
+
+struct GrepOpts {
+    pattern: String,
+    path: String,
+    include: String,
+    literal: bool,
+    case_sensitive: bool,
+    limit: usize,
+}
+
+/// `grep`: matching lines as path:line: text.
+fn grep(root: &str, o: &GrepOpts) -> Result<String, String> {
+    if o.pattern.is_empty() {
+        return Err("Give a pattern to search for.".into());
+    }
+    let pat = if o.literal { regex::escape(&o.pattern) } else { o.pattern.clone() };
+    let re = regex::RegexBuilder::new(&pat).case_insensitive(!o.case_sensitive).size_limit(1 << 22).build().map_err(|e| format!("Invalid regex pattern: {e}. Set literal to true to search for exact text."))?;
+    let target = resolve(root, if o.path.trim().is_empty() { "." } else { &o.path })?;
+    let files = if target.is_file() { vec![target.to_string_lossy().into_owned()] } else { project_files(&target) };
+    let inc = if o.include.trim().is_empty() { None } else { Some(glob_matcher(o.include.trim())?) };
+    let limit = o.limit.clamp(1, 1000);
+    let mut hits = vec![];
+    let mut more = false;
+    'files: for f in files {
+        let rel = rel_of(root, &f);
+        if let Some(m) = &inc {
+            if !m.is_match(&rel) {
+                continue;
+            }
+        }
+        let Ok(bytes) = std::fs::read(&f) else { continue };
+        if bytes.len() > 4_000_000 || bytes.iter().take(8000).any(|b| *b == 0) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for (i, line) in text.lines().enumerate() {
+            if re.is_match(line) {
+                if hits.len() >= limit {
+                    more = true;
+                    break 'files;
+                }
+                let l = line.trim_end();
+                let l: String = if l.chars().count() > 300 { format!("{}…", l.chars().take(300).collect::<String>()) } else { l.to_string() };
+                hits.push(format!("{rel}:{}: {l}", i + 1));
+            }
+        }
+    }
+    if hits.is_empty() {
+        return Ok(format!("No matches for {}.", o.pattern));
+    }
+    if more {
+        hits.push(format!("(Showing the first {limit} matches. Narrow it with path or include.)"));
+    }
+    Ok(hits.join("\n"))
+}
+
+/// The edit tool's forgiving comparison: curly quotes, dash and space variants count as the plain ones.
+fn norm_char(c: char) -> char {
+    match c {
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        '\u{00A0}' | '\u{2002}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => ' ',
+        c => c,
+    }
+}
+
+fn norm(s: &str) -> String {
+    s.chars().map(norm_char).collect()
+}
+
+/// Byte ranges where `needle` occurs in `hay`, comparing normalized characters.
+fn find_normalized(hay: &str, needle: &str) -> Vec<(usize, usize)> {
+    let h: Vec<(usize, char)> = hay.char_indices().map(|(i, c)| (i, norm_char(c))).collect();
+    let n: Vec<char> = needle.chars().map(norm_char).collect();
+    let mut out = vec![];
+    if n.is_empty() || n.len() > h.len() {
+        return out;
+    }
+    let mut i = 0;
+    while i + n.len() <= h.len() {
+        if h[i..i + n.len()].iter().map(|x| x.1).eq(n.iter().copied()) {
+            let end = h.get(i + n.len()).map(|x| x.0).unwrap_or(hay.len());
+            out.push((h[i].0, end));
+            i += n.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Ranges matching `needle` line by line, ignoring trailing spaces and \r.
+fn find_lines(hay: &str, needle: &str) -> Vec<(usize, usize)> {
+    let want: Vec<String> = needle.trim_end_matches('\n').split('\n').map(|l| norm(l.trim_end())).collect();
+    let mut starts = vec![];
+    let mut pos = 0;
+    for l in hay.split_inclusive('\n') {
+        starts.push((pos, l));
+        pos += l.len();
+    }
+    let mut out = vec![];
+    let mut i = 0;
+    while i + want.len() <= starts.len() {
+        if (0..want.len()).all(|k| norm(starts[i + k].1.trim_end()) == want[k]) {
+            let last = starts[i + want.len() - 1];
+            let content_end = last.0 + last.1.trim_end_matches(['\n', '\r']).len();
+            let end = if needle.ends_with('\n') { last.0 + last.1.len() } else { content_end };
+            out.push((starts[i].0, end));
+            i += want.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `edit`: replace exact text, forgiving the usual small-model slips.
+fn edit(root: &str, rel: &str, old: &str, new: &str, all: bool) -> Result<String, String> {
+    let p = resolve(root, rel)?;
+    if old.is_empty() {
+        return Err("oldString can't be empty. Use write to create or overwrite a file.".into());
+    }
+    if old == new {
+        return Err("No changes to apply: oldString and newString are the same.".into());
+    }
+    let src = std::fs::read_to_string(&p).map_err(|_| format!("File not found: {rel}. Use write to create it."))?;
+    let crlf = src.contains("\r\n");
+    // Models sometimes copy read's line numbers in; take them out if every line has one.
+    let numbered = regex::Regex::new(r"^\s*\d+: ").ok();
+    let unnumber = |t: &str| -> Option<String> {
+        let re = numbered.as_ref()?;
+        let lines: Vec<&str> = t.split('\n').collect();
+        lines.iter().all(|l| l.is_empty() || re.is_match(l)).then(|| lines.iter().map(|l| re.replace(l, "").to_string()).collect::<Vec<_>>().join("\n"))
+    };
+    let mut tries: Vec<(String, String)> = vec![(old.to_string(), new.to_string())];
+    if let Some(o) = unnumber(old) {
+        tries.push((o, unnumber(new).unwrap_or_else(|| new.to_string())));
+    }
+    let mut found: Vec<(usize, usize)> = vec![];
+    let mut new_text = new.to_string();
+    for (o, n) in &tries {
+        let exact: Vec<(usize, usize)> = src.match_indices(o.as_str()).map(|(i, m)| (i, i + m.len())).collect();
+        let ranges = if !exact.is_empty() {
+            exact
+        } else {
+            let o_crlf = if crlf { o.replace("\r\n", "\n").replace('\n', "\r\n") } else { o.clone() };
+            let c: Vec<(usize, usize)> = src.match_indices(o_crlf.as_str()).map(|(i, m)| (i, i + m.len())).collect();
+            if !c.is_empty() {
+                c
+            } else {
+                let f = find_normalized(&src, o);
+                if !f.is_empty() {
+                    f
+                } else {
+                    find_lines(&src, o)
+                }
+            }
+        };
+        if !ranges.is_empty() {
+            found = ranges;
+            new_text = n.clone();
+            break;
+        }
+    }
+    if found.is_empty() {
+        return Err(format!("Could not find oldString in {rel}. It must match the file exactly, including indentation.{}", miss_hint(&src, old, new)));
+    }
+    if found.len() > 1 && !all {
+        return Err(format!("Found {} matches for oldString in {rel}, but it must match exactly once. Add more surrounding lines to make it unique, or set replaceAll to true.", found.len()));
+    }
+    // Keep the file's line endings.
+    let replacement = if crlf { new_text.replace("\r\n", "\n").replace('\n', "\r\n") } else { new_text.replace("\r\n", "\n") };
+    let mut out = String::with_capacity(src.len() + replacement.len());
+    let mut last = 0;
+    for (a, b) in &found {
+        out.push_str(&src[last..*a]);
+        out.push_str(&replacement);
+        last = *b;
+    }
+    out.push_str(&src[last..]);
+    std::fs::write(&p, out).map_err(|e| e.to_string())?;
+    Ok(if found.len() > 1 { format!("Edited {rel}: replaced {} occurrences.", found.len()) } else { format!("Edited {rel}.") })
+}
+
+/// For a missed edit: maybe it's already applied, else the nearest lines, numbered like read.
+fn miss_hint(src: &str, old: &str, new: &str) -> String {
+    let squash = |s: &str| norm(s).split_whitespace().collect::<String>();
+    if new.trim().len() >= 20 && squash(src).contains(&squash(new)) {
+        return "\n\nnewString is already in the file, so this edit may already be applied.".into();
+    }
+    let lines: Vec<&str> = src.lines().collect();
+    let wanted = old.lines().map(squash).filter(|l| l.chars().any(char::is_alphanumeric)).count();
+    if wanted == 0 {
+        return String::new();
+    }
+    let mut votes: std::collections::HashMap<usize, usize> = Default::default();
+    for (k, w) in old.lines().map(squash).enumerate() {
+        if !w.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        for (i, l) in lines.iter().enumerate() {
+            if squash(l) == w && i >= k {
+                *votes.entry(i - k).or_default() += 1;
+            }
+        }
+    }
+    let Some((start, count)) = votes.into_iter().max_by_key(|v| (v.1, std::cmp::Reverse(v.0))) else {
+        return String::new();
+    };
+    if count * 2 < wanted {
+        return String::new();
+    }
+    let shown: Vec<String> = lines.iter().enumerate().skip(start).take(old.lines().count().clamp(1, 12)).map(|(i, l)| format!("{}: {l}", i + 1)).collect();
+    format!("\n\nThe closest lines in the file:\n{}", shown.join("\n"))
+}
+
+/// `todowrite`: the agent's own to-do list, shown in the app.
+fn todowrite(engine: &crate::engine::Engine, run: &Arc<Run>, args: &Map<String, Value>) -> String {
+    let todos: Vec<Value> = args
+        .get("todos")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| {
+                    let content = t["content"].as_str()?.trim().to_string();
+                    let status = t["status"].as_str().filter(|s| ["pending", "in_progress", "completed", "cancelled"].contains(s)).unwrap_or("pending");
+                    (!content.is_empty()).then(|| json!({"content": content, "status": status}))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    run.board.lock().unwrap().todos = todos.clone();
+    engine.bus.emit(json!({"type": "todos", "runId": run.id, "todos": todos}));
+    if todos.is_empty() {
+        return "Todos cleared.".into();
+    }
+    let count = |st: &str| todos.iter().filter(|t| t["status"] == st).count();
+    let now: Vec<&str> = todos.iter().filter(|t| t["status"] == "in_progress").filter_map(|t| t["content"].as_str()).collect();
+    format!("{}/{} completed{}", count("completed"), todos.len(), if now.is_empty() { String::new() } else { format!(". In progress: {}", now.join("; ")) })
+}
+
+async fn run_command(run: &Run, command: &str, workdir: &str, secs: u64) -> String {
+    let (r, denied) = run.sandbox.command_in(command, workdir, secs, false).await;
     if denied {
-        return "The user denied this command. Try a different approach or finish.".into();
+        return "The user denied this command. Try a different approach, or finish and explain what you need.".into();
     }
     let mut out = r.out.trim().to_string();
     if !r.err.trim().is_empty() {
@@ -323,5 +781,94 @@ async fn run_command(run: &Run, command: &str) -> String {
     } else {
         out
     };
-    format!("Exit code {}{}\n{tail}", r.code, if r.timed_out { " (timed out)" } else { "" })
+    format!("Exit code {}{}\n{tail}", r.code, if r.timed_out { format!(" (stopped after {secs}s)") } else { String::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(files: &[(&str, &str)]) -> String {
+        let d = std::env::temp_dir().join(format!("lobe-tools-{:08x}", rand::random::<u32>()));
+        for (p, t) in files {
+            let f = d.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, t).unwrap();
+        }
+        d.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn read_numbers_and_pages() {
+        let body: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let r = dir(&[("a.txt", &body), ("src/b.rs", "x")]);
+        let out = read(&r, "a.txt", Some(5), Some(3)).unwrap();
+        assert!(out.starts_with("Read file a.txt, lines 5-7 of 30"), "{out}");
+        assert!(out.contains("5: line 5") && out.contains("7: line 7") && !out.contains("8: line 8"));
+        assert!(out.contains("Continue reading with offset: 8"));
+        assert!(read(&r, "a.txt", Some(99), None).unwrap().contains("past the end"));
+        let d = read(&r, ".", None, None).unwrap();
+        assert!(d.contains("src/") && d.contains("a.txt"), "{d}");
+        assert!(read(&r, "missing.txt", None, None).is_err());
+    }
+
+    #[test]
+    fn edit_forgives_small_model_slips() {
+        let r = dir(&[("q.py", "s = \u{201C}hi\u{201D}  \nx = 1\n"), ("w.txt", "a\r\nb\r\nc\r\n"), ("d.txt", "x = 1\ny = 1\n")]);
+        // Plain quotes and no trailing spaces still match.
+        edit(&r, "q.py", "s = \"hi\"", "s = \"hello\"", false).unwrap();
+        assert!(std::fs::read_to_string(format!("{r}/q.py")).unwrap().starts_with("s = \"hello\""));
+        // \n against a CRLF file; endings kept.
+        edit(&r, "w.txt", "a\nb", "a\nB", false).unwrap();
+        assert_eq!(std::fs::read_to_string(format!("{r}/w.txt")).unwrap(), "a\r\nB\r\nc\r\n");
+        // Line numbers copied from read are taken out.
+        edit(&r, "d.txt", "1: x = 1", "1: x = 2", false).unwrap();
+        assert!(std::fs::read_to_string(format!("{r}/d.txt")).unwrap().starts_with("x = 2"));
+        // Two matches need replaceAll.
+        std::fs::write(format!("{r}/d.txt"), "v = 1\nv = 1\n").unwrap();
+        let e = edit(&r, "d.txt", "v = 1", "v = 3", false).unwrap_err();
+        assert!(e.contains("Found 2 matches"), "{e}");
+        edit(&r, "d.txt", "v = 1", "v = 3", true).unwrap();
+        assert_eq!(std::fs::read_to_string(format!("{r}/d.txt")).unwrap(), "v = 3\nv = 3\n");
+        // A miss says where the closest lines are.
+        std::fs::write(format!("{r}/d.txt"), "fn main() {\n    let total = add(1, 2);\n    print(total);\n}\n").unwrap();
+        let e = edit(&r, "d.txt", "let total = add(1,2);\nprint(totl);", "x", false).unwrap_err();
+        assert!(e.contains("Could not find oldString"), "{e}");
+        let e = edit(&r, "d.txt", "    let total = add(1, 2);\n    print(total );", "x", false).unwrap_err();
+        assert!(e.contains("2:     let total = add(1, 2);"), "{e}");
+        assert!(edit(&r, "d.txt", "same", "same", false).unwrap_err().contains("same"));
+    }
+
+    #[test]
+    fn glob_and_grep() {
+        let r = dir(&[("src/a.ts", "const login = 1;\n"), ("src/deep/b.tsx", "Login();\n"), ("README.md", "login here\n"), ("node_modules/x.ts", "login\n")]);
+        let g = glob(&r, "*.ts", "", 100).unwrap();
+        assert!(g.contains("src/a.ts") && !g.contains("node_modules"), "{g}");
+        assert!(glob(&r, "src/**/*.tsx", "", 100).unwrap().contains("src/deep/b.tsx"));
+        let o = |p: &str, inc: &str, lit: bool, cs: bool| GrepOpts { pattern: p.into(), path: String::new(), include: inc.into(), literal: lit, case_sensitive: cs, limit: 100 };
+        let h = grep(&r, &o("login", "*.{ts,tsx}", false, true)).unwrap();
+        assert!(h.contains("src/a.ts:1: const login = 1;") && !h.contains("README") && !h.contains("b.tsx"), "{h}");
+        assert!(grep(&r, &o("login", "*.tsx", false, false)).unwrap().contains("b.tsx:1:"));
+        assert!(grep(&r, &o("login(", "", false, true)).unwrap_err().contains("literal"));
+        assert!(grep(&r, &o("Login(", "", true, true)).unwrap().contains("b.tsx"));
+    }
+
+    #[test]
+    fn old_names_still_work() {
+        let mut a = Map::new();
+        a.insert("path".into(), json!("x.rs"));
+        a.insert("find".into(), json!("a"));
+        a.insert("replace".into(), json!("b"));
+        let (t, args) = canonical("edit_file", &a);
+        assert_eq!(t, "edit");
+        assert_eq!(args["oldString"], "a");
+        assert_eq!(args["newString"], "b");
+        let mut a = Map::new();
+        a.insert("start".into(), json!(10));
+        a.insert("end".into(), json!(19));
+        let (t, args) = canonical("read_file", &a);
+        assert_eq!((t.as_str(), args["offset"].as_u64(), args["limit"].as_u64()), ("read", Some(10), Some(10)));
+        assert_eq!(canonical("run_command", &Map::new()).0, "shell");
+        assert_eq!(canonical("github__create_issue", &Map::new()).0, "github.create_issue");
+    }
 }

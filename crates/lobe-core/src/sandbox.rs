@@ -346,15 +346,22 @@ impl Sandbox {
 
     /// Run a shell command for an agent, after approval. `denied` is true if you said no.
     pub async fn command(&self, command: &str, timeout_secs: u64, pre_approved: bool) -> (Output, bool) {
+        self.command_in(command, "", timeout_secs, pre_approved).await
+    }
+
+    /// The same, starting in `subdir` of the run's folder (already checked to be inside it).
+    pub async fn command_in(&self, command: &str, subdir: &str, timeout_secs: u64, pre_approved: bool) -> (Output, bool) {
         if !pre_approved && !self.approve(command).await {
             return (Output { code: 126, err: "You denied this command.".into(), ..Default::default() }, true);
         }
         let sb: SandboxSpec = self.cfg.read().unwrap().sandbox.clone();
-        let root = self.root();
+        let base = self.root();
+        let sub = subdir.trim_matches(['/', '\\']).to_string();
+        let root = if sub.is_empty() || sub == "." { base.clone() } else { Path::new(&base).join(&sub).to_string_lossy().into_owned() };
         let s = |x: &str| x.to_string();
         let argv: Vec<String> = match sb.mode.as_str() {
             "bwrap" => {
-                let mut v = vec![s("bwrap"), s("--ro-bind"), s("/"), s("/"), s("--dev"), s("/dev"), s("--proc"), s("/proc"), s("--tmpfs"), s("/tmp"), s("--bind"), root.clone(), root.clone(), s("--chdir"), root.clone()];
+                let mut v = vec![s("bwrap"), s("--ro-bind"), s("/"), s("/"), s("--dev"), s("/dev"), s("--proc"), s("/proc"), s("--tmpfs"), s("/tmp"), s("--bind"), base.clone(), base.clone(), s("--chdir"), root.clone()];
                 if !sb.network || self.cfg.read().unwrap().offline {
                     v.push(s("--unshare-net"));
                 }
@@ -366,10 +373,10 @@ impl Sandbox {
             "seatbelt" => {
                 let no_net = !sb.network || self.cfg.read().unwrap().offline;
                 let git_dir = format!("{}/.git", self.cfg.read().unwrap().workspace);
-                vec![s("sandbox-exec"), s("-p"), seatbelt_profile(&[root.as_str(), git_dir.as_str()], no_net), s("bash"), s("-lc"), s(command)]
+                vec![s("sandbox-exec"), s("-p"), seatbelt_profile(&[base.as_str(), git_dir.as_str()], no_net), s("bash"), s("-lc"), s(command)]
             }
             "docker" => {
-                let mut v = vec![s("docker"), s("run"), s("--rm"), s("-v"), format!("{root}:/work"), s("-w"), s("/work")];
+                let mut v = vec![s("docker"), s("run"), s("--rm"), s("-v"), format!("{base}:/work"), s("-w"), if sub.is_empty() || sub == "." { s("/work") } else { format!("/work/{}", sub.replace('\\', "/")) }];
                 if !sb.network || self.cfg.read().unwrap().offline {
                     v.extend([s("--network"), s("none")]);
                 }

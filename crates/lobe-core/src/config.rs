@@ -77,6 +77,10 @@ pub struct ModelSpec {
     pub resident: bool,
     #[serde(default)]
     pub constrained: bool,
+    /// Offer native tool calling (default on). Set false for models that
+    /// handle the JSON-in-text format better.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_tools: Option<bool>,
     #[serde(default)]
     pub vision: bool,
     #[serde(default)]

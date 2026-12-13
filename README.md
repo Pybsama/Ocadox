@@ -206,10 +206,28 @@ Every UI step gets the brief in its instructions. Every visual review and visual
 
 Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, or with `"default_style"` in the config.
 
-- **Agent** (the default): no plan up front. Your best coding model takes the whole task and works in a loop: reading, editing, running your tests and fixing what fails, until the tests pass. When it needs help it asks your other models with the `ask` tool: the reasoner to think a problem through, the vision model to look at a screenshot or the page it built, the fast model for quick writing. While a helper answers, the agent's model is let go, so the two never need to fit in VRAM together.
+- **Agent** (the default): no plan up front. Your best coding model takes the whole task and works in a loop: reading, editing, running your tests and fixing what fails, until the tests pass. When it needs help it hands a question to another of your models with the `subagent` tool: the reasoner to think a problem through, the vision model to look at a screenshot or the page it built, the fast model for quick writing. A subagent can read and search the project itself before it answers. While it works, the agent's model is let go, so the two never need to fit in VRAM together.
 - **Plan**: the brain plans up to eight steps first and gives each one to the model best at that kind of work. Use it for big jobs that split cleanly, or to check the plan before anything changes.
 
 Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
+
+### Tools
+
+Agents work with the same kind of tools as [OpenCode](https://github.com/sst/opencode), passed to the model as real tool definitions (native tool calling, through Ollama's and the OpenAI API's `tools`), so a model can make several calls in one turn and finishes by answering in words:
+
+| Tool | What it does |
+|---|---|
+| `read` | A file with numbered lines (2000 at a time, `offset`/`limit` to page), or a folder's entries |
+| `edit` | Replace `oldString` with `newString` (once, or every time with `replaceAll`). Forgives curly quotes, dash and space variants, trailing spaces, CRLF files and line numbers copied from `read`; when it misses, it shows the closest lines |
+| `write` | Create or overwrite a file |
+| `shell` | Run a command in the sandbox, optionally in a `workdir`, with a `timeout` |
+| `glob` | Files by pattern, newest first |
+| `grep` | Lines matching a regex (or `literal` text), filtered by `include`, as `path:line: text` |
+| `todowrite` | The agent's own to-do list, shown in the app |
+| `subagent` | Hand a question to another of your models, which can read and search before it answers |
+| `lookup`, `find_code`, `docs`, `browser`, `note` | Language-server lookups, search by meaning, library docs at your versions, a real browser, notes for other steps |
+
+Models that can't take tool definitions get the same tools as text and reply with one JSON object, which Lobe repairs when it slips. Lobe switches a model to text mode by itself when its server says it can't do tools, and `lobe doctor` tests both ways; set `"native_tools": false` on a model to always use text. The older tool names (`read_file`, `edit_file`, `run_command` and so on) still work.
 
 ### Build, ask, follow up
 
@@ -319,7 +337,7 @@ Results show on each lobe. Ollama models now go through Ollama's own chat API, b
 
 ### Code search
 
-Models get `find_symbol` (where something is defined and every use) and `find_code` (search by what code does). Search uses keywords out of the box; set a local embedding model to search by meaning too:
+Models get `lookup` (where something is defined and every use) and `find_code` (search by what code does). Search uses keywords out of the box; set a local embedding model to search by meaning too:
 
 ```json
 "search": { "embed_model": "nomic-embed-text", "embed_backend": "ollama" }
@@ -505,7 +523,7 @@ The site in `site/` is published to GitHub Pages by the Site workflow once Pages
 
 1. **Plan.** The planning lobe reads the task and the repo map, and returns up to 8 steps with kinds, files and dependencies.
 2. **Route.** Each ready step is routed. Steps whose model is already in VRAM go first.
-3. **Work.** The lobe loops on tool calls (`list_files`, `read_file`, `search`, `edit_file`, `write_file`, `run_command`, `note`, `finish`, plus MCP tools) until it finishes the step. Each finished step is a git checkpoint.
+3. **Work.** The lobe loops on tool calls (`read`, `glob`, `grep`, `edit`, `write`, `shell`, `subagent` and the rest, plus MCP tools) until it finishes the step. A coding step that says it's done has to pass the checks first. Each finished step is a git checkpoint.
 4. **Check.** Your checker commands run. On failure, the brain plans a fix with the error in hand, up to `max_retries` times.
 5. **Learn.** Pass and fail are recorded per model per kind of step. A failure is blamed on the steps whose files the error mentions, or on the planner if it mentions none.
 6. **Review.** Open *Review changes* to see the diff, then merge, undo the last step, or discard the run.

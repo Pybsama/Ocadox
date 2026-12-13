@@ -346,7 +346,7 @@ async fn real_main() -> Result<()> {
             lobe_core::doctor::run(&engine, &ids, |r| {
                 let ok = r["ok"].as_bool().unwrap_or(false);
                 println!("{} {}{}", if ok { color("32", "✓") } else { color("33", "!") }, color("1", r["model"].as_str().unwrap_or("")),
-                    color("2", &format!("  tool calls: {}, context: {} (server {}), {}", r["tool_calls"].as_str().unwrap_or("-"), r["ctx"]["config"], r["ctx"]["server"].as_u64().map(|x| x.to_string()).unwrap_or_else(|| "?".into()), r["tok_s"].as_f64().map(|t| format!("{t} tok/s")).unwrap_or_else(|| "speed ?".into()))));
+                    color("2", &format!("  tool calls: {} as text, {} native, context: {} (server {}), {}", r["tool_calls"].as_str().unwrap_or("-"), r["native_tools"].as_str().unwrap_or("-"), r["ctx"]["config"], r["ctx"]["server"].as_u64().map(|x| x.to_string()).unwrap_or_else(|| "?".into()), r["tok_s"].as_f64().map(|t| format!("{t} tok/s")).unwrap_or_else(|| "speed ?".into()))));
                 for p in r["problems"].as_array().into_iter().flatten().chain(r["notes"].as_array().into_iter().flatten()) {
                     println!("    {}", p.as_str().unwrap_or(""));
                 }

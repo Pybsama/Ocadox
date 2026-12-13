@@ -436,7 +436,8 @@
   function doctorBadge(id) {
     const r = S.doctor && S.doctor[id];
     if (!r) return '';
-    if (r.ok) return `<p class="lobe-sub doc-ok">Checked: ${esc(TOOL_TEXT[r.tool_calls] || 'works')}${r.tok_s ? `, ${r.tok_s} tok/s` : ''}</p>`;
+    const nat = r.native_tools === 'works' ? ', native tool calls work' : r.native_tools ? ', tools given as text' : '';
+    if (r.ok) return `<p class="lobe-sub doc-ok">Checked: ${esc(TOOL_TEXT[r.tool_calls] || 'works')}${nat}${r.tok_s ? `, ${r.tok_s} tok/s` : ''}</p>`;
     return `<p class="lobe-sub doc-bad">${esc((r.problems || [])[0] || 'Has problems')}</p>`;
   }
   function renderDoctor(report) {
@@ -754,6 +755,9 @@
         $('updateBtn').hidden = false;
         $('updateBtn').textContent = `Update to ${e.version}`;
         $('updateBtn').title = e.notes || `You have ${e.current}.`;
+        break;
+      case 'todos':
+        if (e.todos && e.todos.length) activity('a-note', `<b>To do</b> ${e.todos.map(t => `${t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▸' : '·'} ${esc(t.content)}`).join('  ')}`);
         break;
       case 'helper':
         activity('a-note', `<b>${esc(e.caller || 'The agent')} asked ${esc(e.model)}</b> (${esc(e.lobe)}): ${esc(e.question)}`);

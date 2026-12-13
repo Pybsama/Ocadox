@@ -85,6 +85,8 @@ pub struct Engine {
     pub bus: Bus,
     pub demo: bool,
     pub monitor: Arc<Monitor>,
+    /// Models whose server said they can't take native tool calls; they get text mode.
+    pub no_native_tools: Mutex<std::collections::HashSet<String>>,
     pub governor: Arc<Governor>,
     pub scheduler: Arc<Scheduler>,
     pub router: Router,
@@ -139,6 +141,7 @@ impl Engine {
             bus,
             demo,
             monitor,
+            no_native_tools: Mutex::new(Default::default()),
             governor,
             scheduler,
             router,
@@ -256,6 +259,21 @@ impl Engine {
     }
 
     pub async fn chat_streaming(&self, model: &ModelSpec, messages: &[Value], schema: Option<Value>, run_id: &str, step_id: &str) -> Result<ChatResult> {
+        self.chat_streaming_tools(model, messages, schema, None, run_id, step_id).await
+    }
+
+    /// Whether to offer this model native tool calls: on unless its config says
+    /// `"native_tools": false` or it already told us it can't.
+    pub fn native_tools(&self, model: &ModelSpec) -> bool {
+        model.native_tools.unwrap_or(true) && !self.no_native_tools.lock().unwrap().contains(&model.id)
+    }
+
+    /// Remember that a model can't do native tool calls (its server said so).
+    pub fn mark_no_native_tools(&self, model_id: &str) {
+        self.no_native_tools.lock().unwrap().insert(model_id.to_string());
+    }
+
+    pub async fn chat_streaming_tools(&self, model: &ModelSpec, messages: &[Value], schema: Option<Value>, tools: Option<Value>, run_id: &str, step_id: &str) -> Result<ChatResult> {
         let bus = self.bus.clone();
         let run_id_owned = run_id.to_string();
         let (run_id, step_id, mid) = (run_id.to_string(), step_id.to_string(), model.id.clone());
@@ -263,7 +281,7 @@ impl Engine {
             bus.emit(json!({"type": "token", "runId": run_id, "stepId": step_id, "model": mid, "text": t}));
         });
         let doubt = self.cfg.read().unwrap().doubt.enabled;
-        let r = self.chat(model, messages, ChatOpts { schema, on_token: Some(on_token), logprobs: doubt, ..Default::default() }).await;
+        let r = self.chat(model, messages, ChatOpts { schema, tools, on_token: Some(on_token), logprobs: doubt, ..Default::default() }).await;
         if let (Ok(res), Some(run)) = (&r, self.runs.lock().unwrap().iter().find(|x| x.id == run_id_owned).cloned()) {
             run.tokens_in.fetch_add(crate::budget::tokens(messages) as u64, Ordering::SeqCst);
             run.tokens_out.fetch_add(res.tokens, Ordering::SeqCst);

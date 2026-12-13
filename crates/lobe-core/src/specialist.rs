@@ -37,21 +37,26 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     let mcp = engine.mcp_clients();
     let specs = tools::specs(&mcp);
     let rspecs = tools::repair_specs(&specs);
-    let names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
+    let mut names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
+    names.extend(rspecs.iter().map(|r| r.0.clone()).filter(|n| !specs.iter().any(|s| &s.name == n)));
+    let defs = tools::definitions(&specs);
+    // Native tool calls when the model and its server support them (like
+    // OpenCode); otherwise one JSON object per reply, repaired when it slips.
+    let mut native = engine.native_tools(&model);
 
     let mut messages = vec![
-        json!({"role": "system", "content": system_prompt(run, &tools::describe(&specs))}),
+        json!({"role": "system", "content": system_prompt(run, &tools::describe(&specs), native)}),
         json!({"role": "user", "content": first_message(engine, run, step, model.vision)}),
     ];
-    let verify = should_verify(engine, run, step);
-    let mut verify_tries = 0;
     let schema = json!({
         "type": "object",
         "properties": {"tool": {"type": "string", "enum": names}, "args": {"type": "object"}},
         "required": ["tool", "args"],
     });
+    let verify = should_verify(engine, run, step);
+    let mut verify_tries = 0;
 
-    let system_text = messages[0]["content"].as_str().unwrap_or("").to_string();
+    let mut system_text = messages[0]["content"].as_str().unwrap_or("").to_string();
     let restored = engine.slot_restore(&model, &system_text, &run.id).await;
     let mut saved = restored;
 
@@ -60,7 +65,7 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     let max_turns = engine.cfg.read().unwrap().max_turns * if run.style == "agent" { 3 } else { 1 };
     let budget = engine.cfg.read().unwrap().budget.clone();
     let mut watch = crate::guard::Watch::new(&budget);
-    for _ in 0..max_turns {
+    for turn in 0..max_turns {
         run.check_stopped()?;
         if let Some(why) = crate::guard::over_budget(run, &budget) {
             return Err(crate::guard::OverBudget(why).into());
@@ -73,66 +78,159 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
             }
         }
 
-        let reply = engine.chat_streaming(&model, &messages, Some(schema.clone()), &run.id, &step.id).await?;
+        let reply = match engine
+            .chat_streaming_tools(&model, &messages, (!native).then(|| schema.clone()), native.then(|| defs.clone()), &run.id, &step.id)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) if native && no_tool_support(&e.to_string()) => {
+                // This model (or its server) can't take tool definitions: text mode from here on.
+                engine.mark_no_native_tools(&model_id);
+                native = false;
+                system_text = system_prompt(run, &tools::describe(&specs), false);
+                messages[0] = json!({"role": "system", "content": system_text});
+                engine.bus.emit(json!({"type": "note", "runId": run.id, "stepId": step.id, "text": format!("{model_id} doesn't support native tool calls, so it gets them as text instead.")}));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         *transcript = messages.clone();
-        transcript.push(json!({"role": "assistant", "content": reply.text}));
+        transcript.push(json!({"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls.iter().map(|c| json!({"name": c.name, "args": c.args})).collect::<Vec<_>>()}));
         if !saved {
             engine.slot_save(&model, &system_text, &run.id).await;
             saved = true;
         }
-        match repair::tool_call(&reply.text, &rspecs) {
-            Err(e) => {
-                bad += 1;
-                engine.bus.emit(json!({"type": "repair", "runId": run.id, "stepId": step.id, "model": model_id, "error": e.to_string()}));
-                if bad >= MAX_BAD_REPLIES {
-                    bail!("{model_id} couldn't produce a valid tool call after {MAX_BAD_REPLIES} tries.");
-                }
-                messages.push(json!({"role": "assistant", "content": reply.text}));
-                messages.push(json!({"role": "user", "content": format!(
-                    "Your last reply was not a valid tool call: {e}\nReply with exactly one JSON object and nothing else, for example:\n{{\"tool\": \"read_file\", \"args\": {{\"path\": \"README.md\"}}}}"
-                )}));
-            }
-            Ok((tool, args, repaired)) => {
-                bad = 0;
-                if repaired {
-                    engine.bus.emit(json!({"type": "repair", "runId": run.id, "stepId": step.id, "model": model_id, "error": "Fixed malformed JSON in the reply", "fixed": true}));
-                }
-                messages.push(json!({"role": "assistant", "content": json!({"tool": tool, "args": args}).to_string()}));
-                if (tool == "write_file" || tool == "edit_file") && engine.cfg.read().unwrap().doubt.enabled {
-                    note_doubts(engine, run, step, &model_id, &args, &reply);
-                }
-                if tool == "finish" {
-                    // Agentic: "done" means the checks pass. If they don't, keep working.
-                    if verify && verify_tries < MAX_VERIFY {
-                        if let Some(failure) = checks_fail(engine, run, step).await {
-                            verify_tries += 1;
-                            engine.bus.emit(json!({"type": "note", "runId": run.id, "stepId": step.id, "text": format!("{model_id} said it was done, but the checks fail (try {verify_tries} of {MAX_VERIFY}); sending it back.")}));
-                            messages.push(json!({"role": "user", "content": format!("Not done yet: the checks fail.\n\n{failure}\nFind the cause, fix it, run the checks again, and call finish when they pass.")}));
-                            continue;
-                        }
+
+        // This turn's calls: native ones, or one parsed (and repaired) from the text.
+        let mut calls: Vec<(String, String, serde_json::Map<String, Value>)> = reply
+            .tool_calls
+            .iter()
+            .map(|c| (c.id.clone(), c.name.replace("__", "."), c.args.as_object().cloned().unwrap_or_default()))
+            .collect();
+        let mut in_text = false;
+        let mut final_answer: Option<String> = None;
+        if calls.is_empty() {
+            match repair::tool_call(&reply.text, &rspecs) {
+                Ok((tool, args, repaired)) => {
+                    if repaired {
+                        engine.bus.emit(json!({"type": "repair", "runId": run.id, "stepId": step.id, "model": model_id, "error": "Fixed malformed JSON in the reply", "fixed": true}));
                     }
-                    return Ok(args.get("summary").and_then(Value::as_str).unwrap_or("Done.").to_string());
+                    calls.push((format!("call_{turn}"), tool, args));
+                    in_text = true;
                 }
-                let (ok, result) = tools::call(engine, run, &mcp, &tool, &args, Some(&model_id)).await;
-                engine.bus.emit(json!({"type": "tool", "runId": run.id, "stepId": step.id, "tool": tool, "args": preview(&args), "ok": ok, "result": result.chars().take(600).collect::<String>()}));
-                let mut content = format!("{}{result}", if ok { format!("Result of {tool}:\n") } else { format!("{tool} failed:\n") });
-                let changed = ok && (tool == "write_file" || tool == "edit_file");
-                match watch.observe(&format!("{tool} {}", Value::Object(args.clone())), changed, &result) {
-                    crate::guard::Verdict::Fine => {}
-                    crate::guard::Verdict::Nudge(t) => {
-                        engine.bus.emit(json!({"type": "stuck", "runId": run.id, "stepId": step.id, "model": model_id, "text": t, "stopped": false}));
-                        content.push_str(&format!("\n\n{t}"));
+                // With native tools, a plain answer means "done", as in OpenCode.
+                Err(_) if native && !strip_think(&reply.text).trim().is_empty() => final_answer = Some(strip_think(&reply.text).trim().to_string()),
+                Err(e) => {
+                    bad += 1;
+                    engine.bus.emit(json!({"type": "repair", "runId": run.id, "stepId": step.id, "model": model_id, "error": e.to_string()}));
+                    if bad >= MAX_BAD_REPLIES {
+                        bail!("{model_id} couldn't produce a valid tool call after {MAX_BAD_REPLIES} tries.");
                     }
-                    crate::guard::Verdict::Stop(t) => {
-                        engine.bus.emit(json!({"type": "stuck", "runId": run.id, "stepId": step.id, "model": model_id, "text": t, "stopped": true}));
-                        bail!("{t}");
-                    }
+                    messages.push(json!({"role": "assistant", "content": reply.text}));
+                    messages.push(json!({"role": "user", "content": if native {
+                        "Use one of the tools to keep working, or reply with a short summary if the task is done.".to_string()
+                    } else {
+                        format!("Your last reply was not a valid tool call: {e}\nReply with exactly one JSON object and nothing else, for example:\n{{\"tool\": \"read\", \"args\": {{\"path\": \"README.md\"}}}}")
+                    }}));
+                    continue;
                 }
-                messages.push(json!({"role": "user", "content": content}));
             }
         }
+        bad = 0;
+
+        if let Some(summary) = final_answer {
+            messages.push(json!({"role": "assistant", "content": reply.text}));
+            match finish_check(engine, run, step, verify, &mut verify_tries, &model_id).await {
+                Some(feedback) => {
+                    messages.push(json!({"role": "user", "content": feedback}));
+                    continue;
+                }
+                None => return Ok(summary.chars().take(1500).collect()),
+            }
+        }
+
+        // Record the assistant turn in the protocol it used.
+        if native && !in_text {
+            let tc: Vec<Value> = calls.iter().map(|(id, name, args)| json!({"id": id, "type": "function", "function": {"name": name.replace('.', "__"), "arguments": Value::Object(args.clone()).to_string()}})).collect();
+            messages.push(json!({"role": "assistant", "content": reply.text, "tool_calls": tc}));
+        } else {
+            let (tool, args) = (&calls[0].1, &calls[0].2);
+            messages.push(json!({"role": "assistant", "content": json!({"tool": tool, "args": args}).to_string()}));
+            calls.truncate(1);
+        }
+
+        let mut text_results: Vec<String> = vec![];
+        let mut sent_back = false;
+        for (id, tool, args) in &calls {
+            let (canon, _) = tools::canonical(tool, args);
+            let result_msg = |content: String| if native && !in_text { json!({"role": "tool", "tool_call_id": id, "name": tool.replace('.', "__"), "content": content}) } else { json!({"role": "user", "content": content}) };
+            if canon == "finish" {
+                let summary = args.get("summary").and_then(Value::as_str).unwrap_or("Done.").to_string();
+                match finish_check(engine, run, step, verify, &mut verify_tries, &model_id).await {
+                    Some(feedback) => {
+                        if native && !in_text {
+                            messages.push(result_msg(feedback));
+                        } else {
+                            text_results.push(feedback);
+                        }
+                        sent_back = true;
+                        continue;
+                    }
+                    None => return Ok(summary),
+                }
+            }
+            if (canon == "write" || canon == "edit") && engine.cfg.read().unwrap().doubt.enabled {
+                note_doubts(engine, run, step, &model_id, args, &reply);
+            }
+            let (ok, result) = tools::call(engine, run, &mcp, tool, args, Some(&model_id)).await;
+            engine.bus.emit(json!({"type": "tool", "runId": run.id, "stepId": step.id, "tool": canon, "args": preview(args), "ok": ok, "result": result.chars().take(600).collect::<String>()}));
+            let mut content = format!("{}{result}", if ok { if in_text || !native { format!("Result of {tool}:\n") } else { String::new() } } else { format!("{tool} failed:\n") });
+            let changed = ok && (canon == "write" || canon == "edit");
+            match watch.observe(&format!("{canon} {}", Value::Object(args.clone())), changed, &result) {
+                crate::guard::Verdict::Fine => {}
+                crate::guard::Verdict::Nudge(t) => {
+                    engine.bus.emit(json!({"type": "stuck", "runId": run.id, "stepId": step.id, "model": model_id, "text": t, "stopped": false}));
+                    content.push_str(&format!("\n\n{t}"));
+                }
+                crate::guard::Verdict::Stop(t) => {
+                    engine.bus.emit(json!({"type": "stuck", "runId": run.id, "stepId": step.id, "model": model_id, "text": t, "stopped": true}));
+                    bail!("{t}");
+                }
+            }
+            if native && !in_text {
+                messages.push(result_msg(content));
+            } else {
+                text_results.push(content);
+            }
+        }
+        if !text_results.is_empty() {
+            messages.push(json!({"role": "user", "content": text_results.join("\n\n")}));
+        }
+        let _ = sent_back;
     }
-    bail!("{model_id} used all {max_turns} turns without finishing the step.")
+    bail!("{model_id} used all {max_turns} turns without finishing.")
+}
+
+/// Before a step may finish: run the checks if it has to pass them. Returns
+/// what to tell the model when it must keep going.
+async fn finish_check(engine: &Engine, run: &Run, step: &Step, verify: bool, tries: &mut u32, model_id: &str) -> Option<String> {
+    if !verify || *tries >= MAX_VERIFY {
+        return None;
+    }
+    let failure = checks_fail(engine, run, step).await?;
+    *tries += 1;
+    engine.bus.emit(json!({"type": "note", "runId": run.id, "stepId": step.id, "text": format!("{model_id} said it was done, but the checks fail (try {} of {MAX_VERIFY}); sending it back.", *tries)}));
+    Some(format!("Not done yet: the checks fail.\n\n{failure}\nFind the cause, fix it, run the checks again, and finish when they pass."))
+}
+
+/// The server's way of saying a model can't take tool definitions.
+fn no_tool_support(err: &str) -> bool {
+    let e = err.to_lowercase();
+    e.contains("does not support tools") || e.contains("doesn't support tools") || (e.contains("tool") && (e.contains("not supported") || e.contains("unsupported") || e.contains("--jinja")))
+}
+
+fn strip_think(t: &str) -> String {
+    regex::Regex::new(r"(?s)<think>.*?</think>").map(|re| re.replace_all(t, "").to_string()).unwrap_or_else(|_| t.to_string())
 }
 
 /// Whether this step must pass the checks before it can finish: always in
@@ -170,12 +268,18 @@ async fn checks_fail(engine: &Engine, run: &Run, step: &Step) -> Option<String> 
 /// the team preamble, the tools, the rules and the project outline. Keeping it
 /// stable lets backends reuse the processed prompt (and lets Lobe save it to
 /// disk for llama.cpp), so a model doesn't re-read the repo for every step.
-fn system_prompt(run: &Run, tools: &str) -> String {
+fn system_prompt(run: &Run, tools: &str, native: bool) -> String {
     let b = run.board.lock().unwrap();
+    let scope = if run.style == "agent" { "You own the whole task. Keep going (read, edit, run the checks, fix) until it's done." } else { "Stay inside this step. Leave notes for later steps with the note tool." };
+    let outline = if b.repo_map.is_empty() { "(empty project)" } else { &b.repo_map };
+    if native {
+        // The tools arrive as real definitions; the prompt only says how to work.
+        return format!(
+            "You are a coding agent, one of a team of local models working on a software project. You work by calling tools.\n\nHow to work:\n- {scope}\n- Look before you change: read a file before editing it; use glob and grep to find things.\n- Prefer edit for changes to part of a file, write for new files.\n- You can call several tools at once when they don't depend on each other.\n- Check your work: run the tests with shell and read the result. Fix what fails.\n- When you're stuck, use subagent to ask a teammate model instead of guessing.\n- When it's done and the checks pass, reply with a short summary and no tool calls.\n\nProject outline:\n{outline}\n"
+        );
+    }
     format!(
-        "You are one part of a team of local models working on a software project.\n\nTools:\n{tools}\nRules:\n- Reply with exactly ONE JSON object: {{\"tool\": \"<name>\", \"args\": {{...}}}}. No prose, no code fences.\n- Read a file before editing it. Prefer edit_file for small changes, write_file for new files.\n- {}\n- Check your work: run the tests with run_command and read the result. Fix what fails before you finish.\n- When you're stuck, use ask to get help from a teammate model instead of guessing.\n- When it's done, call finish with a short summary.\n\nProject outline:\n{}\n",
-        if run.style == "agent" { "You own the whole task. Keep going (read, edit, run, fix) until it's done." } else { "Stay inside this step. Leave notes for later steps with the note tool." },
-        if b.repo_map.is_empty() { "(empty project)" } else { &b.repo_map }
+        "You are one part of a team of local models working on a software project.\n\nTools:\n{tools}\nRules:\n- Reply with exactly ONE JSON object: {{\"tool\": \"<name>\", \"args\": {{...}}}}. No prose, no code fences.\n- Read a file before editing it. Prefer edit for small changes, write for new files.\n- {scope}\n- Check your work: run the tests with shell and read the result. Fix what fails before you finish.\n- When you're stuck, use subagent to get help from a teammate model instead of guessing.\n- When it's done, call finish with a short summary.\n\nProject outline:\n{outline}\n"
     )
 }
 
@@ -192,7 +296,7 @@ fn first_message(engine: &Engine, run: &Run, step: &Step, vision: bool) -> Value
     let cmds = checks(engine, run);
     let checking = if cmds.is_empty() { String::new() } else { format!("Check your work with: {} (run it any time; Lobe runs it again when you call finish).\n", cmds.join(" && ")) };
     let helpers = crate::helpers::available(engine, step.model.as_deref().unwrap_or(""));
-    let helpers = if helpers.is_empty() { String::new() } else { format!("Teammates you can ask with the ask tool:\n{helpers}\n") };
+    let helpers = if helpers.is_empty() { String::new() } else { format!("Teammates you can ask with the subagent tool:\n{helpers}\n") };
     let text = {
         let b = run.board.lock().unwrap();
         format!(

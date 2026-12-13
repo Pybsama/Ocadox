@@ -133,6 +133,21 @@ pub async fn check(engine: &Arc<Engine>, id: &str) -> Value {
             }
         }
     }
+    // Native tool calling, the way agents use it now: real tool definitions in, tool calls out.
+    let native = {
+        let defs = crate::tools::definitions_for(&["read", "grep"]);
+        let msgs = vec![json!({"role": "system", "content": "[[lobe:doctor]] You are a coding agent. Use the tools."}), json!({"role": "user", "content": "Read the file README.md."})];
+        let opts = ChatOpts { max_tokens: Some(200), temperature: Some(0.0), tools: Some(defs), ..Default::default() };
+        match tokio::time::timeout(Duration::from_secs(180), backend.chat(&m, &msgs, opts)).await {
+            Ok(Ok(r)) if r.tool_calls.first().map(|c| c.name == "read" && c.args.to_string().contains("README.md")).unwrap_or(false) => "works",
+            Ok(Ok(_)) => "unreliable",
+            Ok(Err(e)) if e.to_string().to_lowercase().contains("tool") => "unsupported",
+            _ => "unreliable",
+        }
+    };
+    if native != "works" {
+        engine.mark_no_native_tools(id);
+    }
     let eff = effective_ctx(engine, &m).await;
     let trained = trained_ctx(engine, &m).await;
     engine.scheduler.release(id);
@@ -158,6 +173,12 @@ pub async fn check(engine: &Arc<Engine>, id: &str) -> Value {
         "needs repair" => notes.push("Its tool calls needed Lobe's repair layer (stray text, quotes, trailing commas). That works, but costs a little time.".into()),
         _ => {}
     }
+    match (native, tool) {
+        ("works", _) => {}
+        (_, "broken") => {}
+        ("unsupported", _) => notes.push("It can't take native tool calls on this server, so Lobe gives it its tools as text, which worked in the test above.".into()),
+        _ => notes.push(format!("Its native tool calls didn't come out right, so Lobe uses text tool calls for it this session. To make that stick, set \"native_tools\": false for {id} in lobe.config.json.")),
+    }
     if let (Some(t), Some(want)) = (tok_s, m.tok_s) {
         if t < want * 0.5 {
             notes.push(format!("It ran at {t} tok/s, under half the {want} in your config. It may be spilling out of VRAM, or the GPU is capped."));
@@ -165,7 +186,7 @@ pub async fn check(engine: &Arc<Engine>, id: &str) -> Value {
     }
     json!({
         "model": id, "name": m.model, "ok": problems.is_empty(), "present": true,
-        "tool_calls": tool, "scores": scores, "tok_s": tok_s,
+        "tool_calls": tool, "native_tools": native, "scores": scores, "tok_s": tok_s,
         "ctx": {"config": m.ctx, "server": eff, "trained": trained},
         "problems": problems, "notes": notes, "at": crate::now_secs(),
     })

@@ -19,7 +19,7 @@ pub fn tokens(messages: &[Value]) -> usize {
             4 + match &m["content"] {
                 Value::String(s) => tokens_str(s),
                 other => tokens_str(&other.to_string()),
-            }
+            } + m.get("tool_calls").map(|c| tokens_str(&c.to_string())).unwrap_or(0)
         })
         .sum()
 }
@@ -50,5 +50,41 @@ pub fn replace_middle(messages: &[Value], summary: &str) -> Vec<Value> {
     let mut out = messages[..2].to_vec();
     out.push(json!({"role": "user", "content": format!("Summary of earlier turns in this step:\n{summary}")}));
     out.extend_from_slice(&messages[messages.len() - 4..]);
+    pair_tool_calls(out)
+}
+
+/// Native tool calls must stay paired with their results: drop results whose
+/// call was summarized away, and calls whose results were.
+pub fn pair_tool_calls(messages: Vec<Value>) -> Vec<Value> {
+    let ids_after = |i: usize, msgs: &[Value]| -> Vec<String> {
+        msgs[i + 1..].iter().take_while(|m| m["role"] == "tool").filter_map(|m| m["tool_call_id"].as_str().map(String::from)).collect()
+    };
+    let mut out: Vec<Value> = vec![];
+    let mut open: Vec<String> = vec![];
+    for (i, m) in messages.iter().enumerate() {
+        if m["role"] == "tool" {
+            if m["tool_call_id"].as_str().map(|id| open.contains(&id.to_string())).unwrap_or(false) {
+                out.push(m.clone());
+            }
+            continue;
+        }
+        open.clear();
+        if let Some(calls) = m["tool_calls"].as_array() {
+            let answered = ids_after(i, &messages);
+            let all = calls.iter().all(|c| c["id"].as_str().map(|id| answered.contains(&id.to_string())).unwrap_or(false));
+            if all && !calls.is_empty() {
+                open = answered;
+                out.push(m.clone());
+            } else {
+                let mut plain = m.clone();
+                if let Some(o) = plain.as_object_mut() {
+                    o.remove("tool_calls");
+                }
+                out.push(plain);
+            }
+            continue;
+        }
+        out.push(m.clone());
+    }
     out
 }

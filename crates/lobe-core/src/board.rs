@@ -39,6 +39,8 @@ pub struct Board {
     /// In plan order.
     pub steps: Vec<Step>,
     pub notes: Vec<String>,
+    /// The agent's to-do list (todowrite).
+    pub todos: Vec<serde_json::Value>,
     /// Things you said to the run while it worked. Every later step sees them.
     pub messages: Vec<String>,
     pub last_failure: Option<String>,
@@ -48,7 +50,7 @@ pub struct Board {
 
 impl Board {
     pub fn new(run_id: String, task: String, bus: Bus) -> Self {
-        Self { run_id, task, steps: vec![], notes: vec![], messages: vec![], last_failure: None, repo_map: String::new(), bus }
+        Self { run_id, task, steps: vec![], notes: vec![], todos: vec![], messages: vec![], last_failure: None, repo_map: String::new(), bus }
     }
 
     pub fn note(&mut self, text: &str) -> String {

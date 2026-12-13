@@ -6,7 +6,7 @@
 //!   llamacpp   – one model per server; LoRA adapters via POST /lora-adapters
 //!   openai     – anything else; load/unload are no-ops
 
-use super::{ChatOpts, ChatResult};
+use super::{ChatOpts, ChatResult, ToolCall};
 use crate::config::{BackendSpec, ModelSpec};
 use anyhow::{anyhow, bail, Result};
 use futures_util::StreamExt;
@@ -46,9 +46,22 @@ impl OpenAiBackend {
         if self.spec.kind == "ollama" {
             return self.chat_ollama(model, messages, opts).await;
         }
+        // Lobe keeps a tool's name on its result message for Ollama; OpenAI-style servers don't take it.
+        let msgs: Vec<Value> = messages
+            .iter()
+            .map(|m| {
+                let mut m = m.clone();
+                if m["role"] == "tool" {
+                    if let Some(o) = m.as_object_mut() {
+                        o.remove("name");
+                    }
+                }
+                m
+            })
+            .collect();
         let mut body = json!({
             "model": model.model,
-            "messages": messages,
+            "messages": msgs,
             "stream": true,
             "temperature": opts.temperature.unwrap_or(0.2),
         });
@@ -58,7 +71,9 @@ impl OpenAiBackend {
         if opts.logprobs {
             body["logprobs"] = json!(true);
         }
-        if let (Some(schema), true) = (&opts.schema, model.constrained) {
+        if let Some(tools) = &opts.tools {
+            body["tools"] = tools.clone();
+        } else if let (Some(schema), true) = (&opts.schema, model.constrained) {
             body["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "reply", "strict": true, "schema": schema}});
         }
 
@@ -80,6 +95,8 @@ impl OpenAiBackend {
         let mut text = String::new();
         let mut tokens = 0u64;
         let mut logprobs: Vec<(String, f64)> = vec![];
+        // Streamed tool calls arrive in pieces, keyed by index.
+        let mut partial: std::collections::BTreeMap<u64, (String, String, String)> = Default::default();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
             buf.push_str(&String::from_utf8_lossy(&chunk));
@@ -92,6 +109,18 @@ impl OpenAiBackend {
                     continue;
                 }
                 let Ok(j) = serde_json::from_str::<Value>(data) else { continue };
+                for tc in j["choices"][0]["delta"]["tool_calls"].as_array().into_iter().flatten() {
+                    let e = partial.entry(tc["index"].as_u64().unwrap_or(0)).or_default();
+                    if let Some(id) = tc["id"].as_str() {
+                        e.0 = id.to_string();
+                    }
+                    if let Some(n) = tc["function"]["name"].as_str() {
+                        e.1.push_str(n);
+                    }
+                    if let Some(a) = tc["function"]["arguments"].as_str() {
+                        e.2.push_str(a);
+                    }
+                }
                 if let Some(d) = j["choices"][0]["delta"]["content"].as_str() {
                     if !d.is_empty() {
                         text.push_str(d);
@@ -113,7 +142,13 @@ impl OpenAiBackend {
                 }
             }
         }
-        Ok(ChatResult { text, tokens, seconds: start.elapsed().as_secs_f64(), logprobs })
+        let tool_calls = partial
+            .into_values()
+            .filter(|(_, n, _)| !n.is_empty())
+            .enumerate()
+            .map(|(i, (id, name, args))| ToolCall { id: if id.is_empty() { format!("call_{i}") } else { id }, name, args: parse_args(&args) })
+            .collect();
+        Ok(ChatResult { text, tokens, seconds: start.elapsed().as_secs_f64(), logprobs, tool_calls })
     }
 
     /// Ollama's own chat API. Its OpenAI-compatible endpoint ignores num_ctx,
@@ -127,7 +162,9 @@ impl OpenAiBackend {
             options["num_predict"] = json!(n);
         }
         let mut body = json!({"model": model.model, "messages": msgs, "stream": true, "options": options, "keep_alive": "30m"});
-        if let (Some(schema), true) = (&opts.schema, model.constrained) {
+        if let Some(tools) = &opts.tools {
+            body["tools"] = tools.clone();
+        } else if let (Some(schema), true) = (&opts.schema, model.constrained) {
             body["format"] = schema.clone();
         }
         if opts.logprobs {
@@ -145,6 +182,7 @@ impl OpenAiBackend {
         let mut text = String::new();
         let mut tokens = 0u64;
         let mut logprobs: Vec<(String, f64)> = vec![];
+        let mut tool_calls: Vec<ToolCall> = vec![];
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| anyhow!("{}: {e}", self.spec.id))?;
             buf.push_str(&String::from_utf8_lossy(&chunk));
@@ -152,6 +190,18 @@ impl OpenAiBackend {
                 let line = buf[..nl].trim().to_string();
                 buf.drain(..=nl);
                 let Ok(j) = serde_json::from_str::<Value>(&line) else { continue };
+                for tc in j["message"]["tool_calls"].as_array().into_iter().flatten() {
+                    let name = tc["function"]["name"].as_str().unwrap_or("").to_string();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let args = match &tc["function"]["arguments"] {
+                        Value::String(s) => parse_args(s),
+                        v => v.clone(),
+                    };
+                    let id = tc["id"].as_str().map(String::from).unwrap_or_else(|| format!("call_{}", tool_calls.len()));
+                    tool_calls.push(ToolCall { id, name, args });
+                }
                 if let Some(e) = j["error"].as_str() {
                     bail!(http_msg(&self.spec.kind, &self.spec.id, 500, e, &model.model));
                 }
@@ -176,7 +226,7 @@ impl OpenAiBackend {
                 }
             }
         }
-        Ok(ChatResult { text, tokens, seconds: start.elapsed().as_secs_f64(), logprobs })
+        Ok(ChatResult { text, tokens, seconds: start.elapsed().as_secs_f64(), logprobs, tool_calls })
     }
 
     pub async fn list_models(&self) -> Result<Vec<String>> {
@@ -311,8 +361,33 @@ impl OpenAiBackend {
 
 /// OpenAI-style message (content as text or parts) to Ollama's shape
 /// (text content plus a list of base64 images).
+/// A tool call's arguments as JSON, repairing what small models get wrong.
+fn parse_args(s: &str) -> Value {
+    if s.trim().is_empty() {
+        return json!({});
+    }
+    serde_json::from_str(s).ok().or_else(|| crate::repair::json(s).ok().map(|r| r.value)).unwrap_or_else(|| json!({}))
+}
+
 fn to_ollama_message(m: &Value) -> Value {
     let role = m["role"].clone();
+    // Lobe keeps messages in OpenAI's shape; Ollama wants arguments as objects and the tool's name on results.
+    if role == "assistant" {
+        if let Some(calls) = m["tool_calls"].as_array() {
+            let calls: Vec<Value> = calls
+                .iter()
+                .map(|c| {
+                    let a = &c["function"]["arguments"];
+                    let args = a.as_str().map(parse_args).unwrap_or_else(|| a.clone());
+                    json!({"function": {"name": c["function"]["name"], "arguments": args}})
+                })
+                .collect();
+            return json!({"role": "assistant", "content": m["content"].as_str().unwrap_or(""), "tool_calls": calls});
+        }
+    }
+    if role == "tool" {
+        return json!({"role": "tool", "content": m["content"].as_str().unwrap_or(""), "tool_name": m["name"]});
+    }
     match &m["content"] {
         Value::Array(parts) => {
             let mut text = vec![];

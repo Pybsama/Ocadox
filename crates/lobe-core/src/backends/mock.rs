@@ -67,7 +67,16 @@ impl MockBackend {
             tokio::time::sleep(Duration::from_secs_f64(1.0 / rate)).await;
         }
         let logprobs = if opts.logprobs { mock_logprobs(&reply) } else { vec![] };
-        Ok(ChatResult { text: reply, tokens: n, seconds: start.elapsed().as_secs_f64(), logprobs })
+        // Offered native tools: the scripted move comes back as a real tool call.
+        if opts.tools.is_some() {
+            if let Ok(p) = crate::repair::json(&reply) {
+                if let Some(name) = p.value["tool"].as_str() {
+                    let call = super::ToolCall { id: format!("call_{turn}"), name: name.to_string(), args: p.value["args"].clone() };
+                    return Ok(ChatResult { text: String::new(), tokens: n, seconds: start.elapsed().as_secs_f64(), logprobs, tool_calls: vec![call] });
+                }
+            }
+        }
+        Ok(ChatResult { text: reply, tokens: n, seconds: start.elapsed().as_secs_f64(), logprobs, tool_calls: vec![] })
     }
 
     pub async fn load(&self, model: &ModelSpec) -> Result<()> {

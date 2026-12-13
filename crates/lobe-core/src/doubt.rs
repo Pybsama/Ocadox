@@ -43,8 +43,8 @@ pub fn lines_from_reply(reply: &str, logprobs: &[(String, f64)]) -> Option<Vec<L
     let text: String = chars[start_char..].iter().collect();
     let lp = &per_char[start_char..];
 
-    // Find the string value for "content" (write_file) or "replace" (edit_file).
-    let key_at = ["\"content\"", "\"replace\""].iter().filter_map(|k| text.find(k).map(|i| (i, k.len()))).min_by_key(|x| x.0)?;
+    // Find the string value for "content" (write) or "newString"/"replace" (edit).
+    let key_at = ["\"content\"", "\"newString\"", "\"replace\""].iter().filter_map(|k| text.find(k).map(|i| (i, k.len()))).min_by_key(|x| x.0)?;
     let tchars: Vec<char> = text.chars().collect();
     let mut i = text[..key_at.0 + key_at.1].chars().count();
     while i < tchars.len() && tchars[i] != '"' {

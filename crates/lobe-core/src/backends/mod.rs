@@ -23,6 +23,17 @@ pub struct ChatOpts {
     pub on_token: Option<TokenFn>,
     /// Ask for per-token log probabilities (for doubt highlighting).
     pub logprobs: bool,
+    /// Native tool definitions (OpenAI format). When set, the model may answer
+    /// with tool calls instead of text.
+    pub tools: Option<Value>,
+}
+
+/// One native tool call from a model.
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +43,8 @@ pub struct ChatResult {
     pub seconds: f64,
     /// (token text, log probability) when requested and supported.
     pub logprobs: Vec<(String, f64)>,
+    /// Native tool calls, when tools were offered and the model used them.
+    pub tool_calls: Vec<ToolCall>,
 }
 
 pub enum Backend {
