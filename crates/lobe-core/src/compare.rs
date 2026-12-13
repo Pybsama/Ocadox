@@ -42,7 +42,6 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("aider", "aider --yes-always --no-auto-commits --no-check-update --message {task}"),
     ("opencode", "opencode run {task}"),
     ("goose", "goose run --text {task}"),
-    ("codex", "codex exec --full-auto {task}"),
 ];
 
 pub fn agent(name: &str, custom: Option<&str>) -> Result<Agent> {

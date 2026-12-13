@@ -607,6 +607,12 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        // Local models only: no cloud APIs, ever.
+        for b in &self.backends {
+            if b.kind != "mock" && !crate::net::is_local(&crate::net::host_of(&b.url)) {
+                bail!("Backend \"{}\": {}", b.id, crate::net::not_local(&b.url));
+            }
+        }
         let mut ids = std::collections::HashSet::new();
         for m in &self.models {
             if !self.backends.iter().any(|b| b.id == m.backend) {

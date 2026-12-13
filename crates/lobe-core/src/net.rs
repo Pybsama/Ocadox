@@ -1,9 +1,11 @@
-//! Offline mode: nothing leaves your network, and Lobe shows you the proof.
+//! Local only, and offline mode.
 //!
-//! With `"offline": true`:
-//!   - model backends outside your network are blocked (localhost, the
-//!     private address ranges, *.local and Tailscale's 100.64.0.0/10 are fine,
-//!     so your other machines still work)
+//! Lobe only uses models on your own machines, always: a model server must be
+//! on this computer or your own network (localhost, the private address
+//! ranges, *.local, *.lan and Tailscale's 100.64.0.0/10). A cloud API is
+//! refused when the config loads and again on every request.
+//!
+//! Offline mode goes further, for everything else. With `"offline": true`:
 //!   - GitHub features are off
 //!   - agent commands run with networking turned off where the sandbox can
 //!     enforce it (bubblewrap or Docker); the report says when it can't
@@ -54,6 +56,19 @@ pub fn is_local(host: &str) -> bool {
     }
 }
 
+/// Every model request goes through this: only servers on your own machines.
+pub fn model_server(url: &str, offline: bool) -> anyhow::Result<()> {
+    if !is_local(&host_of(url)) {
+        record(url, "model server (refused: not local)");
+        anyhow::bail!("{}", not_local(url));
+    }
+    check(offline, url, "model server")
+}
+
+pub fn not_local(url: &str) -> String {
+    format!("Lobe only uses models on your own machines, and {} isn't one. Point this backend at a model server on this computer or your home network.", host_of(url))
+}
+
 /// Note a connection Lobe made (or refused).
 pub fn record(url: &str, what: &str) {
     let host = host_of(url);
@@ -76,7 +91,7 @@ pub fn report(engine: &Engine) -> Value {
         .iter()
         .map(|b| {
             let host = host_of(&b.url);
-            json!({"id": b.id, "url": b.url, "local": b.kind == "mock" || is_local(&host), "blocked": cfg.offline && b.kind != "mock" && !is_local(&host)})
+            json!({"id": b.id, "url": b.url, "local": b.kind == "mock" || is_local(&host), "blocked": b.kind != "mock" && !is_local(&host)})
         })
         .collect();
     let enforced = matches!(cfg.sandbox.mode.as_str(), "bwrap" | "seatbelt" | "docker") && !cfg.sandbox.network;

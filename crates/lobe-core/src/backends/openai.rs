@@ -42,7 +42,7 @@ impl OpenAiBackend {
     }
 
     pub async fn chat(&self, model: &ModelSpec, messages: &[Value], opts: ChatOpts) -> Result<ChatResult> {
-        crate::net::check(self.offline.load(std::sync::atomic::Ordering::SeqCst), &self.spec.url, "model server")?;
+        crate::net::model_server(&self.spec.url, self.offline.load(std::sync::atomic::Ordering::SeqCst))?;
         if self.spec.kind == "ollama" {
             return self.chat_ollama(model, messages, opts).await;
         }
@@ -180,7 +180,7 @@ impl OpenAiBackend {
     }
 
     pub async fn list_models(&self) -> Result<Vec<String>> {
-        crate::net::check(self.offline.load(std::sync::atomic::Ordering::SeqCst), &self.spec.url, "model server")?;
+        crate::net::model_server(&self.spec.url, self.offline.load(std::sync::atomic::Ordering::SeqCst))?;
         let r = self
             .req(reqwest::Method::GET, "/v1/models")
             .timeout(Duration::from_secs(4))
@@ -195,7 +195,7 @@ impl OpenAiBackend {
     }
 
     pub async fn load(&self, model: &ModelSpec) -> Result<()> {
-        crate::net::check(self.offline.load(std::sync::atomic::Ordering::SeqCst), &self.spec.url, "model server")?;
+        crate::net::model_server(&self.spec.url, self.offline.load(std::sync::atomic::Ordering::SeqCst))?;
         match self.spec.kind.as_str() {
             "ollama" => {
                 self.post("/api/generate", json!({"model": model.model, "keep_alive": "30m", "options": {"num_ctx": model.ctx}})).await?;
@@ -210,7 +210,7 @@ impl OpenAiBackend {
     }
 
     pub async fn unload(&self, model: &ModelSpec) -> Result<()> {
-        crate::net::check(self.offline.load(std::sync::atomic::Ordering::SeqCst), &self.spec.url, "model server")?;
+        crate::net::model_server(&self.spec.url, self.offline.load(std::sync::atomic::Ordering::SeqCst))?;
         match self.spec.kind.as_str() {
             "ollama" => {
                 self.post("/api/generate", json!({"model": model.model, "keep_alive": 0})).await?;
@@ -224,7 +224,7 @@ impl OpenAiBackend {
     }
 
     pub async fn slot(&self, model: &ModelSpec, action: &str, filename: &str) -> Result<()> {
-        crate::net::check(self.offline.load(std::sync::atomic::Ordering::SeqCst), &self.spec.url, "model server")?;
+        crate::net::model_server(&self.spec.url, self.offline.load(std::sync::atomic::Ordering::SeqCst))?;
         let path = match self.spec.kind.as_str() {
             "llamacpp" => format!("/slots/0?action={action}"),
             // llama-swap passes /upstream/<model>/... straight to that model's llama-server.
@@ -239,7 +239,7 @@ impl OpenAiBackend {
     }
 
     pub async fn set_adapters(&self, model: &ModelSpec, scales: &[(u32, f64)]) -> Result<()> {
-        crate::net::check(self.offline.load(std::sync::atomic::Ordering::SeqCst), &self.spec.url, "model server")?;
+        crate::net::model_server(&self.spec.url, self.offline.load(std::sync::atomic::Ordering::SeqCst))?;
         if self.spec.kind != "llamacpp" && self.spec.kind != "llama-swap" {
             return Ok(());
         }
@@ -253,7 +253,7 @@ impl OpenAiBackend {
     }
 
     pub async fn complete(&self, model: &ModelSpec, prefix: &str, suffix: &str, max_tokens: u32) -> Result<String> {
-        crate::net::check(self.offline.load(std::sync::atomic::Ordering::SeqCst), &self.spec.url, "model server")?;
+        crate::net::model_server(&self.spec.url, self.offline.load(std::sync::atomic::Ordering::SeqCst))?;
         let (path, body) = match self.spec.kind.as_str() {
             "ollama" => (
                 "/api/generate".to_string(),
@@ -273,7 +273,7 @@ impl OpenAiBackend {
     }
 
     pub async fn embed(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        crate::net::check(self.offline.load(std::sync::atomic::Ordering::SeqCst), &self.spec.url, "model server")?;
+        crate::net::model_server(&self.spec.url, self.offline.load(std::sync::atomic::Ordering::SeqCst))?;
         let r = self
             .req(reqwest::Method::POST, "/v1/embeddings")
             .json(&json!({"model": model, "input": texts}))

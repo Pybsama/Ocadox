@@ -49,6 +49,7 @@ It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HT
 - **Checker loop.** Your test and lint commands run after each attempt. When they fail, the error goes back to the brain, which plans a fix.
 - **MCP tools.** Add any stdio MCP server, and its tools show up to the agents.
 - **LocalBench import.** Turn benchmark results into skill scores, so routing uses measured numbers instead of guesses.
+- **Local models only.** Lobe never sends your code to a cloud model. A model server has to be on this computer or your own network (another PC, a home server, a machine on your Tailscale); a backend pointing at a cloud API is refused when the config loads and on every request.
 - **Private, and you can prove it.** No telemetry, no cloud calls. Offline mode blocks anything that would leave your network and shows a report of every connection Lobe made. The browser mode listens on 127.0.0.1 only, behind a session token, unless you turn on phone access.
 
 ## Install
@@ -374,7 +375,7 @@ lobe compare --with=aider,opencode
 lobe compare --agent-mine="my-agent --prompt {task}" --suite=./my-tasks --minutes=20
 ```
 
-Each agent gets each task alone, in a fresh copy of the starting files, with nobody watching. When it finishes, tests it never saw are copied in and the same check command decides pass or fail for everyone. Aider, OpenCode, Goose and Codex CLI are known by name; any other agent works with `--agent-NAME="command {task}"` (`{dir}` and `{task_file}` are filled in too). With no `--suite`, a built-in set of five Python tasks is used: write a function, fix a bug, rename across files, parse a CSV, add a command-line flag. A suite of your own is a folder with one subfolder per task, each holding `task.md`, `check.txt`, `files/` and `hidden/`. Results are saved to `.lobe/compare/` and the latest table shows in the Improve drawer.
+Each agent gets each task alone, in a fresh copy of the starting files, with nobody watching. When it finishes, tests it never saw are copied in and the same check command decides pass or fail for everyone. Aider, OpenCode and Goose are known by name (point them at the same local models Lobe uses, so the comparison is fair); any other agent works with `--agent-NAME="command {task}"` (`{dir}` and `{task_file}` are filled in too). With no `--suite`, a built-in set of five Python tasks is used: write a function, fix a bug, rename across files, parse a CSV, add a command-line flag. A suite of your own is a folder with one subfolder per task, each holding `task.md`, `check.txt`, `files/` and `hidden/`. Results are saved to `.lobe/compare/` and the latest table shows in the Improve drawer.
 
 ### A shared leaderboard
 
@@ -467,7 +468,7 @@ Have a second computer with a GPU? Run `lobe node` on it, then add it in Limits 
 
 ### Offline mode you can verify
 
-Turn on *Offline mode* in Limits, `lobe offline on`, or `"offline": true` in the config. Lobe then refuses any connection outside your network (model servers on the internet, GitHub, MCP servers that need the web), and agent commands run with networking off. The panel lists every connection Lobe has made since it started, which backends are local, and anything that would break the promise, so you can check rather than trust it.
+Models are always local. Offline mode covers everything else: turn it on in Limits, with `lobe offline on`, or with `"offline": true` in the config, and Lobe refuses any connection outside your network (GitHub, MCP servers that need the web), and agent commands run with networking off. The panel lists every connection Lobe has made since it started, which backends are local, and anything that would break the promise, so you can check rather than trust it.
 
 ### Parallel steps
 

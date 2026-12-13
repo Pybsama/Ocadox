@@ -703,7 +703,7 @@ async fn offline_mode_blocks_and_reports() {
     let e = Engine::new(cfg, true);
     let cloud = e.scheduler.backends().into_iter().find(|b| b.0 == "cloud").unwrap().1;
     let err = cloud.list_models().await.unwrap_err().to_string();
-    assert!(err.contains("Offline mode is on"), "{err}");
+    assert!(err.contains("only uses models on your own machines"), "{err}");
     let rep = e.call("network", vec![]).await.unwrap();
     let by: std::collections::HashMap<String, Value> = rep["backends"].as_array().unwrap().iter().map(|b| (b["id"].as_str().unwrap().to_string(), b.clone())).collect();
     assert_eq!(by["cloud"]["blocked"], true);
@@ -712,10 +712,26 @@ async fn offline_mode_blocks_and_reports() {
         Err(err) => assert!(err.to_string().contains("Offline"), "{err}"),
         Ok(_) => panic!("GitHub should be off while offline"),
     }
-    // Turning it off lets the request through (it then fails for a network reason, not offline mode).
+    // Cloud model servers stay refused with offline mode off too.
     e.call("setOffline", vec![json!(false)]).await.unwrap();
     let err = cloud.list_models().await.unwrap_err().to_string();
-    assert!(!err.contains("Offline mode"), "{err}");
+    assert!(err.contains("only uses models on your own machines"), "{err}");
+    let rep = e.call("network", vec![]).await.unwrap();
+    assert!(rep["backends"].as_array().unwrap().iter().any(|b| b["id"] == "cloud" && b["blocked"] == true));
+}
+
+#[test]
+fn cloud_backends_are_refused_in_the_config() {
+    let ws = tmp_repo();
+    let mut raw: Value = serde_json::from_str(DEMO).unwrap();
+    raw["backends"].as_array_mut().unwrap().push(json!({"id": "cloud", "kind": "openai", "url": "https://api.openai.com/v1"}));
+    let err = Config::from_json(raw.clone(), None, Some(&ws)).unwrap_err().to_string();
+    assert!(err.contains("api.openai.com") && err.contains("own machines"), "{err}");
+    for url in ["http://127.0.0.1:11434", "http://192.168.1.20:8080", "http://gpu-box.local:11434", "http://desktop.tail1234.ts.net:11434", "http://homeserver:1234"] {
+        let mut r = serde_json::from_str::<Value>(DEMO).unwrap();
+        r["backends"].as_array_mut().unwrap().push(json!({"id": "x", "kind": "ollama", "url": url}));
+        assert!(Config::from_json(r, None, Some(&ws)).is_ok(), "{url} is yours");
+    }
 }
 
 #[cfg(feature = "server")]
