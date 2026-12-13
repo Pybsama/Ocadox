@@ -557,6 +557,8 @@ When a plan has steps that don't depend on each other, use different models, tou
 
 Lobe can work on its own code. Run `scripts\self-host.ps1` (Windows) or `bash scripts/self-host.bash` (macOS, Linux, or Git Bash on Windows) from your copy of the repository: it makes a second copy next to it (`Lobe-dev`) for Lobe to edit, reuses your model setup, and sets quick checks (`cargo check` and the engine's unit tests) so each attempt is checked in seconds rather than minutes. Lobe never edits the folder the app you're running was built from. When you like its changes, pull them into your main copy with `git pull ../Lobe-dev main`.
 
+On Windows, copy `scripts\Lobe-dev.bat` to your desktop and double-click it. Each time, it updates your copy from GitHub, rebuilds `lobe`, refreshes `Lobe-dev`, and opens Lobe on it (the desktop app if you have it, otherwise in your browser). If your copy isn't in `D:\Documents\Lobe`, edit the `LOBE` line at the top.
+
 `AGENTS.md` tells agents how the code is laid out and what the rules are, and the `lobe-dev` skill (in `.agents/skills/`) has step-by-step recipes for the usual changes. Small, specific tasks work best, like an item from `docs/good-first-issues.md`.
 
 ## Reporting a problem
