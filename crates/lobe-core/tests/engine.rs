@@ -1097,12 +1097,31 @@ async fn real_results_correct_the_estimates_fairly() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn models_that_cant_make_tool_calls_lose_to_ones_that_can() {
     let ws = tmp_repo();
-    let e = Engine::new(demo_cfg(&ws, json!({"routing": "learned"})), true);
+    let e = Engine::new(demo_cfg(&ws, json!({"routing": "learned", "require_tools": false})), true);
     e.refresh_availability().await;
     assert_eq!(e.router.ranked("code")[0].0, "coder-24b");
     let state = e.cfg.read().unwrap().state_dir();
     std::fs::write(state.join("doctor.json"), json!({"models": [{"model": "coder-24b", "tool_calls": "broken", "native_tools": "unreliable"}]}).to_string()).unwrap();
     assert_eq!(e.router.ranked("code")[0].0, "reasoner-14b");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_models_that_can_make_tool_calls_get_work() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    let state = e.cfg.read().unwrap().state_dir();
+    std::fs::write(state.join("doctor.json"), json!({"models": [
+        {"model": "coder-24b", "tool_calls": "broken", "native_tools": "unreliable"},
+        {"model": "reasoner-14b", "tool_calls": "clean", "native_tools": "works"}
+    ]}).to_string()).unwrap();
+    let st = e.refresh_availability().await;
+    assert_eq!(st["coder-24b"], "no_tools");
+    assert_eq!(st["reasoner-14b"], "ready");
+    assert!(e.router.ranked("code").iter().all(|(m, _)| m != "coder-24b"));
+
+    // Turned off, every working model is used again.
+    e.cfg.write().unwrap().require_tools = false;
+    assert_eq!(e.refresh_availability().await["coder-24b"], "ready");
 }
 
 #[test]

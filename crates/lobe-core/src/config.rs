@@ -489,6 +489,9 @@ pub struct Config {
     pub attempts: u32,
     /// With several attempts: stop at the first one that passes the checks.
     pub attempts_stop_on_pass: bool,
+    /// Only use models that can make tool calls: agents work through tools, so
+    /// one that can't fails every task. Models found unable are switched off.
+    pub require_tools: bool,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -527,6 +530,7 @@ impl Default for Config {
             attempts_stop_on_pass: true,
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
+            require_tools: true,
             mcp: vec![],
             max_turns: 16,
             state_dir: ".lobe".into(),

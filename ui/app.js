@@ -6,7 +6,7 @@
   const SKILLS = ['plan', 'code', 'reason', 'vision', 'fast'];
   const SKILL_NAMES = { plan: 'Plan', code: 'Code', reason: 'Reason', vision: 'Vision', fast: 'Fast' };
   const STATE_TEXT = { working: 'Working', loading: 'Loading into VRAM', resident: 'In VRAM, idle', unloaded: 'Not loaded' };
-  const AVAIL_TEXT = { missing: 'Not downloaded', offline: 'Backend offline', disabled: 'Turned off' };
+  const AVAIL_TEXT = { missing: 'Not downloaded', offline: 'Backend offline', disabled: 'Turned off', no_tools: "Can't use tools" };
   const usable = m => m.enabled && (m.availability === 'ready' || m.availability === 'unknown');
   const RUN_TEXT = {
     planning: 'The brain is planning…', running: 'Lobes are working…', checking: 'Running your checks…',
@@ -140,7 +140,8 @@
       const hist = Object.entries(m.history || {}).map(([k, v]) => `${SKILL_NAMES[k] || k} ${v.pass}/${v.pass + v.fail}`).join(', ');
       const fix = avail === 'missing'
         ? (m.backend_kind === 'ollama' ? `Download it with <code>ollama pull ${esc(m.model)}</code> or <code>lobe pull</code>.` : `Download ${esc(m.model)} in ${esc(m.backend)}.`)
-        : avail === 'offline' ? `Start ${esc(m.backend)}, or turn this model off.` : '';
+        : avail === 'offline' ? `Start ${esc(m.backend)}, or turn this model off.`
+        : avail === 'no_tools' ? 'Lobe\'s agents work through tool calls, and this model can\'t make them, so it gets no work. If Ollama says it has no tool support, the model check can still test it with tools given as text: it comes back on if it passes.' : '';
       return `<li class="lobe" data-state="${state}">
         <div class="lobe-head"><span class="lobe-name">${esc(m.id)}</span><span class="lobe-state">${label}${m.adapter ? ' (' + esc(m.adapter) + ')' : ''}</span></div>
         <p class="lobe-sub">${esc(m.model)} on ${esc(m.backend)}. ${m.vram.total.toFixed(1)} GB at ${m.ctx.toLocaleString()} tokens${m.tok_s ? `, ${m.tok_s} tok/s` : ''}${m.resident_pref ? '. Always loaded' : ''}.</p>

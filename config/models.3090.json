@@ -13,7 +13,7 @@
   "models": [
     { "_group": "Always loaded: tiny and fast",
       "id": "lfm3-1.7b", "backend": "ollama", "model": "lfm3:1.7b",
-      "params_b": 1.7, "file_gb": 1.4, "ctx": 16384, "resident": true, "tok_s": 200,
+      "params_b": 1.7, "file_gb": 1.4, "ctx": 16384, "resident": false, "tok_s": 200,
       "skills": { "fast": 62 } },
 
     { "_group": "Coding",
@@ -74,7 +74,7 @@
       "skills": { "vision": 70, "reason": 66, "code": 64 } },
 
     { "_group": "Fast helpers",
-      "id": "granite4.2-3b", "backend": "ollama", "model": "granite4.2:3b",
+      "id": "granite4.2-3b", "resident": true, "backend": "ollama", "model": "granite4.2:3b",
       "params_b": 3, "file_gb": 2.2, "ctx": 16384, "tok_s": 160, "constrained": true,
       "skills": { "fast": 66, "plan": 50 } },
     { "id": "gemma4-e4b", "backend": "ollama", "model": "gemma4:e4b",

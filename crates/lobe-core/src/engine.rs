@@ -214,22 +214,48 @@ impl Engine {
 
     /// Ask every backend which models it has, and mark each model ready,
     /// missing (backend up, model not downloaded), offline or disabled.
-    /// Read the exact layout of ready Ollama models whose config doesn't give
-    /// one, so their memory estimate (and the context that fits) is exact.
-    async fn learn_layouts(&self, models: &[crate::config::ModelSpec], status: &HashMap<String, String>) {
-        let backends = self.cfg.read().unwrap().backends.clone();
-        let mut learned = vec![];
-        for m in models.iter().filter(|m| status.get(&m.id).map(String::as_str) == Some("ready") && (m.layers.is_none() || m.kv_heads.is_none() || m.head_dim.is_none())) {
-            let Some(b) = backends.iter().find(|b| b.id == m.backend && b.kind == "ollama") else { continue };
-            if let Some(a) = crate::arch::ollama(&b.url, &m.model).await {
-                learned.push((m.id.clone(), a));
+    /// Ask Ollama about each ready model: its exact layout, for memory
+    /// estimates, and whether it supports tools. With `require_tools` on, a
+    /// model that can't make tool calls is marked "no_tools" and gets no work:
+    /// the model check found its tool calls unusable, or (not checked yet)
+    /// Ollama says it has no tool support.
+    async fn learn_from_ollama(&self, models: &[crate::config::ModelSpec], status: &mut HashMap<String, String>) {
+        let (backends, require) = {
+            let c = self.cfg.read().unwrap();
+            (c.backends.clone(), c.require_tools)
+        };
+        let checked: HashMap<String, bool> = crate::doctor::latest(self)["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["tool_calls"].is_string())
+            .filter_map(|r| Some((r["model"].as_str()?.to_string(), r["tool_calls"] == "broken" && r["native_tools"] != "works")))
+            .collect();
+        let mut layouts = vec![];
+        let ready: Vec<&crate::config::ModelSpec> = models.iter().filter(|m| status.get(&m.id).map(String::as_str) == Some("ready")).collect();
+        for m in ready {
+            let show = match backends.iter().find(|b| b.id == m.backend && b.kind == "ollama") {
+                Some(b) => crate::arch::ollama(&b.url, &m.model).await,
+                None => None,
+            };
+            if let Some(a) = show.and_then(|s| s.arch) {
+                if m.layers.is_none() || m.kv_heads.is_none() || m.head_dim.is_none() {
+                    layouts.push((m.id.clone(), a));
+                }
+            }
+            let cant = match checked.get(&m.id) {
+                Some(&broken) => broken,
+                None => show.and_then(|s| s.tools) == Some(false),
+            };
+            if require && cant {
+                status.insert(m.id.clone(), "no_tools".into());
             }
         }
-        if learned.is_empty() {
+        if layouts.is_empty() {
             return;
         }
         let mut cfg = self.cfg.write().unwrap();
-        for (id, a) in learned {
+        for (id, a) in layouts {
             if let Some(m) = cfg.models.iter_mut().find(|m| m.id == id) {
                 m.layers.get_or_insert(a.layers);
                 m.kv_heads.get_or_insert(a.kv_heads);
@@ -263,7 +289,7 @@ impl Engine {
             };
             next.insert(m.id.clone(), s.to_string());
         }
-        self.learn_layouts(&models, &next).await;
+        self.learn_from_ollama(&models, &mut next).await;
         let changed = *self.availability.read().unwrap() != next;
         if changed {
             *self.availability.write().unwrap() = next.clone();

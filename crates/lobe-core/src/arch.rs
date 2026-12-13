@@ -4,7 +4,7 @@
 //! when it does.
 
 use serde_json::{Map, Value};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -47,19 +47,37 @@ pub fn from_model_info(info: &Map<String, Value>) -> Option<Arch> {
     (layers > 0 && kv_heads > 0 && head_dim > 0).then_some(Arch { layers, kv_heads, head_dim })
 }
 
-fn asked() -> &'static Mutex<HashSet<String>> {
-    static A: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    A.get_or_init(Default::default)
+/// What Ollama says about a model.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Show {
+    pub arch: Option<Arch>,
+    /// Whether Ollama lists "tools" among its capabilities (None: it didn't say).
+    pub tools: Option<bool>,
 }
 
-/// Ask Ollama for the layout of `model` (once per model per session).
-pub async fn ollama(url: &str, model: &str) -> Option<Arch> {
-    if !asked().lock().unwrap().insert(format!("{url} {model}")) {
-        return None;
+pub fn from_show(j: &Value) -> Show {
+    Show {
+        arch: j["model_info"].as_object().and_then(from_model_info),
+        tools: j["capabilities"].as_array().map(|c| c.iter().any(|x| x == "tools")),
+    }
+}
+
+fn known() -> &'static Mutex<HashMap<String, Show>> {
+    static K: OnceLock<Mutex<HashMap<String, Show>>> = OnceLock::new();
+    K.get_or_init(Default::default)
+}
+
+/// Ask Ollama about `model`: once per model per session, then from memory.
+pub async fn ollama(url: &str, model: &str) -> Option<Show> {
+    let key = format!("{url} {model}");
+    if let Some(s) = known().lock().unwrap().get(&key) {
+        return Some(*s);
     }
     let http = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().ok()?;
     let j: Value = http.post(format!("{}/api/show", url.trim_end_matches('/'))).json(&serde_json::json!({"model": model})).send().await.ok()?.json().await.ok()?;
-    from_model_info(j["model_info"].as_object()?)
+    let s = from_show(&j);
+    known().lock().unwrap().insert(key, s);
+    Some(s)
 }
 
 #[cfg(test)]
@@ -84,6 +102,13 @@ mod tests {
         assert_eq!(from_model_info(&i), Some(Arch { layers: 2, kv_heads: 4, head_dim: 256 }));
         let i = info(json!({"general.architecture": "n", "n.block_count": 48, "n.full_attention_interval": 4, "n.attention.head_count_kv": 2, "n.attention.key_length": 256}));
         assert_eq!(from_model_info(&i).unwrap().layers, 12);
+    }
+
+    #[test]
+    fn reads_tool_support() {
+        assert_eq!(from_show(&json!({"capabilities": ["completion", "tools"]})).tools, Some(true));
+        assert_eq!(from_show(&json!({"capabilities": ["completion", "thinking"]})).tools, Some(false));
+        assert_eq!(from_show(&json!({})).tools, None);
     }
 
     #[test]

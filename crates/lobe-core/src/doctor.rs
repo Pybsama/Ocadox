@@ -228,7 +228,13 @@ pub async fn run(engine: &Arc<Engine>, ids: &[String], progress: impl Fn(&Value)
     }
     let report = json!({"at": crate::now_secs(), "models": out});
     let p = engine.cfg.read().unwrap().state_dir().join("doctor.json");
-    let _ = std::fs::write(p, serde_json::to_string_pretty(&report)?);
+    // Keep earlier results for models not checked this time.
+    let mut all: Vec<Value> = latest(engine)["models"].as_array().cloned().unwrap_or_default();
+    all.retain(|r| !ids.iter().any(|id| r["model"] == id.as_str()));
+    all.extend(report["models"].as_array().cloned().unwrap_or_default());
+    let _ = std::fs::write(p, serde_json::to_string_pretty(&json!({"at": report["at"], "models": all}))?);
+    // A model that now passes comes back on; one that fails goes off.
+    engine.refresh_availability().await;
     Ok(report)
 }
 

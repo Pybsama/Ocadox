@@ -211,7 +211,11 @@ Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, o
 
 Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
 
-### Checks
+### Only models that can use tools
+
+Lobe's agents do everything through tool calls, so a model that can't make them fails every task. Lobe switches those off: models the model check (`lobe doctor`) found unable to make usable tool calls, and, until they're checked, models Ollama says have no tool support. Some of those still work with tools given as text, so the check tests that too, and a model that passes comes back on. The Models page shows switched-off models as *Can't use tools*. `"require_tools": false` uses every model anyway.
+
+## Checks
 
 Lobe makes agents prove their work: a task isn't done until the project's checks pass. With no `checker.commands` in the config, it uses the project's own tests, found from its files: `cargo test`, `npm test` (or pnpm, yarn, bun), `pytest`, `go test ./...`, `composer test`, Gradle or Maven, `deno test`, or a Makefile's `test` target. A folder with a Rust crate and a web app gets both. Set `checker.commands` to use your own (faster ones help: they run after every attempt), or `"checker": {"detect": false}` to turn this off.
 
