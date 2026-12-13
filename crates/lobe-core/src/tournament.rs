@@ -196,7 +196,11 @@ pub async fn run(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) -> Result<Ou
         for (i, (_, e, _)) in entries.iter().enumerate() {
             let m = e.model.clone().unwrap_or_default();
             engine.ledger.outcome(&run.id, &e.id, &m, &e.kind, if i == win { "tournament_win" } else { "tournament_loss" });
-            engine.history.record(&m, &e.kind, i == win);
+            // With checks, the run's own check credits the winner at the end;
+            // here only the attempts that lost are recorded, so none counts twice.
+            if i != win || checks.is_empty() {
+                engine.history.record(&m, &e.kind, i == win);
+            }
         }
     }
     engine.bus.emit(json!({"type": "tournament", "runId": run.id, "stepId": step.id, "state": "winner", "model": s.model, "why": why}));

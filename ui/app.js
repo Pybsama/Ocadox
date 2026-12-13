@@ -132,7 +132,11 @@
       const state = avail ? 'off' : (S.modelState[m.id] || 'unloaded');
       const label = avail ? AVAIL_TEXT[avail] : STATE_TEXT[state];
       const skills = SKILLS.filter(s => (m.skills[s] || 0) > 0);
-      const top = skills.reduce((a, s) => (m.skills[s] > (m.skills[a] || 0) ? s : a), skills[0]);
+      // The score routing uses: the estimate, corrected by real results once there are some.
+      const sc = s => (m.scores && m.scores[s] ? m.scores[s].score : m.skills[s]) || 0;
+      const measured = s => (m.scores && m.scores[s] ? m.scores[s].results : 0) || 0;
+      const top = skills.reduce((a, s) => (sc(s) > sc(a) ? s : a), skills[0]);
+      const anyMeasured = skills.some(s => measured(s) > 0);
       const hist = Object.entries(m.history || {}).map(([k, v]) => `${SKILL_NAMES[k] || k} ${v.pass}/${v.pass + v.fail}`).join(', ');
       const fix = avail === 'missing'
         ? (m.backend_kind === 'ollama' ? `Download it with <code>ollama pull ${esc(m.model)}</code> or <code>lobe pull</code>.` : `Download ${esc(m.model)} in ${esc(m.backend)}.`)
@@ -142,7 +146,8 @@
         <p class="lobe-sub">${esc(m.model)} on ${esc(m.backend)}. ${m.vram.total.toFixed(1)} GB at ${m.ctx.toLocaleString()} tokens${m.tok_s ? `, ${m.tok_s} tok/s` : ''}${m.resident_pref ? '. Always loaded' : ''}.</p>
         ${fix ? `<p class="lobe-sub warn">${fix}</p>` : ''}
         ${m.fits ? '' : `<p class="lobe-sub warn">Doesn't fit the VRAM budget. Longest context that fits: ${m.max_ctx ? m.max_ctx.toLocaleString() + ' tokens' : 'none'}.</p>`}
-        ${avail === 'disabled' ? '' : `<div class="skills">${skills.map(s => `<span>${SKILL_NAMES[s]}</span><span class="bar ${s === top ? 'best' : ''}"><i style="width:${Math.min(100, m.skills[s])}%"></i></span><span>${Math.round(m.skills[s])}</span>`).join('')}</div>`}
+        ${avail === 'disabled' ? '' : `<div class="skills">${skills.map(s => { const n = measured(s); const tip = n ? `From ${n} checked result${n === 1 ? '' : 's'}, starting from an estimate of ${Math.round(m.skills[s])}` : 'An estimate. It changes as this model\'s work passes or fails checks.'; return `<span>${SKILL_NAMES[s]}</span><span class="bar ${s === top ? 'best' : ''}${n ? '' : ' est'}" title="${tip}"><i style="width:${Math.min(100, sc(s))}%"></i></span><span class="${n ? '' : 'est'}" title="${tip}">${Math.round(sc(s))}</span>`; }).join('')}</div>
+        ${anyMeasured ? '' : '<p class="lobe-sub">Scores are estimates until this model\'s work is checked.</p>'}`}
         ${hist ? `<p class="lobe-sub">Passed checks: ${esc(hist)}</p>` : ''}
         ${doctorBadge(m.id)}
         ${m.adapters.length ? `<p class="lobe-sub">Adapters: ${m.adapters.map(esc).join(', ')}</p>` : ''}

@@ -14,7 +14,7 @@ It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HT
 - **Three routing modes.**
   - *Rules*: a fixed skill-to-model table.
   - *Scores*: the best skill score that fits in VRAM, preferring models already loaded.
-  - *Learned*: like scores, but adjusted by how often each model's work actually passed your checks.
+  - *Learned* (the default): like scores, but corrected by how often each model's work actually passed your checks and the frontier benchmark's hidden tests. The preset's scores are estimates on their own scale, so they're calibrated against your real results first: a model you've measured isn't put behind one you haven't.
 
   Pins ("always use X for code") override all three.
 - **VRAM scheduling.**
@@ -134,7 +134,7 @@ lobe pull                  # download the missing Ollama models (about 200 GB fo
 | Vision | qwen3-vl:8b, gemma4:12b, mistral-small3.2:24b |
 | Fast | lfm3:1.7b (always loaded), granite4.2:3b, gemma4:e4b |
 
-The skill scores in the preset are starting guesses from public rankings, not measurements. Run LocalBench on the models you keep and `lobe bench import` the results, or switch routing to **Learned** and let your own pass/fail history take over.
+The skill scores in the preset are starting guesses from public rankings, not measurements. Lobe corrects them as it goes: every run whose checks pass or fail, and every exercise of the frontier benchmark, goes into each model's record. The Models page shows the score Lobe actually routes by, dimmed while it's still an estimate. Running the benchmark once with each coding model (`lobe benchmark polyglot --model=<id> --limit=30`) is the fastest way to replace the guesses with measurements. You can also run LocalBench and `lobe bench import` the results.
 
 Lobe checks every backend every 30 seconds. Routing only picks models that are downloaded and whose backend is running; pins and rules fall back to the next best model when theirs isn't available. Turn a model off or on from its card, or with `"enabled": false` in the config.
 

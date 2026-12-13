@@ -1095,6 +1095,7 @@ impl Engine {
                     "backend_kind": cfg.backends.iter().find(|b| b.id == m.backend).map(|b| b.kind.clone()),
                     "adapter": resident.get(&m.id).and_then(|r| r.adapter.clone()),
                     "history": self.history.for_model(&m.id),
+                    "scores": self.router.scores_for(m, &cfg.models, &cfg.routing),
                 })
             })
             .collect();

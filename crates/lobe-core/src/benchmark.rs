@@ -275,7 +275,9 @@ async fn attempt(engine: &Arc<Engine>, work: &Path, prompt: &str, pins: &BTreeMa
     git(work, &["add", "-A"]).await;
     git(work, &["commit", "-qm", "attempt", "--allow-empty"]).await;
     let receipt = run.receipt.lock().unwrap().clone().unwrap_or(json!({}));
-    Ok(json!({"state": run.state(), "merged": merged, "error": *run.error.lock().unwrap(), "tokens": receipt["tokens_in"].as_u64().unwrap_or(0) + receipt["tokens_out"].as_u64().unwrap_or(0)}))
+    // The model whose work was kept (the winner, with several attempts).
+    let model = run.board.lock().unwrap().steps.iter().rev().find(|s| s.kind == "code").and_then(|s| s.model.clone());
+    Ok(json!({"model": model, "state": run.state(), "merged": merged, "error": *run.error.lock().unwrap(), "tokens": receipt["tokens_in"].as_u64().unwrap_or(0) + receipt["tokens_out"].as_u64().unwrap_or(0)}))
 }
 
 /// Run one exercise: up to two tries, graded by its real tests.
@@ -299,14 +301,26 @@ pub async fn one(engine: &Arc<Engine>, ex: &Exercise, pins: &BTreeMap<String, St
     let mut last_error = String::new();
     for _ in 0..TRIES {
         let a = attempt(engine, &work, &prompt, pins, minutes, best_of).await.unwrap_or_else(|e| json!({"error": e.to_string()}));
+        let model = a["model"].as_str().map(String::from);
         attempts.push(a);
+        // The hidden tests are the most honest score a model can get: they go
+        // into its record, so routing prefers models that really pass.
+        let record = |passed: bool| {
+            if let Some(m) = &model {
+                if !engine.demo {
+                    engine.history.record(m, "code", passed);
+                }
+            }
+        };
         match grade(ex, &work, npm).await {
             Ok(None) => {
                 outcomes.push(true);
+                record(true);
                 break;
             }
             Ok(Some(errors)) => {
                 outcomes.push(false);
+                record(false);
                 last_error = errors.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(200).collect();
                 prompt = format!("{errors}{}", RETRY.replace("{files}", &files));
             }

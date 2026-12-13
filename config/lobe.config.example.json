@@ -41,7 +41,7 @@
     }
   ],
 
-  "routing": "scores",
+  "routing": "learned",
   "pins": {},
   "rules": { "plan": "brain", "code": "coder", "reason": "thinker", "vision": "eyes", "fast": "quick" },
 

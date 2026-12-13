@@ -1047,6 +1047,8 @@ async fn agent_mode_works_alone_checks_itself_and_asks_helpers() {
     args.insert("lobe".into(), json!("reason"));
     args.insert("question".into(), json!("why does it fail?"));
     let caller = run.board.lock().unwrap().steps[0].model.clone().unwrap();
+    // Passing the checks goes into the model's record, not only failing them.
+    assert_eq!(e.history.get(&caller, "code"), (1, 0), "one verified step, passed");
     let (ok, answer) = lobe_core::tools::call(&e, &run, &[], "ask", &args, Some(&caller)).await;
     assert!(ok && answer.contains("says:") && answer.contains("upper-cased"), "{answer}");
 }
@@ -1069,6 +1071,27 @@ async fn a_run_uses_the_projects_own_tests_when_none_are_set() {
     assert!(run.checks.is_none());
     assert_eq!(run.attempts, 1);
     wait_done(&run).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_results_correct_the_estimates_fairly() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"routing": "learned"})), true);
+    // coder-24b is estimated at 86 for code but passed only 3 of 10 checks.
+    for i in 0..10 {
+        e.history.record("coder-24b", "code", i < 3);
+    }
+    let st = e.state();
+    let score = |id: &str| st["models"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["scores"]["code"].clone();
+    let (coder, reasoner) = (score("coder-24b"), score("reasoner-14b"));
+    assert_eq!(coder["results"], 10);
+    assert_eq!(reasoner["results"], 0);
+    // Its real results pull it down...
+    assert!(coder["score"].as_f64().unwrap() < 40.0, "{coder}");
+    // ...and the unmeasured model's estimate (64) is scaled by the same
+    // reality check, so the measured model isn't punished for being measured.
+    let r = reasoner["score"].as_f64().unwrap();
+    assert!(r < 30.0 && r < coder["score"].as_f64().unwrap(), "{reasoner} vs {coder}");
 }
 
 #[test]

@@ -4,8 +4,12 @@
 //!   2. rules: a fixed skill → model table (falls through to scores if unset).
 //!   3. scores: the highest skill score that fits the VRAM budget, minus a
 //!      small penalty for having to swap a model in.
-//!   4. learned: the skill score blended with how often that model's work
-//!      actually passed the checker for this kind of step.
+//!   4. learned (the default): the skill score blended with how often that
+//!      model's work actually passed the checks for this kind of step. The
+//!      config's scores are estimates on their own scale, so they're first
+//!      calibrated: if the models you've used pass half as often as their
+//!      scores suggest, every model's estimate is halved too. A model you've
+//!      measured then competes fairly with ones you haven't.
 //!
 //! Every decision comes with a plain reason and the runners-up.
 
@@ -140,8 +144,58 @@ impl Router {
         c.into_iter().filter(|x| seen.insert(x.model.clone())).map(|x| (x.model, x.adapter)).collect()
     }
 
+    /// How the config's scores for `skill` compare with real results: passes
+    /// seen divided by passes the scores predicted, over every model with a
+    /// record. 1 with no record yet.
+    fn calibration(&self, skill: &str, models: &[crate::config::ModelSpec]) -> f64 {
+        let (mut seen, mut expected) = (0.0, 0.0);
+        for m in models {
+            let base = m.skills.get(skill).copied().unwrap_or(0.0);
+            let (p, f) = self.history.get(&m.id, skill);
+            if base > 0.0 && p + f > 0 {
+                seen += p as f64;
+                expected += base / 100.0 * (p + f) as f64;
+            }
+        }
+        if expected < 1.0 {
+            return 1.0;
+        }
+        (seen / expected).clamp(0.1, 1.5)
+    }
+
+    /// A score as routing sees it, before load-time penalties, and where it came from.
+    fn blend(&self, model_id: &str, skill: &str, base: f64, k: f64, mode: &str) -> (f64, String) {
+        if mode != "learned" {
+            return (base, "estimate".into());
+        }
+        let prior = (base / 100.0 * k).min(0.99);
+        let (p, f) = self.history.get(model_id, skill);
+        if p + f == 0 {
+            return (prior * 100.0, "estimate".into());
+        }
+        let n = (p + f) as f64;
+        ((prior * PRIOR_WEIGHT + p as f64) / (PRIOR_WEIGHT + n) * 100.0, format!("{p}/{} passed", p + f))
+    }
+
+    /// Each of a model's skills with the score routing uses for it, and whether
+    /// that comes from real results. For showing in the app.
+    pub fn scores_for(&self, m: &crate::config::ModelSpec, models: &[crate::config::ModelSpec], mode: &str) -> serde_json::Value {
+        let mut o = serde_json::Map::new();
+        for (skill, &base) in &m.skills {
+            if base <= 0.0 {
+                continue;
+            }
+            let k = if mode == "learned" { self.calibration(skill, models) } else { 1.0 };
+            let (score, _) = self.blend(&m.id, skill, base, k, mode);
+            let (p, f) = self.history.get(&m.id, skill);
+            o.insert(skill.clone(), serde_json::json!({"score": (score * 10.0).round() / 10.0, "results": if mode == "learned" { p + f } else { 0 }}));
+        }
+        serde_json::Value::Object(o)
+    }
+
     fn candidates(&self, skill: &str, mode: &str) -> Vec<Cand> {
         let models = self.cfg.read().unwrap().models.clone();
+        let k = if mode == "learned" { self.calibration(skill, &models) } else { 1.0 };
         let mut out = vec![];
         for m in &models {
             if vram::estimate(m, None).total > self.scheduler.budget_for(&m.id) || !self.usable(&m.id) {
@@ -158,16 +212,7 @@ impl Router {
                 if base <= 0.0 {
                     continue;
                 }
-                let mut score = base;
-                let mut note = "benchmark".to_string();
-                if mode == "learned" {
-                    let (p, f) = self.history.get(&m.id, skill);
-                    let n = (p + f) as f64;
-                    if n > 0.0 {
-                        score = ((base / 100.0) * PRIOR_WEIGHT + p as f64) / (PRIOR_WEIGHT + n) * 100.0;
-                        note = format!("{p}/{} passed", p + f);
-                    }
-                }
+                let (mut score, mut note) = self.blend(&m.id, skill, base, k, mode);
                 let swap = self.scheduler.swap_cost(&m.id);
                 score -= swap * SWAP_PENALTY;
                 if swap > 0.0 {

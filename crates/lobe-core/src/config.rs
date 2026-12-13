@@ -449,7 +449,7 @@ pub struct Config {
     pub models: Vec<ModelSpec>,
     pub pins: BTreeMap<String, String>,
     pub rules: BTreeMap<String, String>,
-    /// rules | scores | learned
+    /// learned (default: estimates corrected by real results) | scores (estimates only) | rules
     pub routing: String,
     pub governor: GovernorLimits,
     pub sandbox: SandboxSpec,
@@ -504,7 +504,7 @@ impl Default for Config {
             models: vec![],
             pins: BTreeMap::new(),
             rules: BTreeMap::new(),
-            routing: "scores".into(),
+            routing: "learned".into(),
             governor: GovernorLimits::default(),
             sandbox: SandboxSpec::default(),
             checker: CheckerSpec::default(),

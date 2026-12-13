@@ -97,7 +97,7 @@
       "skills": { "code": 84 } }
   ],
 
-  "routing": "scores",
+  "routing": "learned",
   "pins": {},
   "rules": {
     "plan": "gemma4-26b",

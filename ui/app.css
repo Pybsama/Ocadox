@@ -508,3 +508,6 @@ table.cmp td.bad { color: var(--bone-dim); }
 .agent-list { list-style: none; padding: 0; margin: var(--s2) 0; display: grid; gap: 6px; font-size: var(--t-s); }
 .agent-new summary { cursor: pointer; font-size: var(--t-s); color: var(--hot-1); }
 #agentForm textarea, #agentForm select { width: 100%; background: var(--field); color: var(--bone); border: 1px solid var(--rule); font: inherit; font-size: var(--t-s); padding: 6px var(--s2); }
+
+/* Estimated skill scores, until real results replace them */
+.skills .est { opacity: .55; }
