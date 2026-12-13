@@ -575,19 +575,24 @@ impl Config {
         Ok(cfg)
     }
 
-    /// Setups written before Lobe 0.3.1 gave the best coding models 8-12K of
-    /// context, too little for agent work. A model still at its old preset value
-    /// gets the new one, if it fits the memory budget. Sizes you chose stay.
-    fn upgrade_old_contexts(&mut self) {
-        const OLD: [(&str, u64); 3] = [("qwen3-coder-30b", 8192), ("qwen3.6-27b-coding", 12_288), ("glm-4.7-flash", 8192)];
+    /// Earlier setups gave the best coding models 8-16K of context, too little
+    /// for agent work. A model still at one of those preset sizes gets the
+    /// preset's 32K if it fits the memory budget: checked again once its exact
+    /// layout is known from Ollama. Sizes you chose stay.
+    pub(crate) fn upgrade_old_contexts(&mut self) {
+        // Sizes earlier presets (and setup, shrinking to fit) gave these models.
+        // (Setup shortens a preset model to the longest context that fits, in 4K steps.)
+        const SHORT: &[u64] = &[8192, 12_288, 16_384, 20_480, 24_576, 28_672];
+        const OLD: [(&str, &[u64]); 3] = [("qwen3-coder-30b", SHORT), ("qwen3.6-27b-coding", SHORT), ("glm-4.7-flash", SHORT)];
         let preset: serde_json::Value = serde_json::from_str(crate::setup::PRESET).unwrap_or_default();
         let budget = self.governor.vram_budget_gb;
         for m in &mut self.models {
-            let Some(&(_, old)) = OLD.iter().find(|(id, _)| *id == m.id) else { continue };
+            let Some(&(_, olds)) = OLD.iter().find(|(id, _)| *id == m.id) else { continue };
             let Some(p) = preset["models"].as_array().into_iter().flatten().find(|p| p["id"] == m.id.as_str() && p["model"] == m.model.as_str()) else { continue };
-            if m.ctx != old {
+            if !olds.contains(&m.ctx) {
                 continue;
             }
+            let old = m.ctx;
             let mut up = m.clone();
             up.ctx = p["ctx"].as_u64().unwrap_or(old);
             up.layers = up.layers.or(p["layers"].as_u64());
@@ -700,6 +705,23 @@ mod tests {
         assert_eq!(c.models[0].ctx, 32_768);
         assert_eq!(c.models[0].layers, Some(48));
         assert_eq!(c.models[1].ctx, 4096);
+    }
+
+    #[test]
+    fn thirty_two_k_once_the_exact_layout_shows_it_fits() {
+        let raw = serde_json::json!({
+            "backends": [{"id": "ollama", "kind": "ollama", "url": "http://127.0.0.1:11434"}],
+            "models": [{"id": "qwen3.6-27b-coding", "backend": "ollama", "model": "qwen3.6:27b-coding", "ctx": 16384, "file_gb": 18.5, "params_b": 27, "kv_bits": 8}]
+        });
+        let mut c = super::Config::from_json(raw, None, Some(".")).unwrap();
+        // The rule of thumb says 32K won't fit in 22 GB, so it stays.
+        assert_eq!(c.models[0].ctx, 16_384);
+        // Ollama reports a compact layout: now it fits, and it's raised.
+        c.models[0].layers = Some(16);
+        c.models[0].kv_heads = Some(4);
+        c.models[0].head_dim = Some(256);
+        c.upgrade_old_contexts();
+        assert_eq!(c.models[0].ctx, 32_768);
     }
 
     #[test]

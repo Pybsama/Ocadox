@@ -67,7 +67,19 @@ pub fn lineup(vram_gb: f64) -> Vec<ModelSpec> {
             m.ctx = m.ctx.min(16_384);
         }
     }
-    let mut fits: Vec<ModelSpec> = all.iter().filter(|m| crate::hw::vram::estimate(m, None).total <= budget).cloned().collect();
+    // A model that doesn't fit at its preset context gets the longest one that
+    // does (down to 16K, which agents need); Lobe raises it again once Ollama
+    // reports the model's exact layout.
+    let mut fits: Vec<ModelSpec> = all
+        .iter()
+        .filter_map(|m| {
+            let mut m = m.clone();
+            if crate::hw::vram::estimate(&m, None).total > budget {
+                m.ctx = (crate::hw::vram::max_context(&m, budget) / 4096 * 4096).min(m.ctx);
+            }
+            (m.ctx >= 16_384).then_some(m)
+        })
+        .collect();
     // Every kind of work gets a model: if none fits as configured, take the
     // smallest one that does that work and shorten its context until it fits.
     for s in SKILLS {

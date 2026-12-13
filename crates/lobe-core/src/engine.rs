@@ -214,6 +214,31 @@ impl Engine {
 
     /// Ask every backend which models it has, and mark each model ready,
     /// missing (backend up, model not downloaded), offline or disabled.
+    /// Read the exact layout of ready Ollama models whose config doesn't give
+    /// one, so their memory estimate (and the context that fits) is exact.
+    async fn learn_layouts(&self, models: &[crate::config::ModelSpec], status: &HashMap<String, String>) {
+        let backends = self.cfg.read().unwrap().backends.clone();
+        let mut learned = vec![];
+        for m in models.iter().filter(|m| status.get(&m.id).map(String::as_str) == Some("ready") && (m.layers.is_none() || m.kv_heads.is_none() || m.head_dim.is_none())) {
+            let Some(b) = backends.iter().find(|b| b.id == m.backend && b.kind == "ollama") else { continue };
+            if let Some(a) = crate::arch::ollama(&b.url, &m.model).await {
+                learned.push((m.id.clone(), a));
+            }
+        }
+        if learned.is_empty() {
+            return;
+        }
+        let mut cfg = self.cfg.write().unwrap();
+        for (id, a) in learned {
+            if let Some(m) = cfg.models.iter_mut().find(|m| m.id == id) {
+                m.layers.get_or_insert(a.layers);
+                m.kv_heads.get_or_insert(a.kv_heads);
+                m.head_dim.get_or_insert(a.head_dim);
+            }
+        }
+        cfg.upgrade_old_contexts();
+    }
+
     pub async fn refresh_availability(&self) -> HashMap<String, String> {
         let mut listed: HashMap<String, Result<Vec<String>, String>> = HashMap::new();
         for (id, b) in self.scheduler.backends() {
@@ -238,6 +263,7 @@ impl Engine {
             };
             next.insert(m.id.clone(), s.to_string());
         }
+        self.learn_layouts(&models, &next).await;
         let changed = *self.availability.read().unwrap() != next;
         if changed {
             *self.availability.write().unwrap() = next.clone();
