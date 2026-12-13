@@ -41,6 +41,8 @@ pub struct Run {
     pub mode: String,
     /// "agent" or "steps" (see Config::default_style).
     pub style: String,
+    /// A custom agent doing this run (see agents.rs).
+    pub agent: Option<String>,
     /// Stop after planning so you can edit or approve the plan.
     pub review: bool,
     /// Your answer to the plan review: {"action": "approve"|"replan", ...}.
@@ -91,6 +93,7 @@ impl Run {
             pick: Mutex::new(None),
             mode: "build".into(),
             style: "steps".into(),
+            agent: None,
             review: false,
             plan_answer: Mutex::new(None),
             source: None,
@@ -131,6 +134,7 @@ impl Run {
             "look_scores": *self.look_scores.lock().unwrap(),
             "mode": self.mode,
             "style": self.style,
+            "agent": self.agent,
             "review": self.review,
             "source": self.source,
             "messages": b.messages,

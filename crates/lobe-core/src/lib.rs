@@ -6,6 +6,7 @@
 //! the limits you set. The desktop app (Tauri) and the CLI both drive it
 //! through [`Engine::call`].
 
+pub mod agents;
 pub mod backends;
 pub mod bench;
 pub mod board;

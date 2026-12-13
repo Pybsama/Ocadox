@@ -47,7 +47,7 @@
       <h2 id="runHeading" class="col-title">Run</h2>
       <ul class="run-tabs" id="runTabs" aria-label="Recent runs"></ul>
       <div id="runEmpty" class="empty">
-        <p>Describe what you want built below. The brain splits it into steps and hands each one to the model that's best at it.</p>
+        <p>Describe what you want built below. An agent works on it with your best coding model, runs your tests until they pass, and asks your other models when it needs them. Choose Plan to have the brain split it into steps first.</p>
       </div>
       <div id="runBody" hidden>
         <p class="run-task" id="runTask"></p>
@@ -341,6 +341,26 @@
     </section>
 
     <section class="imp">
+      <h3 class="sub-title">Agents</h3>
+      <p class="hint">Your own agents, each with its own instructions, model and tools. Start a task with <code>@name</code> or pick one by the task box; agents marked as helpers can also be called by other agents. Files live in <code>.lobe/agents/</code>, and OpenCode agent files work too.</p>
+      <ul class="agent-list" id="agentList"></ul>
+      <details class="agent-new">
+        <summary>New agent</summary>
+        <form id="agentForm" class="sched-form">
+          <label class="field"><span>Name</span><input type="text" id="agName" placeholder="docs" required></label>
+          <label class="field"><span>What it's for</span><input type="text" id="agDesc" placeholder="Writes and updates documentation"></label>
+          <label class="field"><span>Used as</span><select id="agMode"><option value="all">Both</option><option value="primary">Its own tasks</option><option value="subagent">A helper other agents call</option></select></label>
+          <label class="field"><span>Model</span><select id="agModel"><option value="">Best for coding</option><option value="reason">Best for reasoning</option><option value="fast">Fastest</option><option value="vision">Vision</option></select></label>
+          <fieldset class="days"><legend>It can't</legend>
+            <label><input type="checkbox" value="edit" class="agOff">Edit files</label><label><input type="checkbox" value="write" class="agOff">Write files</label><label><input type="checkbox" value="shell" class="agOff">Run commands</label>
+          </fieldset>
+          <label class="field"><span>Instructions</span><textarea id="agPrompt" rows="5" placeholder="You write documentation. Read the code first, keep it short, show an example for each function..." required></textarea></label>
+          <button class="btn" type="submit">Save agent</button>
+        </form>
+      </details>
+    </section>
+
+    <section class="imp">
       <h3 class="sub-title">Brain packs</h3>
       <p class="hint">Share your setup as one file: the model lineup, the scores your own leaderboard measured, lessons, commands, the design brief, and adapters the night shift trained. Importing never replaces what you have.</p>
       <form id="packForm" class="sched-form">
@@ -427,7 +447,7 @@
     <form class="prompt" id="promptForm">
       <div class="prompt-main">
         <label for="task" class="visually-hidden">Task</label>
-        <textarea id="task" rows="2" placeholder="What should the brain build? Paste or drop a screenshot to show what you mean."></textarea>
+        <textarea id="task" rows="2" placeholder="What should the agent build? Paste or drop a screenshot to show what you mean."></textarea>
         <ul class="attach-list" id="attachList" aria-label="Attached images" hidden></ul>
         <div class="prompt-opts" id="promptOpts">
           <div class="seg" role="radiogroup" aria-label="What to do">
@@ -436,7 +456,8 @@
             <button type="button" role="radio" data-pmode="ask" aria-checked="false">Ask</button>
             <button type="button" role="radio" data-pmode="follow" aria-checked="false" id="followMode" hidden>Follow up</button>
           </div>
-          <label class="check" id="reviewWrap"><input type="checkbox" id="reviewPlan"> Check the plan before it starts</label>
+          <label class="check" id="reviewWrap" hidden><input type="checkbox" id="reviewPlan"> Check the plan before it starts</label>
+          <label class="agent-pick" id="agentWrap" hidden><span class="visually-hidden">Agent</span><select id="agentPick" title="Run this task with one of your custom agents (or start the task with @name)"><option value="">Default agent</option></select></label>
         </div>
       </div>
       <div class="prompt-btns">

@@ -211,6 +211,24 @@ Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, o
 
 Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
 
+### Custom agents
+
+Make your own agent with its own instructions, model and tools, in a markdown file. It's the same format as [OpenCode's agents](https://opencode.ai/docs/agents/), so OpenCode agent files work as they are. Put them in `.lobe/agents/<name>.md` (or `.opencode/agent/`), or use *New agent* in the Improve drawer:
+
+```markdown
+---
+description: Writes and updates documentation
+mode: primary        # primary: start tasks with it; subagent: other agents call it; all: both
+model: reason        # a kind of work (code, reason, vision, fast, plan), a model id, or a model tag
+tools:               # leave out for every tool, or switch some off
+  shell: false
+steps: 20            # most turns it gets
+---
+You write documentation. Read the code first, keep it short, and show an example for each function.
+```
+
+Start a task with `@docs ...`, pick it next to the task box, or run `lobe run --agent=docs "..."`. Agents marked `subagent` or `all` are also listed to every other agent, which can hand them work with the `subagent` tool. Two come built in, and a file with the same name replaces either: **explore** (the fast model, read-only: finds where things are) and **review** (the reasoning model: reads the diff, runs the tests and reports problems without changing files). `lobe agents` lists them all.
+
 ### Tools
 
 Agents work with the same kind of tools as [OpenCode](https://github.com/sst/opencode), passed to the model as real tool definitions (native tool calling, through Ollama's and the OpenAI API's `tools`), so a model can make several calls in one turn and finishes by answering in words:

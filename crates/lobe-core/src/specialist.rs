@@ -35,7 +35,19 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     let model_id = step.model.clone().unwrap_or_default();
     let model = engine.model(&model_id)?;
     let mcp = engine.mcp_clients();
-    let specs = tools::specs(&mcp);
+    // A custom agent gets only the tools it allows, and its own instructions.
+    let agent = run.agent.as_deref().and_then(|n| crate::agents::get(engine, n));
+    let mut specs = tools::specs(&mcp);
+    if let Some(a) = &agent {
+        specs.retain(|s| a.allows(&tools::canonical(&s.name, &serde_json::Map::new()).0));
+    }
+    let with_agent = |sys: String| match &agent {
+        Some(a) if !a.prompt.is_empty() => format!("{sys}
+You are the {} agent. Your instructions:
+{}
+", a.name, a.prompt),
+        _ => sys,
+    };
     let rspecs = tools::repair_specs(&specs);
     let mut names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
     names.extend(rspecs.iter().map(|r| r.0.clone()).filter(|n| !specs.iter().any(|s| &s.name == n)));
@@ -45,7 +57,7 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     let mut native = engine.native_tools(&model);
 
     let mut messages = vec![
-        json!({"role": "system", "content": system_prompt(run, &tools::describe(&specs), native)}),
+        json!({"role": "system", "content": with_agent(system_prompt(run, &tools::describe(&specs), native))}),
         json!({"role": "user", "content": first_message(engine, run, step, model.vision)}),
     ];
     let schema = json!({
@@ -62,7 +74,7 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
 
     let mut bad = 0;
     // The agent owns the whole task, so it gets more room than one step of a plan.
-    let max_turns = engine.cfg.read().unwrap().max_turns * if run.style == "agent" { 3 } else { 1 };
+    let max_turns = agent.as_ref().and_then(|a| a.steps).unwrap_or_else(|| engine.cfg.read().unwrap().max_turns * if run.style == "agent" { 3 } else { 1 });
     let budget = engine.cfg.read().unwrap().budget.clone();
     let mut watch = crate::guard::Watch::new(&budget);
     for turn in 0..max_turns {
@@ -87,7 +99,7 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
                 // This model (or its server) can't take tool definitions: text mode from here on.
                 engine.mark_no_native_tools(&model_id);
                 native = false;
-                system_text = system_prompt(run, &tools::describe(&specs), false);
+                system_text = with_agent(system_prompt(run, &tools::describe(&specs), false));
                 messages[0] = json!({"role": "system", "content": system_text});
                 engine.bus.emit(json!({"type": "note", "runId": run.id, "stepId": step.id, "text": format!("{model_id} doesn't support native tool calls, so it gets them as text instead.")}));
                 continue;
@@ -182,7 +194,10 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
             if (canon == "write" || canon == "edit") && engine.cfg.read().unwrap().doubt.enabled {
                 note_doubts(engine, run, step, &model_id, args, &reply);
             }
-            let (ok, result) = tools::call(engine, run, &mcp, tool, args, Some(&model_id)).await;
+            let (ok, result) = match &agent {
+                Some(a) if !a.allows(&canon) => (false, format!("The {} agent can't use {canon}. Its tools are: {}.", a.name, specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))),
+                _ => tools::call(engine, run, &mcp, tool, args, Some(&model_id)).await,
+            };
             engine.bus.emit(json!({"type": "tool", "runId": run.id, "stepId": step.id, "tool": canon, "args": preview(args), "ok": ok, "result": result.chars().take(600).collect::<String>()}));
             let mut content = format!("{}{result}", if ok { if in_text || !native { format!("Result of {tool}:\n") } else { String::new() } } else { format!("{tool} failed:\n") });
             let changed = ok && (canon == "write" || canon == "edit");

@@ -73,8 +73,8 @@ const BUILTIN: &[Def] = &[
     },
     Def {
         name: "subagent",
-        description: "Hand a question or a piece of research to another of your team's models and get its answer. agent: \"reason\" to think a problem through, \"vision\" to look at images or screenshots (name them in files), \"fast\" for quick writing, \"plan\" to order a big job. It can read and search the project itself.",
-        params: || obj(json!({"agent": {"type": "string", "enum": ["reason", "vision", "fast", "plan"], "description": "Which teammate"}, "description": {"type": "string", "description": "3-5 word label"}, "prompt": {"type": "string", "description": "What it should find out or do"}, "files": {"type": "array", "items": {"type": "string"}, "description": "Files or images it should look at"}}), &["agent", "prompt"]),
+        description: "Hand a question or a piece of work to another of your team's models and get its answer. agent: \"reason\" to think a problem through, \"vision\" to look at images or screenshots (name them in files), \"fast\" for quick writing, \"plan\" to order a big job, or the name of a custom agent listed in your task (like \"explore\" or \"review\"). It can read and search the project itself.",
+        params: || obj(json!({"agent": {"type": "string", "description": "reason, vision, fast, plan, or a custom agent's name"}, "description": {"type": "string", "description": "3-5 word label"}, "prompt": {"type": "string", "description": "What it should find out or do"}, "files": {"type": "array", "items": {"type": "string"}, "description": "Files or images it should look at"}}), &["agent", "prompt"]),
         example: r#"{"agent": "reason", "description": "why login fails", "prompt": "Why does the login test get a 302?", "files": ["src/auth.py"]}"#,
     },
     Def {

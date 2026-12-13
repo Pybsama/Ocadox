@@ -99,6 +99,22 @@ async fn real_main() -> Result<()> {
             println!("Wrote {}", p.display());
             println!("{}", color("2", "Keys and tokens are removed, and your task text is left out (add --tasks to include it). Read it before you share it."));
         }
+        "agents" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            engine.refresh_availability().await;
+            for ag in lobe_core::agents::list(&engine) {
+                let model = lobe_core::agents::model_for(&engine, &ag, if ag.primary() { "code" } else { "reason" }).unwrap_or_else(|| "no model".into());
+                let how = match ag.mode.as_str() {
+                    "primary" => "start tasks with it",
+                    "subagent" => "other agents call it",
+                    _ => "both",
+                };
+                println!("  {:<14} {}", color("1", &format!("@{}", ag.name)), ag.description);
+                println!("  {:<14} {}", "", color("2", &format!("{how}; runs on {model}; {}", if ag.source == "built in" { "built in".to_string() } else { ag.source.clone() })));
+            }
+            println!("{}", color("2", "Add your own in .lobe/agents/<name>.md (OpenCode agent files work too)."));
+        }
         "lsp" => {
             for l in lobe_core::lsp::available() {
                 match l["server"].as_str() {
@@ -554,6 +570,7 @@ async fn real_main() -> Result<()> {
   lobe bench share [--send]       your leaderboard as a LocalBench CSV and a submission (no task text or code)
   lobe board-server [--port=7890] [--data=leaderboard.jsonl]   host a shared leaderboard
   lobe report [--tasks]           one file to attach to a bug report (no keys, no task text unless --tasks)
+  lobe agents                     your custom agents (use one: start a task with @name, or --agent=name)
   lobe lsp                        which language servers agents can use for lookups
   lobe init [--preset=3090]       create lobe.config.json here
   lobe models                     list models with VRAM estimates
@@ -600,6 +617,7 @@ async fn run(a: &Args) -> Result<()> {
         mode: a.flags.get("mode").cloned(),
         // --plan: the brain plans steps first. Default: the agent (or default_style in the config).
         style: if a.flags.contains_key("plan") || a.flags.contains_key("review") { Some("steps".into()) } else { a.flags.get("style").cloned() },
+        agent: a.flags.get("agent").cloned(),
         review: a.flags.contains_key("review") && !yes,
         ..Default::default()
     };

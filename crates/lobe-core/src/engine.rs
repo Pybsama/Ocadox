@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent",
 ];
 
 /// How to start a run.
@@ -53,6 +53,8 @@ pub struct RunOpts {
     pub images: Vec<(String, Vec<u8>)>,
     /// "agent" or "steps"; None uses the config's default_style.
     pub style: Option<String>,
+    /// A custom agent by name (or start the task with "@name").
+    pub agent: Option<String>,
 }
 
 impl RunOpts {
@@ -70,7 +72,7 @@ impl RunOpts {
                 (bytes.len() <= 8_000_000).then(|| (i["name"].as_str().unwrap_or("image.png").to_string(), bytes))
             })
             .collect();
-        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, style: v["style"].as_str().map(String::from), ..Default::default() }
+        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, style: v["style"].as_str().map(String::from), agent: v["agent"].as_str().filter(|a| !a.is_empty()).map(String::from), ..Default::default() }
     }
 }
 
@@ -609,6 +611,19 @@ impl Engine {
             }
             // Accept changes one at a time (from the editor): staged in your
             // project, and the run stays open for the rest.
+            "agents" => Ok(json!(crate::agents::list(self)
+                .into_iter()
+                .map(|a| {
+                    let mut v = a.to_json();
+                    v["runs_on"] = json!(crate::agents::model_for(self, &a, if a.primary() { "code" } else { "reason" }));
+                    v
+                })
+                .collect::<Vec<_>>())),
+            "saveAgent" => {
+                let off: Vec<String> = args.get(4).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                let path = crate::agents::save(self, &s(0), &s(1), &s(2), &s(3), &off, &s(5))?;
+                Ok(json!({"path": path}))
+            }
             "termStart" => crate::terminal::start(self, &s(0), Some(s(1).as_str())).await,
             "termInput" => crate::terminal::input(&s(0), &s(1)).await.map(|_| Value::Null),
             "termStop" => crate::terminal::stop(&s(0)).await.map(|_| Value::Null),
@@ -907,7 +922,22 @@ impl Engine {
     }
 
     pub fn start_run_opts(self: &Arc<Self>, task: &str, opts: RunOpts) -> Result<Arc<Run>> {
-        let RunOpts { base, replay, pins, checks, mut mode, review, keep_base, unattended, source, images, style } = opts;
+        let RunOpts { base, replay, mut pins, checks, mut mode, review, keep_base, unattended, source, images, mut style, agent } = opts;
+        // A custom agent, named or @mentioned at the start of the task.
+        let (agent, task_text) = match agent.and_then(|a| crate::agents::get(self, &a)) {
+            Some(a) => (Some(a), task.to_string()),
+            None => match crate::agents::mention(self, task) {
+                Some((a, rest)) => (Some(a), rest),
+                None => (None, task.to_string()),
+            },
+        };
+        let task = task_text.as_str();
+        if let Some(a) = &agent {
+            style = Some("agent".into());
+            if let Some(m) = crate::agents::model_for(self, a, "code") {
+                pins.entry("code".into()).or_insert(m);
+            }
+        }
         // Slash commands expand into their template.
         let expanded;
         let mut task = task.trim();
@@ -963,6 +993,7 @@ impl Engine {
         run.style = if run.review { "steps".into() } else { style.filter(|s| s == "agent" || s == "steps").unwrap_or_else(|| self.cfg.read().unwrap().default_style.clone()) };
         run.source = source;
         run.attachments = attachments;
+        run.agent = agent.as_ref().map(|a| a.name.clone());
         let run = Arc::new(run);
         self.runs.lock().unwrap().push(run.clone());
         self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "style": run.style, "source": run.source}));

@@ -26,16 +26,21 @@ pub const LOBES: &[(&str, &str)] = &[
     ("plan", "break a large job into an order of work"),
 ];
 
-/// One line per helper the agent can call right now, for its first message.
+/// One line per helper the agent can call right now, for its first message:
+/// your other models by kind of work, then custom agents that work as subagents.
 pub fn available(engine: &Engine, caller: &str) -> String {
-    LOBES
+    let mut lines: Vec<String> = LOBES
         .iter()
         .filter_map(|(lobe, what)| {
             let r = engine.router.route(lobe).ok()?;
             (r.model != caller).then(|| format!("- {lobe} ({}): {what}", r.model))
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    for a in crate::agents::list(engine).into_iter().filter(|a| a.subagent()) {
+        let m = crate::agents::model_for(engine, &a, "reason").unwrap_or_default();
+        lines.push(format!("- {} ({m}): {}", a.name, if a.description.is_empty() { "a custom agent" } else { &a.description }));
+    }
+    lines.join("\n")
 }
 
 pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &Map<String, Value>) -> Result<String> {
@@ -45,10 +50,25 @@ pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &M
     if question.is_empty() {
         bail!("Say what the subagent should find out in \"prompt\".");
     }
-    if !LOBES.iter().any(|(l, _)| *l == lobe) {
-        bail!("\"agent\" is one of: {}.", LOBES.iter().map(|l| l.0).collect::<Vec<_>>().join(", "));
+    // A custom agent by that name wins; otherwise a kind of work.
+    let custom = crate::agents::get(engine, &lobe).filter(|a| a.subagent());
+    if custom.is_none() && !LOBES.iter().any(|(l, _)| *l == lobe) {
+        let mut names: Vec<String> = LOBES.iter().map(|l| l.0.to_string()).collect();
+        names.extend(crate::agents::list(engine).into_iter().filter(|a| a.subagent()).map(|a| a.name));
+        bail!("\"agent\" is one of: {}.", names.join(", "));
     }
-    let route = engine.router.route(&lobe)?;
+    let (model_id, adapter) = match &custom {
+        Some(a) => (crate::agents::model_for(engine, a, "reason").ok_or_else(|| anyhow::anyhow!("No model is available for the {} agent.", a.name))?, None),
+        None => {
+            let r = engine.router.route(&lobe)?;
+            (r.model, r.adapter)
+        }
+    };
+    struct Route {
+        model: String,
+        adapter: Option<String>,
+    }
+    let route = Route { model: model_id, adapter };
     let model = engine.model(&route.model)?;
 
     // What the helper sees: the question, the files named, images for vision.
@@ -85,8 +105,18 @@ pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &M
         Value::Array(parts)
     };
     let native = engine.native_tools(&model);
+    // What a custom agent may use; built-in helpers only look.
+    let allowed: Vec<String> = match &custom {
+        Some(a) => ["read", "glob", "grep", "lookup", "find_code", "docs", "edit", "write", "shell", "browser", "note"].iter().filter(|t| a.allows(t)).map(|t| t.to_string()).collect(),
+        None => READ_ONLY.iter().map(|t| t.to_string()).collect(),
+    };
+    let turns = custom.as_ref().and_then(|a| a.steps).map(|s| s as usize).unwrap_or(HELPER_TURNS).clamp(2, 40);
+    let system = match &custom {
+        Some(a) => format!("[[lobe:helper]] You are the {} agent, called by a teammate model to help with part of a software task.\n\n{}\n\nWhen you have what they need, reply in words, without tool calls. Keep it under 300 words.", a.name, a.prompt),
+        None => String::new(),
+    };
     let mut messages = vec![
-        json!({"role": "system", "content": if native {
+        json!({"role": "system", "content": if !system.is_empty() { system.as_str() } else if native {
             "[[lobe:helper]] You are helping another local model on your team with a software task. You can read and search the project with your tools (you can't change anything). Look at what you need, then answer the question directly and concretely: name files, functions and lines. Keep the answer under 300 words, and reply without tool calls when you give it."
         } else {
             "[[lobe:helper]] You are helping another local model on your team with a software task. Answer the question directly and concretely: name files, functions and lines when you can. You can't run tools; work from what you're given. Keep it under 300 words."
@@ -94,7 +124,7 @@ pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &M
         json!({"role": "user", "content": content}),
     ];
 
-    engine.bus.emit(json!({"type": "helper", "runId": run.id, "lobe": lobe, "model": route.model, "caller": caller, "question": question.chars().take(200).collect::<String>()}));
+    engine.bus.emit(json!({"type": "helper", "runId": run.id, "lobe": lobe, "custom": custom.is_some(), "model": route.model, "caller": caller, "question": question.chars().take(200).collect::<String>()}));
     let same = caller == Some(route.model.as_str());
     // Let go of the caller's model so the helper can load if they don't fit together.
     if let (Some(c), false) = (caller, same) {
@@ -104,7 +134,7 @@ pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &M
         if !same {
             engine.scheduler.acquire(&route.model, route.adapter.as_deref()).await?;
         }
-        let r = look_around(engine, run, &model, &mut messages, native).await;
+        let r = look_around(engine, run, &model, &mut messages, native, &allowed, turns).await;
         if !same {
             engine.scheduler.release(&route.model);
         }
@@ -123,12 +153,13 @@ pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &M
 const READ_ONLY: &[&str] = &["read", "glob", "grep", "lookup", "find_code", "docs"];
 const HELPER_TURNS: usize = 8;
 
-/// The helper's loop: read-only tool calls until it answers in words.
-async fn look_around(engine: &Engine, run: &Arc<Run>, model: &crate::config::ModelSpec, messages: &mut Vec<Value>, native: bool) -> Result<String> {
-    let defs = crate::tools::definitions_for(READ_ONLY);
-    for turn in 0..HELPER_TURNS {
+/// The helper's loop: tool calls (only the allowed ones) until it answers in words.
+async fn look_around(engine: &Engine, run: &Arc<Run>, model: &crate::config::ModelSpec, messages: &mut Vec<Value>, native: bool, allowed: &[String], turns: usize) -> Result<String> {
+    let names: Vec<&str> = allowed.iter().map(String::as_str).collect();
+    let defs = crate::tools::definitions_for(&names);
+    for turn in 0..turns {
         run.check_stopped()?;
-        let last = turn + 1 == HELPER_TURNS;
+        let last = turn + 1 == turns;
         let tools = (native && !last).then(|| defs.clone());
         let r = engine.chat_streaming_tools(model, messages, None, tools, &run.id, "helper").await?;
         if r.tool_calls.is_empty() {
@@ -139,15 +170,15 @@ async fn look_around(engine: &Engine, run: &Arc<Run>, model: &crate::config::Mod
         for c in &r.tool_calls {
             let args = c.args.as_object().cloned().unwrap_or_default();
             let (canon, _) = crate::tools::canonical(&c.name, &args);
-            let (ok, out) = if READ_ONLY.contains(&canon.as_str()) {
+            let (ok, out) = if allowed.contains(&canon) {
                 Box::pin(crate::tools::call(engine, run, &[], &c.name, &args, None)).await
             } else {
-                (false, format!("{} isn't available to a subagent; it can only look (read, glob, grep, lookup, find_code, docs).", c.name))
+                (false, format!("{} isn't available here. You can use: {}.", c.name, allowed.join(", ")))
             };
             engine.bus.emit(json!({"type": "tool", "runId": run.id, "stepId": "helper", "tool": canon, "args": Value::Object(args.clone()), "ok": ok, "result": out.chars().take(300).collect::<String>()}));
             messages.push(json!({"role": "tool", "tool_call_id": c.id, "name": c.name, "content": out}));
         }
-        if turn + 2 == HELPER_TURNS {
+        if turn + 2 == turns {
             messages.push(json!({"role": "user", "content": "That's enough looking. Give your answer now, without tool calls."}));
         }
     }

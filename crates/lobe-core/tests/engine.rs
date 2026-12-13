@@ -1061,3 +1061,40 @@ fn read_only_commands_need_no_approval() {
         assert!(!read_only(no), "{no}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_agents_run_tasks_and_help_others() {
+    let ws = tmp_repo();
+    // An OpenCode-style agent file in the project.
+    let dir = std::path::Path::new(&ws).join(".opencode/agent");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("docs.md"), "---\ndescription: Writes docs\nmode: primary\nmodel: reason\ntools:\n  bash: false\n---\nYou write documentation only.\n").unwrap();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": []}})), true);
+    e.start();
+    let names: Vec<String> = e.call("agents", vec![]).await.unwrap().as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, vec!["docs", "explore", "review"]);
+
+    let run = e.start_run_opts("@docs add a greeting module", Default::default()).unwrap();
+    assert_eq!(run.agent.as_deref(), Some("docs"));
+    assert_eq!(run.task, "add a greeting module", "the @mention is taken off the task");
+    assert_eq!(run.style, "agent");
+    wait_done(&run).await;
+    let reasoner = e.router.route("reason").unwrap().model;
+    assert_eq!(run.board.lock().unwrap().steps[0].model.as_deref(), Some(reasoner.as_str()), "runs on the model the file names");
+
+    // A custom subagent, called by name.
+    let mut args = serde_json::Map::new();
+    args.insert("agent".into(), json!("explore"));
+    args.insert("prompt".into(), json!("where is the greeting?"));
+    let (ok, answer) = lobe_core::tools::call(&e, &run, &[], "subagent", &args, None).await;
+    assert!(ok && answer.starts_with("explore"), "{answer}");
+    args.insert("agent".into(), json!("nobody"));
+    let (ok, err) = lobe_core::tools::call(&e, &run, &[], "subagent", &args, None).await;
+    assert!(!ok && err.contains("explore") && err.contains("review"), "{err}");
+
+    // Saving one from the app.
+    let saved = e.call("saveAgent", vec![json!("Tester"), json!("Writes tests"), json!("subagent"), json!("fast"), json!(["shell"]), json!("You write tests.")]).await.unwrap();
+    assert!(saved["path"].as_str().unwrap().ends_with("tester.md"));
+    let t = lobe_core::agents::get(&e, "tester").unwrap();
+    assert!(!t.allows("shell") && t.allows("write") && t.subagent() && !t.primary());
+}

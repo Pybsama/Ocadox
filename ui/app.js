@@ -255,6 +255,7 @@
     document.querySelectorAll('[data-pmode]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.pmode === S.pmode)));
     $('promptOpts').hidden = active;
     $('reviewWrap').hidden = S.pmode !== 'plan';
+    $('agentWrap').hidden = !(S.agents || []).some(a => a.mode !== 'subagent') || S.pmode !== 'build';
     $('stopBtn').hidden = !active;
     $('runBtn').textContent = active ? 'Send' : S.pmode === 'ask' ? 'Ask' : S.pmode === 'follow' ? 'Follow up' : 'Start run';
     $('task').placeholder = active
@@ -893,7 +894,7 @@
       $('oTSize').textContent = $('tSize').value;
       const n = S.state.replayable_tasks || 0;
       $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
-      loadNight(); loadCompare();
+      loadNight(); loadCompare(); loadAgents();
       api('benchLatest').then(r => { if (r) renderBoard(r); });
       $('improveClose').focus();
     } else {
@@ -1018,6 +1019,18 @@
     return new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = fail; r.readAsDataURL(file); });
   }
 
+  async function loadAgents() {
+    const list = await api('agents').catch(() => []);
+    S.agents = list;
+    const how = { primary: 'its own tasks', subagent: 'a helper', all: 'tasks and helper' };
+    $('agentList').innerHTML = list.map(a => `<li><b>@${esc(a.name)}</b> ${esc(a.description || '')}<span class="hint"> ${esc(how[a.mode] || '')}, runs on ${esc(a.runs_on || 'no model')}${a.source === 'built in' ? ', built in' : ''}</span></li>`).join('');
+    const prim = list.filter(a => a.mode !== 'subagent');
+    const sel = $('agentPick'), cur = sel.value;
+    sel.innerHTML = '<option value="">Default agent</option>' + prim.map(a => `<option value="${esc(a.name)}">@${esc(a.name)}</option>`).join('');
+    sel.value = prim.some(a => a.name === cur) ? cur : '';
+    $('agentWrap').hidden = !prim.length || S.pmode !== 'build';
+  }
+
   async function loadCompare() {
     const c = await api('compareLatest');
     $('cmpSection').hidden = !c;
@@ -1077,7 +1090,7 @@
         : gp ? await tryApi('reviewPr', gp[1])
         : S.pmode === 'follow'
         ? await tryApi('followUp', prevId, task)
-        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
+        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', agent: S.pmode === 'build' ? $('agentPick').value : '', review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
       if (!r) { S.runId = prevId; return; }
       S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
       S.run = { id: r.runId, task: r.task || task, state: 'planning', steps: [], mode: gp || S.pmode === 'ask' ? 'ask' : 'build', source: gi ? 'issue' : gp ? `pr #${gp[1]}` : undefined };
@@ -1199,6 +1212,12 @@
     $('parRuns').addEventListener('change', () => tryApi('setParallel', +$('parRuns').value).then(refreshSoon));
     $('doctorBtn').addEventListener('click', () => tryApi('doctor', []));
     const packParts = () => Object.fromEntries([...document.querySelectorAll('#packParts input')].map(i => [i.value, i.checked]));
+    $('agentForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const off = [...document.querySelectorAll('.agOff:checked')].map(i => i.value);
+      const r = await tryApi('saveAgent', $('agName').value, $('agDesc').value, $('agMode').value, $('agModel').value, off, $('agPrompt').value);
+      if (r) { toast(`Saved. Start a task with @${$('agName').value.trim().toLowerCase()}.`); $('agentForm').reset(); loadAgents(); }
+    });
     $('packForm').addEventListener('submit', async ev => {
       ev.preventDefault();
       const r = await tryApi('packExport', $('packName').value, $('packDesc').value, packParts());
@@ -1456,7 +1475,7 @@
   }
   Lobe.on(onEvent);
   Lobe.connect(ok => { if (!ok) toast('Lost connection to Lobe. Reconnecting…'); });
-  refresh();
+  refresh().then(loadAgents);
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
   tryApi('github').then(g => { S.github = g; });
