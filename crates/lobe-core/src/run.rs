@@ -39,6 +39,8 @@ pub struct Run {
     pub pick: Mutex<Option<(String, usize)>>,
     /// "build" (plan, edit, check) or "ask" (answer a question, change nothing).
     pub mode: String,
+    /// "agent" or "steps" (see Config::default_style).
+    pub style: String,
     /// Stop after planning so you can edit or approve the plan.
     pub review: bool,
     /// Your answer to the plan review: {"action": "approve"|"replan", ...}.
@@ -88,6 +90,7 @@ impl Run {
             look_scores: Mutex::new(Default::default()),
             pick: Mutex::new(None),
             mode: "build".into(),
+            style: "steps".into(),
             review: false,
             plan_answer: Mutex::new(None),
             source: None,
@@ -127,6 +130,7 @@ impl Run {
             "receipt": *self.receipt.lock().unwrap(),
             "look_scores": *self.look_scores.lock().unwrap(),
             "mode": self.mode,
+            "style": self.style,
             "review": self.review,
             "source": self.source,
             "messages": b.messages,

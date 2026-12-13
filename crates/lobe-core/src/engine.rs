@@ -51,6 +51,8 @@ pub struct RunOpts {
     pub source: Option<String>,
     /// Images you pasted or dropped into the task: (file name, bytes).
     pub images: Vec<(String, Vec<u8>)>,
+    /// "agent" or "steps"; None uses the config's default_style.
+    pub style: Option<String>,
 }
 
 impl RunOpts {
@@ -68,7 +70,7 @@ impl RunOpts {
                 (bytes.len() <= 8_000_000).then(|| (i["name"].as_str().unwrap_or("image.png").to_string(), bytes))
             })
             .collect();
-        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, ..Default::default() }
+        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, style: v["style"].as_str().map(String::from), ..Default::default() }
     }
 }
 
@@ -887,7 +889,7 @@ impl Engine {
     }
 
     pub fn start_run_opts(self: &Arc<Self>, task: &str, opts: RunOpts) -> Result<Arc<Run>> {
-        let RunOpts { base, replay, pins, checks, mut mode, review, keep_base, unattended, source, images } = opts;
+        let RunOpts { base, replay, pins, checks, mut mode, review, keep_base, unattended, source, images, style } = opts;
         // Slash commands expand into their template.
         let expanded;
         let mut task = task.trim();
@@ -933,16 +935,19 @@ impl Engine {
         sandbox.start_at = base;
         sandbox.unattended = replay || unattended;
         sandbox.keep_base = keep_base;
+        sandbox.checks = checks.clone().unwrap_or_default();
         let mut run = Run::new(id.clone(), task.to_string(), sandbox, self.bus.clone(), replay);
         run.pins = pins;
         run.checks = checks;
         run.mode = if mode.as_deref() == Some("ask") { "ask".into() } else { "build".into() };
         run.review = review && !replay && !unattended && run.mode == "build";
+        // Checking the plan first only makes sense when there is a plan.
+        run.style = if run.review { "steps".into() } else { style.filter(|s| s == "agent" || s == "steps").unwrap_or_else(|| self.cfg.read().unwrap().default_style.clone()) };
         run.source = source;
         run.attachments = attachments;
         let run = Arc::new(run);
         self.runs.lock().unwrap().push(run.clone());
-        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "source": run.source}));
+        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "style": run.style, "source": run.source}));
         tokio::spawn(crate::orchestrator::execute(self.clone(), run.clone()));
         Ok(run)
     }

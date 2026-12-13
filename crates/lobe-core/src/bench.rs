@@ -117,6 +117,7 @@ async fn practice(engine: &Arc<Engine>, pins: &BTreeMap<String, String>, t: &cra
         "task": t.name, "state": if pass { "done" } else { "failed" }, "fix_rounds": fixes, "score": score, "works": score, "look": null,
         "seconds": r["seconds"], "tokens": r["agent_info"]["tokens"],
         "error": if pass { Value::Null } else { r["agent_info"]["error"].clone() }, "check_output": if pass { Value::Null } else { r["check_output"].clone() },
+        "why": if pass { Value::Null } else { json!(crate::compare::why(&r)) },
     })
 }
 
@@ -131,9 +132,7 @@ pub async fn mine_from(engine: &Arc<Engine>, skill: &str, models: &[String], lim
         bail!("There are no finished tasks to replay yet. Run a few tasks first; each one that finishes becomes a test. Or add --practice to use Lobe's built-in tasks.");
     }
     let practice_tasks: Vec<crate::compare::Task> = if use_practice {
-        if crate::proc::which(crate::compare::py()).is_none() {
-            bail!("The practice tasks are checked with Python, and `{}` isn't installed. Install Python 3 (python.org, and tick \"Add to PATH\"), or run a few of your own tasks first.", crate::compare::py());
-        }
+        crate::compare::python_ok().await?;
         crate::compare::builtin().into_iter().take(limit.max(1)).collect()
     } else {
         vec![]

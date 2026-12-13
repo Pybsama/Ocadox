@@ -202,6 +202,15 @@ Every UI step gets the brief in its instructions. Every visual review and visual
 
 ## Working with Lobe
 
+### Agent or Plan
+
+Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, or with `"default_style"` in the config.
+
+- **Agent** (the default): no plan up front. Your best coding model takes the whole task and works in a loop: reading, editing, running your tests and fixing what fails, until the tests pass. When it needs help it asks your other models with the `ask` tool: the reasoner to think a problem through, the vision model to look at a screenshot or the page it built, the fast model for quick writing. While a helper answers, the agent's model is let go, so the two never need to fit in VRAM together.
+- **Plan**: the brain plans up to eight steps first and gives each one to the model best at that kind of work. Use it for big jobs that split cleanly, or to check the plan before anything changes.
+
+Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
+
 ### Build, ask, follow up
 
 The box at the bottom has three modes:

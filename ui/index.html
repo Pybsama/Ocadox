@@ -431,7 +431,8 @@
         <ul class="attach-list" id="attachList" aria-label="Attached images" hidden></ul>
         <div class="prompt-opts" id="promptOpts">
           <div class="seg" role="radiogroup" aria-label="What to do">
-            <button type="button" role="radio" data-pmode="build" aria-checked="true">Build</button>
+            <button type="button" role="radio" data-pmode="build" aria-checked="true" title="One agent works until it's done: edits, runs your tests, fixes, and asks your other models for help">Agent</button>
+            <button type="button" role="radio" data-pmode="plan" aria-checked="false" title="The brain plans steps first and gives each to the model best at it">Plan</button>
             <button type="button" role="radio" data-pmode="ask" aria-checked="false">Ask</button>
             <button type="button" role="radio" data-pmode="follow" aria-checked="false" id="followMode" hidden>Follow up</button>
           </div>

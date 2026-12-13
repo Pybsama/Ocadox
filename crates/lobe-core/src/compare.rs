@@ -55,6 +55,43 @@ pub fn agent(name: &str, custom: Option<&str>) -> Result<Agent> {
     }
 }
 
+/// Is a real Python 3 there? On Windows, "python" is often the Microsoft
+/// Store shortcut, which exits without running anything.
+pub async fn python_ok() -> anyhow::Result<String> {
+    let r = crate::proc::run_str(&[py(), "--version"], None, 20).await;
+    let v = format!("{}{}", r.out, r.err).trim().to_string();
+    if r.code == 0 && v.starts_with("Python 3") {
+        return Ok(v);
+    }
+    if cfg!(windows) {
+        bail!("The practice tasks are checked with Python, and `python` here isn't a working Python 3 (it's often the Microsoft Store shortcut). Install Python 3 from python.org and tick \"Add python.exe to PATH\", then turn off the python.exe and python3.exe entries in Settings > Apps > Advanced app settings > App execution aliases, and open a new terminal.");
+    }
+    bail!("The practice tasks are checked with Python 3, and `{}` didn't run ({v}). Install Python 3, or run a few of your own tasks first.", py())
+}
+
+/// One line on why a task failed, from what the run and the check said.
+pub fn why(r: &Value) -> String {
+    let a = &r["agent_info"];
+    if let Some(e) = a["error"].as_str().filter(|e| !e.is_empty()) {
+        if a["state"].as_str().map(|s| s != "done").unwrap_or(true) {
+            return format!("the run ended {}: {e}", a["state"].as_str().unwrap_or("early"));
+        }
+    }
+    if let Some(s) = a["state"].as_str().filter(|s| *s != "done") {
+        return format!("the run ended {s}");
+    }
+    if a["merged"] == false {
+        return format!("its changes couldn't be applied: {}", a["merge_message"].as_str().unwrap_or(""));
+    }
+    let out = r["check_output"].as_str().unwrap_or("");
+    let lines: Vec<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let pick = lines.iter().rev().find(|l| l.contains("Error") || l.contains("error:") || l.starts_with("FAIL") || l.contains("not found") || l.contains("No module")).or(lines.last());
+    match pick {
+        Some(l) => format!("the hidden tests failed: {}", l.chars().take(200).collect::<String>()),
+        None => "the hidden tests failed with no output".into(),
+    }
+}
+
 /// The Python command the built-in tasks are checked with.
 pub fn py() -> &'static str {
     if cfg!(windows) {
@@ -156,9 +193,9 @@ async fn run_lobe(engine: &Arc<Engine>, dir: &Path, t: &Task, minutes: u64, pins
     }
     let receipt = run.receipt.lock().unwrap().clone().unwrap_or(json!({}));
     // Whatever it produced, check it the same way as everyone else's.
-    let _ = run.sandbox.merge().await;
+    let (merged, merge_msg) = run.sandbox.merge().await;
     run.sandbox.discard().await;
-    Ok(json!({"state": run.state(), "fix_rounds": run.attempt.load(std::sync::atomic::Ordering::SeqCst), "error": *run.error.lock().unwrap(), "tokens": receipt["tokens_in"].as_u64().unwrap_or(0) + receipt["tokens_out"].as_u64().unwrap_or(0)}))
+    Ok(json!({"state": run.state(), "merged": merged, "merge_message": merge_msg, "fix_rounds": run.attempt.load(std::sync::atomic::Ordering::SeqCst), "error": *run.error.lock().unwrap(), "tokens": receipt["tokens_in"].as_u64().unwrap_or(0) + receipt["tokens_out"].as_u64().unwrap_or(0)}))
 }
 
 async fn run_external(command: &str, dir: &Path, t: &Task, minutes: u64) -> Value {

@@ -9,7 +9,9 @@
 //!   lobe bench import <file>        import LocalBench results as skill scores
 //!   lobe pull [--only=a,b] [--yes]  download missing Ollama models
 //!   lobe night [export]             run the night shift now (or just export training data)
-//!   lobe run "task" [--yes] [--review]  run a task in the terminal
+//!   lobe run "task" [--yes] [--plan] [--review]
+//!                                   run a task: one agent works until it's done;
+//!                                   --plan has the brain plan steps first
 //!   lobe ask "question"             answer a question about the project, change nothing
 //!   lobe issue <n> [--pr]           work on a GitHub issue (and open a PR when done)
 //!   lobe review-pr <n> [--post]     review a pull request (and post the review)
@@ -258,6 +260,10 @@ async fn real_main() -> Result<()> {
                     _ => color("31", "fail"),
                 };
                 println!("  {m:<22} task {}: {mark}  {}", i + 1, r["task"].as_str().unwrap_or(""));
+                let why = r["why"].as_str().map(String::from).or_else(|| r["error"].as_str().filter(|e| !e.is_empty()).map(String::from));
+                if let Some(w) = why.filter(|_| r["score"].as_f64().unwrap_or(0.0) == 0.0) {
+                    println!("  {}", color("2", &format!("{:<22}   why: {w}", "")));
+                }
             })
             .await?;
             println!("\n{:<22} {:>6} {:>8} {:>10} {:>9}", format!("{skill} leaderboard"), "score", "passed", "first try", "avg time");
@@ -592,6 +598,8 @@ async fn run(a: &Args) -> Result<()> {
     engine.start();
     let opts = lobe_core::engine::RunOpts {
         mode: a.flags.get("mode").cloned(),
+        // --plan: the brain plans steps first. Default: the agent (or default_style in the config).
+        style: if a.flags.contains_key("plan") || a.flags.contains_key("review") { Some("steps".into()) } else { a.flags.get("style").cloned() },
         review: a.flags.contains_key("review") && !yes,
         ..Default::default()
     };

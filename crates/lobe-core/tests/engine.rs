@@ -1010,3 +1010,54 @@ async fn leaderboard_uses_practice_tasks_when_there_is_no_history() {
     assert_eq!(row["results"][0]["task"], "write-function");
     assert!(row["results"][0]["score"].is_number());
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_mode_works_alone_checks_itself_and_asks_helpers() {
+    let ws = tmp_repo();
+    // A check that fails until a file exists, so the agent gets sent back once.
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "ask", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": ["test -f lobe-demo/ok"], "max_retries": 1}})), true);
+    e.start();
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_opts("add a greeting module", lobe_core::engine::RunOpts { style: Some("agent".into()), ..Default::default() }).unwrap();
+    assert_eq!(run.style, "agent");
+    // Make the check pass partway through, as if the agent had fixed it.
+    let mut sent_back = false;
+    let mut saw_plan_steps = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while run.active() && std::time::Instant::now() < deadline {
+        if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+            if ev["type"] == "note" && ev["text"].as_str().unwrap_or("").contains("sending it back") {
+                sent_back = true;
+                let root = run.sandbox.root();
+                let _ = std::fs::create_dir_all(std::path::Path::new(&root).join("lobe-demo"));
+                std::fs::write(std::path::Path::new(&root).join("lobe-demo/ok"), "").unwrap();
+            }
+            if ev["type"] == "plan" && saw_plan_steps == 0 {
+                saw_plan_steps = ev["steps"].as_array().map(|a| a.len()).unwrap_or(0);
+            }
+        }
+    }
+    assert!(sent_back, "a failing check sends the agent back before it may finish");
+    assert_eq!(saw_plan_steps, 1, "no plan: one agent step to start");
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+
+    // The ask tool reaches another model and comes back with its answer.
+    let mut args = serde_json::Map::new();
+    args.insert("lobe".into(), json!("reason"));
+    args.insert("question".into(), json!("why does it fail?"));
+    let caller = run.board.lock().unwrap().steps[0].model.clone().unwrap();
+    let (ok, answer) = lobe_core::tools::call(&e, &run, &[], "ask", &args, Some(&caller)).await;
+    assert!(ok && answer.contains("says:") && answer.contains("upper-cased"), "{answer}");
+}
+
+#[test]
+fn read_only_commands_need_no_approval() {
+    use lobe_core::sandbox::read_only;
+    for ok in ["git status", "git diff --stat", "git log -5", "ls -la src", "cat README.md", "grep -rn login src", "find . -name '*.py'"] {
+        assert!(read_only(ok), "{ok}");
+    }
+    for no in ["rm -rf x", "git push", "git commit -m x", "find . -delete", "find . -exec rm {} ;", "python app.py", "git branch -D main"] {
+        assert!(!read_only(no), "{no}");
+    }
+}

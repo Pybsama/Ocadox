@@ -1,4 +1,5 @@
 {
+  "default_style": "steps",
   "_comment": "Demo mode: a simulated RTX 3090 and scripted models. Nothing here talks to a real GPU.",
   "backends": [
     { "id": "sim", "kind": "mock", "url": "mock://" }

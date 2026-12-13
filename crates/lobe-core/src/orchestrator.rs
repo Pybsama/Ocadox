@@ -96,11 +96,18 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
         return answer(engine, run).await;
     }
 
-    set_state(engine, run, "planning", None);
-    let steps = plan(engine, run, &run.task).await?;
-    add_steps(engine, run, steps, None);
-    if run.review {
-        review_plan(engine, run).await?;
+    let agent = run.style == "agent";
+    if agent {
+        // Agent mode: no plan. One agent takes the whole task, works in a
+        // loop, runs the checks itself and calls other models as helpers.
+        add_steps(engine, run, vec![agent_step("s1", &run.task)], None);
+    } else {
+        set_state(engine, run, "planning", None);
+        let steps = plan(engine, run, &run.task).await?;
+        add_steps(engine, run, steps, None);
+        if run.review {
+            review_plan(engine, run).await?;
+        }
     }
 
     let retries = engine.cfg.read().unwrap().checker.max_retries;
@@ -118,9 +125,15 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
         }
         run.attempt.fetch_add(1, Ordering::SeqCst);
         run.board.lock().unwrap().last_failure = Some(output.clone());
-        set_state(engine, run, "planning", Some("Checks failed; planning a fix".into()));
-        let fix = plan(engine, run, &format!("The checker failed. Plan the smallest fix.\n\nOriginal task: {}\n\nFailure:\n{output}", run.task)).await?;
-        add_steps(engine, run, fix, Some("fix"));
+        if agent {
+            // The agent goes again with the failure in hand.
+            let goal = format!("The checks failed after the changes so far. Find the cause and fix it, then run the checks again.\n\nOriginal task: {}\n\nFailure:\n{output}", run.task);
+            add_steps(engine, run, vec![agent_step("s1", &goal)], Some("fix"));
+        } else {
+            set_state(engine, run, "planning", Some("Checks failed; planning a fix".into()));
+            let fix = plan(engine, run, &format!("The checker failed. Plan the smallest fix.\n\nOriginal task: {}\n\nFailure:\n{output}", run.task)).await?;
+            add_steps(engine, run, fix, Some("fix"));
+        }
     }
     run.sandbox.checkpoint("lobe: final changes").await;
     Ok(())
@@ -318,6 +331,11 @@ fn valid_plan(j: &Value) -> std::result::Result<Vec<Step>, String> {
         });
     }
     Ok(out)
+}
+
+/// The single step of agent mode: the whole task, routed to the best coder.
+fn agent_step(id: &str, goal: &str) -> Step {
+    serde_json::from_value(json!({"id": id, "kind": "code", "goal": goal, "files": [], "depends_on": []})).expect("a valid step")
 }
 
 fn add_steps(engine: &Engine, run: &Run, steps: Vec<Step>, prefix: Option<&str>) {

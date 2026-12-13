@@ -468,6 +468,10 @@ pub struct Config {
     /// Where `lobe bench share --send` posts results: a board you or a
     /// friend host with `lobe board-server`. Empty: nothing is sent.
     pub leaderboard_url: String,
+    /// How build tasks run: "agent" (one agent works in a loop, running the
+    /// tests and calling your other models as helpers) or "steps" (the brain
+    /// plans steps first and routes each to a model).
+    pub default_style: String,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -501,6 +505,7 @@ impl Default for Config {
             offline: false,
             machines: vec![],
             leaderboard_url: String::new(),
+            default_style: "agent".into(),
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
             mcp: vec![],

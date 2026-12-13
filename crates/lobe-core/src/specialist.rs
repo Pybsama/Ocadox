@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 const MAX_BAD_REPLIES: u32 = 3;
+/// How many times a step that says it's done is sent back by failing checks.
+const MAX_VERIFY: u32 = 3;
 
 pub async fn work(engine: &Engine, run: &Arc<Run>, step: &Step) -> Result<String> {
     let mut transcript: Vec<Value> = vec![];
@@ -41,6 +43,8 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
         json!({"role": "system", "content": system_prompt(run, &tools::describe(&specs))}),
         json!({"role": "user", "content": first_message(engine, run, step, model.vision)}),
     ];
+    let verify = should_verify(engine, run, step);
+    let mut verify_tries = 0;
     let schema = json!({
         "type": "object",
         "properties": {"tool": {"type": "string", "enum": names}, "args": {"type": "object"}},
@@ -52,7 +56,8 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     let mut saved = restored;
 
     let mut bad = 0;
-    let max_turns = engine.cfg.read().unwrap().max_turns;
+    // The agent owns the whole task, so it gets more room than one step of a plan.
+    let max_turns = engine.cfg.read().unwrap().max_turns * if run.style == "agent" { 3 } else { 1 };
     let budget = engine.cfg.read().unwrap().budget.clone();
     let mut watch = crate::guard::Watch::new(&budget);
     for _ in 0..max_turns {
@@ -97,9 +102,18 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
                     note_doubts(engine, run, step, &model_id, &args, &reply);
                 }
                 if tool == "finish" {
+                    // Agentic: "done" means the checks pass. If they don't, keep working.
+                    if verify && verify_tries < MAX_VERIFY {
+                        if let Some(failure) = checks_fail(engine, run, step).await {
+                            verify_tries += 1;
+                            engine.bus.emit(json!({"type": "note", "runId": run.id, "stepId": step.id, "text": format!("{model_id} said it was done, but the checks fail (try {verify_tries} of {MAX_VERIFY}); sending it back.")}));
+                            messages.push(json!({"role": "user", "content": format!("Not done yet: the checks fail.\n\n{failure}\nFind the cause, fix it, run the checks again, and call finish when they pass.")}));
+                            continue;
+                        }
+                    }
                     return Ok(args.get("summary").and_then(Value::as_str).unwrap_or("Done.").to_string());
                 }
-                let (ok, result) = tools::call(engine, run, &mcp, &tool, &args).await;
+                let (ok, result) = tools::call(engine, run, &mcp, &tool, &args, Some(&model_id)).await;
                 engine.bus.emit(json!({"type": "tool", "runId": run.id, "stepId": step.id, "tool": tool, "args": preview(&args), "ok": ok, "result": result.chars().take(600).collect::<String>()}));
                 let mut content = format!("{}{result}", if ok { format!("Result of {tool}:\n") } else { format!("{tool} failed:\n") });
                 let changed = ok && (tool == "write_file" || tool == "edit_file");
@@ -121,6 +135,37 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     bail!("{model_id} used all {max_turns} turns without finishing the step.")
 }
 
+/// Whether this step must pass the checks before it can finish: always in
+/// agent mode; in plan mode, the last coding step still to go.
+fn should_verify(engine: &Engine, run: &Run, step: &Step) -> bool {
+    if step.kind != "code" || checks(engine, run).is_empty() {
+        return false;
+    }
+    if run.style == "agent" {
+        return true;
+    }
+    let b = run.board.lock().unwrap();
+    !b.steps.iter().any(|s| s.id != step.id && s.kind == "code" && matches!(s.status.as_str(), "waiting" | "working"))
+}
+
+fn checks(engine: &Engine, run: &Run) -> Vec<String> {
+    run.checks.clone().unwrap_or_else(|| engine.cfg.read().unwrap().checker.commands.clone())
+}
+
+/// Run the checks in the step's folder; the failure text if any fails.
+async fn checks_fail(engine: &Engine, run: &Run, step: &Step) -> Option<String> {
+    for cmd in checks(engine, run) {
+        let (r, _) = run.sandbox.command(&cmd, 600, true).await;
+        let text = format!("{}\n{}", r.out, r.err).trim().to_string();
+        let tail: String = text.chars().rev().take(2500).collect::<Vec<_>>().into_iter().rev().collect();
+        engine.bus.emit(json!({"type": "check", "runId": run.id, "stepId": step.id, "command": cmd, "ok": r.code == 0, "output": tail}));
+        if r.code != 0 {
+            return Some(format!("$ {cmd} (exit {})\n{tail}", r.code));
+        }
+    }
+    None
+}
+
 /// The system prompt holds only what's the same for every step of a project:
 /// the team preamble, the tools, the rules and the project outline. Keeping it
 /// stable lets backends reuse the processed prompt (and lets Lobe save it to
@@ -128,7 +173,8 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
 fn system_prompt(run: &Run, tools: &str) -> String {
     let b = run.board.lock().unwrap();
     format!(
-        "You are one part of a team of local models working on a software project.\n\nTools:\n{tools}\nRules:\n- Reply with exactly ONE JSON object: {{\"tool\": \"<name>\", \"args\": {{...}}}}. No prose, no code fences.\n- Read a file before editing it. Prefer edit_file for small changes, write_file for new files.\n- Stay inside this step. Leave notes for later steps with the note tool.\n- When the step is done, call finish with a short summary.\n\nProject outline:\n{}\n",
+        "You are one part of a team of local models working on a software project.\n\nTools:\n{tools}\nRules:\n- Reply with exactly ONE JSON object: {{\"tool\": \"<name>\", \"args\": {{...}}}}. No prose, no code fences.\n- Read a file before editing it. Prefer edit_file for small changes, write_file for new files.\n- {}\n- Check your work: run the tests with run_command and read the result. Fix what fails before you finish.\n- When you're stuck, use ask to get help from a teammate model instead of guessing.\n- When it's done, call finish with a short summary.\n\nProject outline:\n{}\n",
+        if run.style == "agent" { "You own the whole task. Keep going (read, edit, run, fix) until it's done." } else { "Stay inside this step. Leave notes for later steps with the note tool." },
         if b.repo_map.is_empty() { "(empty project)" } else { &b.repo_map }
     )
 }
@@ -143,10 +189,14 @@ fn first_message(engine: &Engine, run: &Run, step: &Step, vision: bool) -> Value
     };
     // UI steps follow the project's design brief.
     let design = if crate::look::is_ui_step(step) { crate::design::for_coder(engine).map(|d| format!("{d}\n\n")).unwrap_or_default() } else { String::new() };
+    let cmds = checks(engine, run);
+    let checking = if cmds.is_empty() { String::new() } else { format!("Check your work with: {} (run it any time; Lobe runs it again when you call finish).\n", cmds.join(" && ")) };
+    let helpers = crate::helpers::available(engine, step.model.as_deref().unwrap_or(""));
+    let helpers = if helpers.is_empty() { String::new() } else { format!("Teammates you can ask with the ask tool:\n{helpers}\n") };
     let text = {
         let b = run.board.lock().unwrap();
         format!(
-            "Your role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n\n{}{design}{}\nStart on step {}.",
+            "Your role: {}. {role}\n\nStep goal: {}\nFiles to touch: {}\n{checking}{helpers}\n{}{design}{}\nStart on step {}.",
             step.kind,
             step.goal,
             if step.files.is_empty() { "none named".to_string() } else { step.files.join(", ") },

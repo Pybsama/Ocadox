@@ -91,13 +91,15 @@ pub struct Sandbox {
     /// Diff and merge against this commit instead of the starting one
     /// (a follow-up continues another run's branch but shows all changes).
     pub keep_base: Option<String>,
+    /// This run's own check commands, which its agents may run without asking.
+    pub checks: Vec<String>,
     state: Mutex<State>,
 }
 
 impl Sandbox {
     pub fn new(cfg: SharedCfg, gov: Arc<Governor>, approvals: Arc<Approvals>, bus: Bus, run_id: String) -> Self {
         let root = cfg.read().unwrap().workspace.clone();
-        Self { cfg, gov, approvals, bus, run_id, start_at: None, unattended: false, keep_base: None, state: Mutex::new(State { root, ..Default::default() }) }
+        Self { cfg, gov, approvals, bus, run_id, start_at: None, unattended: false, keep_base: None, checks: vec![], state: Mutex::new(State { root, ..Default::default() }) }
     }
 
     pub fn root(&self) -> String {
@@ -201,6 +203,7 @@ impl Sandbox {
             start_at: None,
             unattended: self.unattended,
             keep_base: None,
+            checks: vec![],
             state: Mutex::new(State { root: dir, branch: Some(branch), base: Some(head), worktree: true }),
         })
     }
@@ -393,6 +396,12 @@ impl Sandbox {
         if !has_shell_ops && prefixes.iter().any(|p| t == p.as_str() || t.starts_with(&format!("{p} "))) {
             return true;
         }
+        // Your test commands and commands that only read, so agents can check their own work.
+        let mut checks = self.checks.clone();
+        checks.extend(self.cfg.read().unwrap().checker.commands.iter().cloned());
+        if checks.iter().any(|c| c.trim() == t.trim()) || (!has_shell_ops && read_only(t)) {
+            return true;
+        }
         if self.unattended {
             self.bus.emit(json!({"type": "note", "runId": self.run_id, "text": format!("Refused `{command}`: nobody is here to approve it during an unattended run. Add it to sandbox.allowlist to allow it.")}));
             return false;
@@ -413,6 +422,25 @@ impl Sandbox {
             let _ = std::fs::create_dir_all(format!("{gd}/info"));
             let _ = std::fs::write(&exclude, format!("{}\n{line}\n", cur.trim_end()));
         }
+    }
+}
+
+/// Commands that only look: listing, reading, searching, and git's read-only
+/// subcommands. No shell operators (checked by the caller), and none of
+/// find's options that run or delete things.
+pub fn read_only(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let Some(first) = words.first() else { return false };
+    let first = first.trim_end_matches(".exe");
+    match first {
+        "ls" | "dir" | "cat" | "head" | "tail" | "wc" | "grep" | "rg" | "pwd" | "tree" | "file" | "stat" | "which" | "du" => true,
+        "find" => !words.iter().any(|w| matches!(*w, "-exec" | "-execdir" | "-delete" | "-ok" | "-okdir" | "-fprint" | "-fprintf" | "-fls")),
+        "git" => {
+            let sub = words.iter().skip(1).find(|w| !w.starts_with('-')).copied().unwrap_or("");
+            matches!(sub, "status" | "diff" | "log" | "show" | "ls-files" | "grep" | "blame" | "rev-parse")
+                || (sub == "branch" && words.len() == 2)
+        }
+        _ => false,
     }
 }
 

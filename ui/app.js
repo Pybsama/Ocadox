@@ -251,16 +251,18 @@
     const canFollow = !!run && !active && run.mode !== 'ask' && run.worktree !== false && !run.closed && ['done', 'failed', 'stopped'].includes(run.state);
     $('followMode').hidden = !canFollow;
     if (!canFollow && S.pmode === 'follow') S.pmode = 'build';
+    // Checking the plan first only applies to Plan.
     document.querySelectorAll('[data-pmode]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.pmode === S.pmode)));
     $('promptOpts').hidden = active;
-    $('reviewWrap').hidden = S.pmode !== 'build';
+    $('reviewWrap').hidden = S.pmode !== 'plan';
     $('stopBtn').hidden = !active;
     $('runBtn').textContent = active ? 'Send' : S.pmode === 'ask' ? 'Ask' : S.pmode === 'follow' ? 'Follow up' : 'Start run';
     $('task').placeholder = active
       ? 'Tell the run something. Every later step will see it.'
       : S.pmode === 'ask' ? 'Ask about your project. Nothing gets changed.'
       : S.pmode === 'follow' ? 'What should change next? It continues from this run’s changes.'
-      : 'What should the brain build?';
+      : S.pmode === 'plan' ? 'What should the brain plan and build? Paste or drop a screenshot to show what you mean.'
+      : 'What should the agent build? Paste or drop a screenshot to show what you mean.';
   }
 
   // ---- several runs ------------------------------------------------------------------
@@ -753,6 +755,9 @@
         $('updateBtn').textContent = `Update to ${e.version}`;
         $('updateBtn').title = e.notes || `You have ${e.current}.`;
         break;
+      case 'helper':
+        activity('a-note', `<b>${esc(e.caller || 'The agent')} asked ${esc(e.model)}</b> (${esc(e.lobe)}): ${esc(e.question)}`);
+        break;
       case 'note':
         activity(e.from === 'you' ? 'a-you' : 'a-note', `<b>${e.from === 'you' ? 'You' : 'Note'}</b> ${esc(e.text)}`);
         break;
@@ -1068,11 +1073,11 @@
         : gp ? await tryApi('reviewPr', gp[1])
         : S.pmode === 'follow'
         ? await tryApi('followUp', prevId, task)
-        : await tryApi('startRun', task, { mode: S.pmode, review: S.pmode === 'build' && $('reviewPlan').checked, images: S.attach });
+        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
       if (!r) { S.runId = prevId; return; }
       S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
       S.run = { id: r.runId, task: r.task || task, state: 'planning', steps: [], mode: gp || S.pmode === 'ask' ? 'ask' : 'build', source: gi ? 'issue' : gp ? `pr #${gp[1]}` : undefined };
-      S.pmode = S.pmode === 'ask' ? 'ask' : 'build';
+      S.pmode = S.pmode === 'follow' ? 'build' : S.pmode;
       $('activity').innerHTML = '';
       $('task').value = '';
       S.attach = []; renderAttach();

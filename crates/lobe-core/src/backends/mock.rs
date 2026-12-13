@@ -46,6 +46,8 @@ impl MockBackend {
             pick(&last_user)
         } else if system.contains("[[lobe:plan]]") {
             plan(&last_user)
+        } else if system.contains("[[lobe:helper]]") {
+            "The failure comes from the greeting being upper-cased; return it as written.".to_string()
         } else if system.contains("[[lobe:commit]]") {
             "Add a greeting module\n\nAdds greet() with a test, and a short changelog entry.".to_string()
         } else if system.contains("[[lobe:compact]]") {

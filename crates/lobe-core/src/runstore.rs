@@ -26,7 +26,7 @@ pub fn save(engine: &Engine, run: &Run) {
     let b = run.board.lock().unwrap();
     let v = json!({
         "id": run.id, "task": run.task, "state": run.state(), "error": *run.error.lock().unwrap(),
-        "mode": run.mode, "source": run.source, "started": run.started,
+        "mode": run.mode, "style": run.style, "source": run.source, "started": run.started,
         "receipt": *run.receipt.lock().unwrap(), "answer": *run.answer.lock().unwrap(),
         "steps": b.steps, "notes": b.notes, "messages": b.messages,
         "look_scores": *run.look_scores.lock().unwrap(),
@@ -67,6 +67,7 @@ pub fn restore(engine: &Arc<Engine>) -> usize {
         sandbox.restore(&root, sb["branch"].as_str().map(String::from), sb["base"].as_str().map(String::from), worktree);
         let mut run = Run::new(id.to_string(), v["task"].as_str().unwrap_or("").to_string(), sandbox, engine.bus.clone(), false);
         run.mode = v["mode"].as_str().unwrap_or("build").to_string();
+        run.style = v["style"].as_str().unwrap_or("steps").to_string();
         run.source = v["source"].as_str().map(String::from);
         run.started = v["started"].as_f64().unwrap_or(0.0);
         let mut state = v["state"].as_str().unwrap_or("stopped").to_string();

@@ -24,6 +24,7 @@ pub mod engine;
 pub mod events;
 pub mod github;
 pub mod guard;
+pub mod helpers;
 pub mod history;
 pub mod hooks;
 pub mod hw;

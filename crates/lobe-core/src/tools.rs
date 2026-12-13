@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 const MAX_RESULT: usize = 6000;
 
-const BUILTIN: [(&str, &str, &str, &[&str]); 13] = [
+const BUILTIN: [(&str, &str, &str, &[&str]); 14] = [
     ("list_files", "List files under a folder (recursive, skips .git and build folders).", r#"{"path": "."}"#, &[]),
     ("read_file", "Read a file. Optional 1-based line range.", r#"{"path": "src/main.rs", "start": 1, "end": 120}"#, &["path"]),
     ("search", "Search file contents with a regular expression.", r#"{"pattern": "fn login", "path": "."}"#, &["pattern"]),
@@ -23,6 +23,7 @@ const BUILTIN: [(&str, &str, &str, &[&str]); 13] = [
     ("edit_file", "Replace one exact snippet in a file. \"find\" must match exactly once.", r#"{"path": "src/a.rs", "find": "old text", "replace": "new text"}"#, &["path", "find", "replace"]),
     ("run_command", "Run a shell command in the project (sandboxed, may need approval).", r#"{"command": "cargo test"}"#, &["command"]),
     ("browser", "Open a page from the project (or localhost) in a real headless browser and use it: open, click, type, press, wait_for, text, eval. Returns what happened, the page text and any console errors.", r##"{"actions": [{"open": "index.html"}, {"click": "#start"}, {"type": ["#name", "Ada"]}, {"press": "Enter"}, {"text": "main"}]}"##, &["actions"]),
+    ("ask", "Ask another of your team's models for help and get its answer: lobe \"reason\" to think a problem through, \"vision\" to look at images or screenshots (name them in files), \"fast\" for quick writing, \"plan\" to order a big job.", r#"{"lobe": "reason", "question": "Why does the login test fail with a 302?", "files": ["src/auth.py"]}"#, &["lobe", "question"]),
     ("note", "Leave a note on the shared task board for later steps.", r#"{"text": "Auth lives in src/auth.rs"}"#, &["text"]),
     ("finish", "End this step with a one or two sentence summary of what you did.", r#"{"summary": "..."}"#, &["summary"]),
 ];
@@ -61,7 +62,7 @@ pub fn describe(specs: &[ToolInfo]) -> String {
 }
 
 /// Run a tool. Returns (ok, result text).
-pub async fn call(engine: &crate::engine::Engine, run: &Run, mcp: &[Arc<McpClient>], tool: &str, args: &Map<String, Value>) -> (bool, String) {
+pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<McpClient>], tool: &str, args: &Map<String, Value>, caller: Option<&str>) -> (bool, String) {
     let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let n = |k: &str| args.get(k).and_then(Value::as_u64);
     let root = run.sandbox.root();
@@ -75,6 +76,7 @@ pub async fn call(engine: &crate::engine::Engine, run: &Run, mcp: &[Arc<McpClien
             Ok(tokio::task::spawn_blocking(move || crate::symbols::find_symbol(&r, Some(&cache), &name)).await.unwrap_or_default())
         }
         "find_code" => Ok(crate::search::find_text(engine, &root, &s("query")).await),
+        "ask" => crate::helpers::ask(engine, run, caller, args).await.map_err(|e| e.to_string()),
         "lookup" => {
             let what = Some(s("what")).filter(|w| !w.is_empty()).unwrap_or_else(|| "definition".into());
             let line = args.get("line").and_then(|l| l.as_u64().or_else(|| l.as_str().and_then(|x| x.parse().ok()))).map(|l| l as usize);
