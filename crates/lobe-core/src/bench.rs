@@ -92,18 +92,60 @@ fn score(run: &Run) -> Value {
 
 /// Benchmark `models` on `skill` over your last `limit` tasks.
 /// `progress` is called with (model, task index, result) as results come in.
+/// Where the tasks come from: your finished tasks, or the built-in practice
+/// set when there are none yet (or you ask for it).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Yours,
+    Practice,
+    /// Yours when you have any, otherwise practice.
+    Auto,
+}
+
+/// The practice set: five small tasks, each in a fresh folder with tests the
+/// model doesn't see until it's done. Scored like replays.
+async fn practice(engine: &Arc<Engine>, pins: &BTreeMap<String, String>, t: &crate::compare::Task) -> Value {
+    let r = crate::compare::one_pinned(engine, t, pins.clone(), 30).await;
+    let pass = r["pass"] == true;
+    let fixes = r["agent_info"]["fix_rounds"].as_u64().unwrap_or(0);
+    let score = match (pass, fixes) {
+        (true, 0) => 1.0,
+        (true, _) => 0.6,
+        _ => 0.0,
+    };
+    json!({
+        "task": t.name, "state": if pass { "done" } else { "failed" }, "fix_rounds": fixes, "score": score, "works": score, "look": null,
+        "seconds": r["seconds"], "tokens": r["agent_info"]["tokens"],
+        "error": if pass { Value::Null } else { r["agent_info"]["error"].clone() }, "check_output": if pass { Value::Null } else { r["check_output"].clone() },
+    })
+}
+
 pub async fn mine(engine: &Arc<Engine>, skill: &str, models: &[String], limit: usize, progress: impl Fn(&str, usize, &Value)) -> Result<Value> {
-    let items = tasks(engine, limit);
-    if items.is_empty() {
-        bail!("There are no finished tasks to replay yet. Run a few tasks first; each one that finishes becomes a test.");
+    mine_from(engine, skill, models, limit, Source::Yours, progress).await
+}
+
+pub async fn mine_from(engine: &Arc<Engine>, skill: &str, models: &[String], limit: usize, source: Source, progress: impl Fn(&str, usize, &Value)) -> Result<Value> {
+    let items = if source == Source::Practice { vec![] } else { tasks(engine, limit) };
+    let use_practice = source == Source::Practice || (source == Source::Auto && items.is_empty());
+    if items.is_empty() && !use_practice {
+        bail!("There are no finished tasks to replay yet. Run a few tasks first; each one that finishes becomes a test. Or add --practice to use Lobe's built-in tasks.");
     }
+    let practice_tasks: Vec<crate::compare::Task> = if use_practice {
+        if crate::proc::which(crate::compare::py()).is_none() {
+            bail!("The practice tasks are checked with Python, and `{}` isn't installed. Install Python 3 (python.org, and tick \"Add to PATH\"), or run a few of your own tasks first.", crate::compare::py());
+        }
+        crate::compare::builtin().into_iter().take(limit.max(1)).collect()
+    } else {
+        vec![]
+    };
+    let count = if use_practice { practice_tasks.len() } else { items.len() };
     let mut rows = vec![];
     for m in models {
         let mut pins = BTreeMap::new();
         pins.insert(skill.to_string(), m.clone());
         let mut results = vec![];
-        for (i, t) in items.iter().enumerate() {
-            let r = replay(engine, t, &pins).await;
+        for i in 0..count {
+            let r = if use_practice { practice(engine, &pins, &practice_tasks[i]).await } else { replay(engine, &items[i], &pins).await };
             progress(m, i, &r);
             results.push(r);
         }
@@ -121,7 +163,7 @@ pub async fn mine(engine: &Arc<Engine>, skill: &str, models: &[String], limit: u
         }));
     }
     rows.sort_by(|a, b| b["score"].as_f64().partial_cmp(&a["score"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
-    let report = json!({"skill": skill, "tasks": items.len(), "at": crate::now_secs(), "models": rows});
+    let report = json!({"skill": skill, "tasks": count, "suite": if use_practice { "practice" } else { "yours" }, "at": crate::now_secs(), "models": rows});
     let dir = engine.cfg.read().unwrap().state_dir().join("bench");
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join("latest.json"), serde_json::to_string_pretty(&report)?);

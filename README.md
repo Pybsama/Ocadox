@@ -364,6 +364,8 @@ lobe bench mine --skill=code --tasks=8          # replay your last 8 finished ta
 lobe bench mine --models=qwen3-14b,devstral-small-2 --apply
 ```
 
+In a project with no finished tasks yet (or with `--practice`), it uses Lobe's five built-in practice tasks instead: write a function, fix a bug, rename across files, parse a CSV, add a command-line flag. Each runs in a fresh folder with that model pinned and is graded by tests the model never sees. They need Python 3 installed. They're less specific to your code than your own tasks, so switch over once you have a few finished runs.
+
 Each finished task is replayed from the commit it started on, once per model, with that model pinned and your checks run. Scores: 100 for passing first try, 60 for passing after fixes, 0 otherwise. When the task built a UI, half of each task's score is the vision model's look score, so UI routing favours models whose pages you'd keep. `--apply` (or *Use these scores for routing*) saves them to `.lobe/scores.json`, so routing follows how models do on your repo, not on public benchmarks.
 
 ### Head to head

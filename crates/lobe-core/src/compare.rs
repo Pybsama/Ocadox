@@ -55,7 +55,8 @@ pub fn agent(name: &str, custom: Option<&str>) -> Result<Agent> {
     }
 }
 
-fn py() -> &'static str {
+/// The Python command the built-in tasks are checked with.
+pub fn py() -> &'static str {
     if cfg!(windows) {
         "python"
     } else {
@@ -133,7 +134,7 @@ fn prompt(t: &Task) -> String {
     format!("{}\n\nWhen you're done, this must pass: {}", t.task, t.check)
 }
 
-async fn run_lobe(engine: &Arc<Engine>, dir: &Path, t: &Task, minutes: u64) -> Result<Value> {
+async fn run_lobe(engine: &Arc<Engine>, dir: &Path, t: &Task, minutes: u64, pins: BTreeMap<String, String>) -> Result<Value> {
     // A copy of your setup pointed at the task's folder, with your measured scores.
     let mut cfg = engine.cfg.read().unwrap().clone();
     let mine = cfg.state_dir().join("scores.json");
@@ -144,7 +145,8 @@ async fn run_lobe(engine: &Arc<Engine>, dir: &Path, t: &Task, minutes: u64) -> R
     }
     let e = Engine::new(cfg, engine.demo);
     e.start();
-    let run = e.start_run_opts(&prompt(t), RunOpts { replay: true, checks: Some(vec![t.check.clone()]), ..Default::default() })?;
+    e.refresh_availability().await;
+    let run = e.start_run_opts(&prompt(t), RunOpts { replay: true, checks: Some(vec![t.check.clone()]), pins, ..Default::default() })?;
     let deadline = Instant::now() + Duration::from_secs(minutes * 60);
     while run.receipt.lock().unwrap().is_none() || run.active() {
         if Instant::now() > deadline {
@@ -156,7 +158,7 @@ async fn run_lobe(engine: &Arc<Engine>, dir: &Path, t: &Task, minutes: u64) -> R
     // Whatever it produced, check it the same way as everyone else's.
     let _ = run.sandbox.merge().await;
     run.sandbox.discard().await;
-    Ok(json!({"state": run.state(), "tokens": receipt["tokens_in"].as_u64().unwrap_or(0) + receipt["tokens_out"].as_u64().unwrap_or(0)}))
+    Ok(json!({"state": run.state(), "fix_rounds": run.attempt.load(std::sync::atomic::Ordering::SeqCst), "error": *run.error.lock().unwrap(), "tokens": receipt["tokens_in"].as_u64().unwrap_or(0) + receipt["tokens_out"].as_u64().unwrap_or(0)}))
 }
 
 async fn run_external(command: &str, dir: &Path, t: &Task, minutes: u64) -> Value {
@@ -171,6 +173,15 @@ async fn run_external(command: &str, dir: &Path, t: &Task, minutes: u64) -> Valu
 
 /// One agent on one task, in a fresh folder. Returns the result row.
 pub async fn one(engine: &Arc<Engine>, a: &Agent, t: &Task, minutes: u64) -> Value {
+    one_with(engine, a, t, minutes, BTreeMap::new()).await
+}
+
+/// Lobe on one task with models pinned to kinds of work (for `lobe bench mine`).
+pub async fn one_pinned(engine: &Arc<Engine>, t: &Task, pins: BTreeMap<String, String>, minutes: u64) -> Value {
+    one_with(engine, &Agent { name: "lobe".into(), command: None }, t, minutes, pins).await
+}
+
+async fn one_with(engine: &Arc<Engine>, a: &Agent, t: &Task, minutes: u64, pins: BTreeMap<String, String>) -> Value {
     let dir = std::env::temp_dir().join(format!("lobe-compare-{}-{}-{:08x}", a.name, t.name, rand::random::<u32>()));
     let started = Instant::now();
     let setup = async {
@@ -185,7 +196,7 @@ pub async fn one(engine: &Arc<Engine>, a: &Agent, t: &Task, minutes: u64) -> Val
         return json!({"agent": a.name, "task": t.name, "pass": false, "error": e.to_string()});
     }
     let agent_info = match &a.command {
-        None => run_lobe(engine, &dir, t, minutes).await.unwrap_or_else(|e| json!({"error": e.to_string()})),
+        None => run_lobe(engine, &dir, t, minutes, pins).await.unwrap_or_else(|e| json!({"error": e.to_string()})),
         Some(c) => run_external(c, &dir, t, minutes).await,
     };
     let seconds = started.elapsed().as_secs_f64();

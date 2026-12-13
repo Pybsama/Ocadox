@@ -700,7 +700,8 @@ impl Engine {
                 tokio::spawn(async move {
                     me.bus.emit(json!({"type": "bench", "state": "running", "skill": skill, "models": models}));
                     let bus = me.bus.clone();
-                    let r = crate::bench::mine(&me, &skill, &models, limit, |m, i, res| {
+                    // The app's button uses the practice tasks until you have finished tasks of your own.
+                    let r = crate::bench::mine_from(&me, &skill, &models, limit, crate::bench::Source::Auto, |m, i, res| {
                         bus.emit(json!({"type": "bench", "state": "progress", "model": m, "index": i, "result": res}));
                     })
                     .await;

@@ -993,3 +993,20 @@ async fn terminal_streams_takes_input_and_stops() {
     assert!(text.contains("hi Ada"));
     assert_eq!(exit, Some(Value::Null), "stopped, so no exit code");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaderboard_uses_practice_tasks_when_there_is_no_history() {
+    if lobe_core::proc::which(lobe_core::compare::py()).is_none() {
+        return;
+    }
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    assert!(lobe_core::bench::mine(&e, "code", &["coder-24b".into()], 1, |_, _, _| {}).await.is_err(), "your own tasks only: none yet");
+    let r = lobe_core::bench::mine_from(&e, "code", &["coder-24b".into()], 1, lobe_core::bench::Source::Auto, |_, _, _| {}).await.unwrap();
+    assert_eq!(r["suite"], "practice");
+    assert_eq!(r["tasks"], 1);
+    let row = &r["models"][0];
+    assert_eq!(row["model"], "coder-24b");
+    assert_eq!(row["results"][0]["task"], "write-function");
+    assert!(row["results"][0]["score"].is_number());
+}

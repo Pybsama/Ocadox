@@ -235,9 +235,23 @@ async fn real_main() -> Result<()> {
                 Some(m) => m.split(',').map(|x| x.trim().to_string()).collect(),
                 None => lobe_core::bench::candidates(&engine, &skill, 4),
             };
-            let n = lobe_core::bench::tasks(&engine, limit).len();
-            println!("Replaying your last {n} task(s) with each of: {}. Commands not on your allowlist are refused, since nobody is watching.\n", models.join(", "));
-            let report = lobe_core::bench::mine(&engine, &skill, &models, limit, |m, i, r| {
+            let mine_n = lobe_core::bench::tasks(&engine, limit).len();
+            let source = if a.flags.contains_key("practice") {
+                lobe_core::bench::Source::Practice
+            } else {
+                lobe_core::bench::Source::Auto
+            };
+            let practice = source == lobe_core::bench::Source::Practice || mine_n == 0;
+            let n = if practice { lobe_core::compare::builtin().len().min(limit.max(1)) } else { mine_n };
+            if practice {
+                if mine_n == 0 && !a.flags.contains_key("practice") {
+                    println!("{}", color("2", "No finished tasks in this project yet, so using Lobe's built-in practice tasks."));
+                }
+                println!("Running {n} practice task(s) with each of: {}. Each starts in a fresh folder and is graded by tests the model never sees.\n", models.join(", "));
+            } else {
+                println!("Replaying your last {n} task(s) with each of: {}. Commands not on your allowlist are refused, since nobody is watching.\n", models.join(", "));
+            }
+            let report = lobe_core::bench::mine_from(&engine, &skill, &models, limit, source, |m, i, r| {
                 let mark = match r["score"].as_f64().unwrap_or(0.0) {
                     x if x >= 1.0 => color("32", "pass"),
                     x if x > 0.0 => color("33", "pass after fixes"),
@@ -279,7 +293,7 @@ async fn real_main() -> Result<()> {
         }
         "bench" => {
             if a.pos.first().map(String::as_str) != Some("import") || a.pos.len() < 2 {
-                bail!("Usage: lobe bench import <results.json|results.csv>  |  lobe bench mine [--skill=code] [--models=a,b] [--tasks=6] [--apply]  |  lobe bench share [report.json] [--send]");
+                bail!("Usage: lobe bench import <results.json|results.csv>  |  lobe bench mine [--skill=code] [--models=a,b] [--tasks=6] [--practice] [--apply]  |  lobe bench share [report.json] [--send]");
             }
             let cfg = load_cfg(&a)?;
             let r = localbench::import(Path::new(&a.pos[1]), &cfg.state_dir())?;
@@ -541,6 +555,7 @@ async fn real_main() -> Result<()> {
   lobe route [skill...]           show which model each kind of step goes to
   lobe bench import <file>        import LocalBench results as skill scores
   lobe bench mine [--apply]       replay your own past tasks to rank models on your code
+                                  (no tasks yet, or --practice: 5 built-in tasks with hidden tests)
   lobe pull [--only=a,b] [--yes]  download missing Ollama models
   lobe night [export]             run the night shift now (or just export training data)
   lobe run \"task\" [--yes]         run a task in the terminal (--review: check the plan first)
