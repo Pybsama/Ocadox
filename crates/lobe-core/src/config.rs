@@ -576,7 +576,9 @@ impl Config {
 
     pub fn load(path: &Path, workspace: Option<&str>) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {}", path.display()))?;
-        let raw: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{} isn't valid JSON", path.display()))?;
+        // Windows PowerShell and Notepad can start the file with a byte-order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let raw: serde_json::Value = serde_json::from_str(text).with_context(|| format!("{} isn't valid JSON", path.display()))?;
         Self::from_json(raw, Some(path.to_path_buf()), workspace)
     }
 
@@ -652,6 +654,16 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_config_saved_with_a_byte_order_mark_loads() {
+        let dir = std::env::temp_dir().join(format!("lobe-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("lobe.config.json");
+        std::fs::write(&p, "\u{feff}{}").unwrap();
+        assert!(super::Config::load(&p, Some(dir.to_str().unwrap())).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::plain_path;
     use std::path::PathBuf;
 

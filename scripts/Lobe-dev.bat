@@ -3,7 +3,8 @@ setlocal
 rem Lobe working on Lobe. Copy this file to your desktop and double-click it.
 rem
 rem Each time it: updates your copy of Lobe from GitHub, rebuilds the lobe
-rem command, refreshes the Lobe-dev copy Lobe edits, and opens Lobe on it.
+rem command and the desktop app, refreshes the Lobe-dev copy Lobe edits, and
+rem opens the Lobe app on it.
 rem
 rem If your copy of Lobe isn't in D:\Documents\Lobe, change the next line.
 set "LOBE=D:\Documents\Lobe"
@@ -39,9 +40,15 @@ if errorlevel 1 (
     exit /b 1
 )
 
-rem Open the desktop app on the dev copy if you have it built or installed.
+rem Build the desktop app. The first time takes several minutes; after that it's quick.
+echo Building the Lobe desktop app (the first time takes several minutes)...
+pushd "%LOBE%"
+cargo build --release -q -p lobe-app --features tauri/custom-protocol
+set "BUILT=%errorlevel%"
+popd
+
 set "APP="
-if exist "%LOBE%\target\release\lobe-app.exe" set "APP=%LOBE%\target\release\lobe-app.exe"
+if "%BUILT%"=="0" if exist "%LOBE%\target\release\lobe-app.exe" set "APP=%LOBE%\target\release\lobe-app.exe"
 if not defined APP if exist "%LOCALAPPDATA%\Lobe\Lobe.exe" set "APP=%LOCALAPPDATA%\Lobe\Lobe.exe"
 if not defined APP if exist "%ProgramFiles%\Lobe\Lobe.exe" set "APP=%ProgramFiles%\Lobe\Lobe.exe"
 if defined APP (
@@ -52,7 +59,7 @@ if defined APP (
 
 rem No desktop app: run Lobe in the browser instead.
 echo.
-echo No Lobe desktop app found, so Lobe will run in your browser.
+echo The desktop app didn't build. The errors are above. Lobe will run in your browser instead.
 echo Ctrl+click the link below to open it. Close this window to stop Lobe.
 echo.
 cd /d "%DEV%"

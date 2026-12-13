@@ -88,7 +88,7 @@ pub async fn check(engine: &Engine, run: &Run, file: &str) -> Option<String> {
     if e == "json" {
         let p = crate::tools::resolve(&root, file).ok()?;
         let text = std::fs::read_to_string(p).ok()?;
-        return serde_json::from_str::<serde_json::Value>(&text).err().map(|err| format!("{file} isn't valid JSON: {err}"));
+        return serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).err().map(|err| format!("{file} isn't valid JSON: {err}"));
     }
     let mut cmds: Vec<String> = vec![];
     match spec.commands.get(&e) {

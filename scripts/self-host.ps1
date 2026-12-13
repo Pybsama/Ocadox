@@ -52,7 +52,9 @@ try {
     } else {
         $cfg | Add-Member -NotePropertyName checker -NotePropertyValue $checker
     }
-    $cfg | ConvertTo-Json -Depth 32 | Set-Content "lobe.config.json" -Encoding utf8
+    # Write UTF-8 without a byte-order mark (Set-Content -Encoding utf8 adds one in Windows PowerShell).
+    $json = $cfg | ConvertTo-Json -Depth 32
+    [IO.File]::WriteAllText((Join-Path (Get-Location) "lobe.config.json"), $json, (New-Object Text.UTF8Encoding $false))
     Write-Host ""
     Write-Host "Ready. Lobe works on: $Dev"
     Write-Host "Checks after each attempt: cargo check -p lobe-core, cargo test -p lobe-core --lib"
