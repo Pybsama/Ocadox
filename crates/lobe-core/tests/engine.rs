@@ -1094,6 +1094,17 @@ async fn real_results_correct_the_estimates_fairly() {
     assert!(r < 30.0 && r < coder["score"].as_f64().unwrap(), "{reasoner} vs {coder}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn models_that_cant_make_tool_calls_lose_to_ones_that_can() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"routing": "learned"})), true);
+    e.refresh_availability().await;
+    assert_eq!(e.router.ranked("code")[0].0, "coder-24b");
+    let state = e.cfg.read().unwrap().state_dir();
+    std::fs::write(state.join("doctor.json"), json!({"models": [{"model": "coder-24b", "tool_calls": "broken", "native_tools": "unreliable"}]}).to_string()).unwrap();
+    assert_eq!(e.router.ranked("code")[0].0, "reasoner-14b");
+}
+
 #[test]
 fn read_only_commands_need_no_approval() {
     use lobe_core::sandbox::read_only;

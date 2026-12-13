@@ -25,6 +25,9 @@ use std::sync::Arc;
 const PRIOR_WEIGHT: f64 = 4.0;
 /// Points subtracted per unit of expected load time.
 const SWAP_PENALTY: f64 = 1.5;
+/// Points subtracted from a model whose tool calls failed the model check
+/// (`lobe doctor`): agents work through tools, so any working model should win.
+const BROKEN_TOOLS_PENALTY: f64 = 50.0;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Candidate {
@@ -193,8 +196,16 @@ impl Router {
         serde_json::Value::Object(o)
     }
 
+    /// Models whose tool calls the last model check found unusable.
+    fn broken_tools(&self) -> std::collections::HashSet<String> {
+        let p = self.cfg.read().unwrap().state_dir().join("doctor.json");
+        let v: serde_json::Value = std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        v["models"].as_array().into_iter().flatten().filter(|r| r["tool_calls"] == "broken" && r["native_tools"] != "works").filter_map(|r| r["model"].as_str().map(String::from)).collect()
+    }
+
     fn candidates(&self, skill: &str, mode: &str) -> Vec<Cand> {
         let models = self.cfg.read().unwrap().models.clone();
+        let broken = self.broken_tools();
         let k = if mode == "learned" { self.calibration(skill, &models) } else { 1.0 };
         let mut out = vec![];
         for m in &models {
@@ -213,6 +224,10 @@ impl Router {
                     continue;
                 }
                 let (mut score, mut note) = self.blend(&m.id, skill, base, k, mode);
+                if broken.contains(&m.id) {
+                    score -= BROKEN_TOOLS_PENALTY;
+                    note.push_str(", tool calls failed the model check");
+                }
                 let swap = self.scheduler.swap_cost(&m.id);
                 score -= swap * SWAP_PENALTY;
                 if swap > 0.0 {

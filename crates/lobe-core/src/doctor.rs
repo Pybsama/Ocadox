@@ -38,6 +38,24 @@ pub fn known_issues(name: &str) -> Option<&'static str> {
     None
 }
 
+fn short_ctx(ctx: u64) -> Option<String> {
+    (ctx < 16_384).then(|| format!("The config gives it {ctx} tokens of context. Agents need at least 16k, ideally 32k: the prompt, tools, files and history all share it."))
+}
+
+/// Room for the reply. Thinking models (gpt-oss, DeepSeek-R1, Qwen3 in
+/// thinking mode) reason before they answer, and that counts too: with only a
+/// couple of hundred tokens they never reach the tool call.
+const PROBE_TOKENS: u32 = 2048;
+
+/// The answer without its reasoning, closed or cut off.
+fn without_thinking(text: &str) -> String {
+    let t = regex::Regex::new(r"(?s)<think>.*?</think>").map(|re| re.replace_all(text, "").to_string()).unwrap_or_else(|_| text.to_string());
+    match t.find("<think>") {
+        Some(i) => t[..i].to_string(),
+        None => t,
+    }
+}
+
 fn probe_prompt() -> String {
     "[[lobe:doctor]] You are a coding agent. Reply with exactly one tool call as JSON: {\"tool\": \"<name>\", \"args\": {...}}.\nTools:\n- read_file: Read a file. args: {\"path\": \"src/main.rs\"}\n- search: Search file contents with a regular expression. args: {\"pattern\": \"fn login\", \"path\": \".\"}\n- finish: End with a summary. args: {\"summary\": \"...\"}\nReply with the JSON only.".into()
 }
@@ -102,9 +120,7 @@ pub async fn check(engine: &Arc<Engine>, id: &str) -> Value {
         problems.push(if avail == "offline" { format!("Backend {} isn't answering. Start it, then check again.", m.backend) } else { format!("{} isn't downloaded on {}.", m.model, m.backend) });
         return json!({"model": id, "name": m.model, "ok": false, "present": false, "problems": problems, "at": crate::now_secs()});
     }
-    if m.ctx < 16_384 {
-        problems.push(format!("The config gives it {} tokens of context. Agents need at least 16k, ideally 32k: the prompt, tools, files and history all share it.", m.ctx));
-    }
+    problems.extend(short_ctx(m.ctx));
     if let Err(e) = engine.scheduler.acquire(id, None).await {
         problems.push(format!("Couldn't load it: {e}"));
         return json!({"model": id, "name": m.model, "ok": false, "present": true, "problems": problems, "at": crate::now_secs()});
@@ -114,10 +130,10 @@ pub async fn check(engine: &Arc<Engine>, id: &str) -> Value {
     let mut tok_s: Option<f64> = None;
     for (i, (ask, tool, arg)) in PROBES.iter().enumerate() {
         let msgs = vec![json!({"role": "system", "content": probe_prompt()}), json!({"role": "user", "content": ask})];
-        let opts = ChatOpts { max_tokens: Some(200), temperature: Some(0.0), ..Default::default() };
+        let opts = ChatOpts { max_tokens: Some(PROBE_TOKENS), temperature: Some(0.0), ..Default::default() };
         match tokio::time::timeout(Duration::from_secs(180), backend.chat(&m, &msgs, opts)).await {
             Ok(Ok(r)) => {
-                scores.push(score_reply(&r.text, tool, arg));
+                scores.push(score_reply(&without_thinking(&r.text), tool, arg));
                 // The first call may include loading; time the second.
                 if i == 1 && r.seconds > 0.0 && r.tokens > 3 {
                     tok_s = Some((r.tokens as f64 / r.seconds * 10.0).round() / 10.0);
@@ -137,7 +153,7 @@ pub async fn check(engine: &Arc<Engine>, id: &str) -> Value {
     let native = {
         let defs = crate::tools::definitions_for(&["read", "grep"]);
         let msgs = vec![json!({"role": "system", "content": "[[lobe:doctor]] You are a coding agent. Use the tools."}), json!({"role": "user", "content": "Read the file README.md."})];
-        let opts = ChatOpts { max_tokens: Some(200), temperature: Some(0.0), tools: Some(defs), ..Default::default() };
+        let opts = ChatOpts { max_tokens: Some(PROBE_TOKENS), temperature: Some(0.0), tools: Some(defs), ..Default::default() };
         match tokio::time::timeout(Duration::from_secs(180), backend.chat(&m, &msgs, opts)).await {
             Ok(Ok(r)) if r.tool_calls.first().map(|c| c.name == "read" && c.args.to_string().contains("README.md")).unwrap_or(false) => "works",
             Ok(Ok(_)) => "unreliable",
@@ -217,8 +233,34 @@ pub async fn run(engine: &Arc<Engine>, ids: &[String], progress: impl Fn(&Value)
 }
 
 pub fn latest(engine: &Engine) -> Value {
-    let p = engine.cfg.read().unwrap().state_dir().join("doctor.json");
-    std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+    let cfg = engine.cfg.read().unwrap();
+    let p = cfg.state_dir().join("doctor.json");
+    let mut v: Value = std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    for r in v["models"].as_array_mut().into_iter().flatten() {
+        if let Some(m) = cfg.models.iter().find(|m| r["model"] == m.id.as_str()) {
+            refresh_ctx(r, m.ctx);
+        }
+    }
+    v
+}
+
+/// A saved check whose context findings no longer match the config (it was
+/// changed since): those findings are redone from the current size.
+fn refresh_ctx(r: &mut Value, ctx: u64) {
+    if r["ctx"]["config"].as_u64() == Some(ctx) || !r["problems"].is_array() {
+        return;
+    }
+    let trained = r["ctx"]["trained"].as_u64();
+    let p = r["problems"].as_array_mut().unwrap();
+    p.retain(|x| !x.as_str().is_some_and(|s| s.starts_with("The config gives it") || s.starts_with("The server runs it with") || s.starts_with("The config asks for")));
+    if let Some(s) = short_ctx(ctx) {
+        p.insert(0, json!(s));
+    }
+    if let Some(t) = trained.filter(|t| ctx > *t) {
+        p.push(json!(format!("The config asks for {ctx} tokens but the model was trained for {t}. Set ctx to {t} or less.")));
+    }
+    r["ok"] = json!(p.is_empty());
+    r["ctx"]["config"] = json!(ctx);
 }
 
 #[cfg(test)]
@@ -233,5 +275,21 @@ mod tests {
         assert_eq!(score_reply(r#"{"tool": "search", "args": {"pattern": "x"}}"#, "read_file", "README.md"), 0);
         assert!(known_issues("qwen2.5-coder:14b").is_some());
         assert!(known_issues("qwen3-coder:30b").is_none());
+        // A thinking model's reasoning isn't held against its answer.
+        let r = without_thinking("<think>The user wants the README, so I should call read_file.</think>{\"tool\": \"read_file\", \"args\": {\"path\": \"README.md\"}}");
+        assert_eq!(score_reply(&r, "read_file", "README.md"), 2);
+        assert_eq!(without_thinking("<think>still going when the tokens ran out"), "");
+    }
+
+    #[test]
+    fn context_findings_follow_the_current_config() {
+        let mut r = json!({"model": "m", "ok": false, "ctx": {"config": 8192, "trained": 262144},
+            "problems": [short_ctx(8192).unwrap(), "Some tool calls were unusable even after repair. Expect retries."]});
+        refresh_ctx(&mut r, 32_768);
+        assert_eq!(r["problems"].as_array().unwrap().len(), 1);
+        assert!(r["problems"][0].as_str().unwrap().starts_with("Some tool calls"));
+        let mut r = json!({"model": "m", "ok": false, "ctx": {"config": 8192}, "problems": [short_ctx(8192).unwrap()]});
+        refresh_ctx(&mut r, 16_384);
+        assert_eq!(r["ok"], true);
     }
 }
