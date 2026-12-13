@@ -71,5 +71,6 @@
     connect,
     on: fn => listeners.push(fn),
     hasToken: () => isDesktop || token !== '',
+    installUpdate: () => tauri.core.invoke('app_update_install'),
   };
 })();

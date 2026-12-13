@@ -745,6 +745,11 @@
       case 'check':
         activity(e.ok ? 'a-pass' : 'a-fail', `<b>Check ${e.ok ? 'passed' : 'failed'}</b> ${esc(e.command)}${e.ok ? '' : '<br>' + esc(e.output.slice(-300))}`);
         break;
+      case 'app-update':
+        $('updateBtn').hidden = false;
+        $('updateBtn').textContent = `Update to ${e.version}`;
+        $('updateBtn').title = e.notes || `You have ${e.current}.`;
+        break;
       case 'note':
         activity(e.from === 'you' ? 'a-you' : 'a-note', `<b>${e.from === 'you' ? 'You' : 'Note'}</b> ${esc(e.text)}`);
         break;
@@ -1150,6 +1155,11 @@
     $('improveBtn').addEventListener('click', () => openImprove($('improve').hidden));
     $('improveClose').addEventListener('click', () => openImprove(false));
     document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('improve').hidden) openImprove(false); });
+    $('updateBtn').addEventListener('click', async () => {
+      $('updateBtn').disabled = true;
+      $('updateBtn').textContent = 'Downloading the update…';
+      try { await Lobe.installUpdate(); } catch (err) { toast(String(err.message || err)); $('updateBtn').disabled = false; $('updateBtn').textContent = 'Try the update again'; }
+    });
     $('shareBtn').addEventListener('click', async () => {
       const r = await tryApi('benchShare');
       if (r) $('shareOut').textContent = `Saved ${r.csv} and ${r.json}.`;

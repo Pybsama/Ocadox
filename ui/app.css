@@ -482,3 +482,4 @@ table.cmp { border-collapse: collapse; width: 100%; font-size: var(--t-s); margi
 table.cmp th, table.cmp td { text-align: left; padding: 4px var(--s2); border-bottom: 1px solid var(--rule); }
 table.cmp td.ok { color: var(--hot-1); }
 table.cmp td.bad { color: var(--bone-dim); }
+.update-btn { margin-left: var(--s3); color: var(--hot-1); border-color: var(--hot-1); }

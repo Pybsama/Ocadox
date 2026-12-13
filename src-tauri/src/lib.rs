@@ -8,6 +8,10 @@
 //!   lobe-app                         uses ./lobe.config.json or ~/.config/lobe/config.json
 //!   lobe-app --demo                  simulated GPU and scripted models
 //!   lobe-app --workspace=PATH --config=FILE
+//!
+//! Updates: release builds that were signed for the updater check GitHub
+//! Releases at start and offer the new version in the header. Builds without
+//! an updater key (your own `cargo build`) skip this.
 
 use lobe_core::{engine::API, Config, Engine};
 use serde_json::Value;
@@ -16,6 +20,31 @@ use std::time::Duration;
 use tauri::{Emitter, Manager, State};
 
 struct Lobe(Arc<Engine>);
+
+/// Whether this build was made with an updater key, so updates can be checked.
+fn updates_enabled(app: &tauri::AppHandle) -> bool {
+    app.config().plugins.0.get("updater").and_then(|u| u["pubkey"].as_str()).map(|k| !k.trim().is_empty()).unwrap_or(false)
+}
+
+async fn check_for_update(app: tauri::AppHandle) {
+    use tauri_plugin_updater::UpdaterExt;
+    let Ok(updater) = app.updater() else { return };
+    if let Ok(Some(u)) = updater.check().await {
+        let notes: String = u.body.clone().unwrap_or_default().chars().take(400).collect();
+        let _ = app.emit("lobe-event", vec![serde_json::json!({"type": "app-update", "version": u.version, "current": u.current_version, "notes": notes})]);
+    }
+}
+
+#[tauri::command]
+async fn app_update_install(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    if !updates_enabled(&app) {
+        return Err("This build doesn't update itself. Download the new version from GitHub Releases.".into());
+    }
+    let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?.ok_or("You're already on the newest version.")?;
+    u.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("The update couldn't be installed: {e}"))?;
+    app.restart();
+}
 
 #[tauri::command]
 async fn lobe_call(state: State<'_, Lobe>, method: String, args: Vec<Value>) -> Result<Value, String> {
@@ -76,6 +105,15 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(move |app| {
+            if updates_enabled(app.handle()) && !demo {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    // Give the window a moment to start listening.
+                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    check_for_update(h).await;
+                });
+            }
             let engine = Engine::new(cfg, demo);
             let handle = app.handle().clone();
             let mut rx = engine.bus.subscribe();
@@ -115,7 +153,7 @@ pub fn run() {
             app.manage(Lobe(engine));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![lobe_call])
+        .invoke_handler(tauri::generate_handler![lobe_call, app_update_install])
         .run(tauri::generate_context!())
         .expect("error while running Lobe");
 }

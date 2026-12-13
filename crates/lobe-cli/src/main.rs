@@ -90,6 +90,7 @@ async fn main() {
 async fn real_main() -> Result<()> {
     let a = args();
     match a.cmd.as_str() {
+        "version" | "--version" | "-V" => println!("lobe {}", env!("CARGO_PKG_VERSION")),
         "init" => {
             let target = Path::new("lobe.config.json");
             if target.exists() && !a.flags.contains_key("force") {

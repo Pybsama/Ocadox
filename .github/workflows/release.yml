@@ -1,0 +1,146 @@
+name: Release
+# Push a tag like v0.3.0 (matching the version in Cargo.toml and
+# src-tauri/tauri.conf.json) to build installers and the `lobe` command for
+# Windows, macOS and Linux. They go into a draft release: check it, then
+# press Publish on GitHub.
+#
+# Optional repository settings (Settings > Secrets and variables > Actions):
+#   variable TAURI_UPDATER_PUBKEY, secret TAURI_SIGNING_PRIVATE_KEY
+#     (+ TAURI_SIGNING_PRIVATE_KEY_PASSWORD): lets installed apps update themselves.
+#     Make the pair with: npx @tauri-apps/cli signer generate -w ~/.tauri/lobe.key
+#   secrets APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#     APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID: signed and notarized Mac app.
+#   secrets WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD: signed Windows installer.
+# Without them the builds still work; they're just unsigned.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            args: ""
+          - os: windows-latest
+            args: ""
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
+    runs-on: ${{ matrix.os }}
+    env:
+      HAS_WIN_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Tauri system libraries
+        if: startsWith(matrix.os, 'ubuntu')
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev patchelf
+      - name: Updater settings
+        shell: bash
+        env:
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [ -n "$PUBKEY" ] && [ "$HAS_KEY" = "true" ]; then
+            printf '{"bundle":{"createUpdaterArtifacts":true},"plugins":{"updater":{"pubkey":"%s","endpoints":["https://github.com/${{ github.repository }}/releases/latest/download/latest.json"],"windows":{"installMode":"passive"}}}}' "$PUBKEY" > src-tauri/release.conf.json
+            echo "Updates on: installed apps will update themselves."
+          else
+            echo '{}' > src-tauri/release.conf.json
+            echo "No updater key set, so this release won't update itself."
+          fi
+          echo '{}' > src-tauri/sign.conf.json
+      - name: Windows signing certificate
+        if: matrix.os == 'windows-latest' && env.HAS_WIN_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          Import-PfxCertificate -FilePath cert.pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force) | Out-Null
+          $thumb = (Get-PfxData -FilePath cert.pfx -Password (ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force)).EndEntityCertificates[0].Thumbprint
+          '{"bundle":{"windows":{"certificateThumbprint":"' + $thumb + '","digestAlgorithm":"sha256","timestampUrl":"http://timestamp.digicert.com"}}}' | Set-Content src-tauri/sign.conf.json
+          Remove-Item cert.pfx
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tauriScript: npx --yes @tauri-apps/cli@^2
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseName: Lobe ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseBody: |
+            Download the app for your system below. The `lobe-*` archives are the command-line tool alone.
+
+            One-line install of the `lobe` command:
+            - macOS and Linux: `curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh`
+            - Windows (PowerShell): `irm https://raw.githubusercontent.com/${{ github.repository }}/main/install.ps1 | iex`
+          releaseDraft: true
+          args: ${{ matrix.args }} --config src-tauri/release.conf.json --config src-tauri/sign.conf.json
+
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.target }}" }
+      - name: Build lobe
+        run: cargo build --release -p lobe-cli --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          mkdir dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/${{ matrix.target }}/release/lobe.exe dist/
+            (cd dist && 7z a ../lobe-${{ matrix.target }}.zip lobe.exe >/dev/null)
+          else
+            cp target/${{ matrix.target }}/release/lobe dist/
+            tar -C dist -czf lobe-${{ matrix.target }}.tar.gz lobe
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lobe-${{ matrix.target }}
+          path: lobe-${{ matrix.target }}.*
+
+  cli-upload:
+    needs: [cli, app]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Checksums
+        run: cd dist && sha256sum lobe-* > SHA256SUMS && cat SHA256SUMS
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
+          if [ -z "$tag" ]; then tag=$(gh release list -R ${{ github.repository }} -L 1 --json tagName -q '.[0].tagName'); fi
+          gh release upload "$tag" dist/* --clobber -R ${{ github.repository }}
