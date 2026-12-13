@@ -553,6 +553,12 @@ Models are always local. Offline mode covers everything else: turn it on in Limi
 
 When a plan has steps that don't depend on each other, use different models, touch different files, and fit in VRAM together (on one GPU or across machines), Lobe runs them at the same time, each in its own copy of the worktree, and folds the results back in as they finish. If two steps clash after all, the later one simply goes again on the updated code. Set `parallel_steps` (default 2) and `governor.max_concurrency` to control it.
 
+## Working on Lobe with Lobe
+
+Lobe can work on its own code. Run `scripts\self-host.ps1` (Windows) or `sh scripts/self-host.sh` (macOS, Linux) from your copy of the repository: it makes a second copy next to it (`Lobe-dev`) for Lobe to edit, reuses your model setup, and sets quick checks (`cargo check` and the engine's unit tests) so each attempt is checked in seconds rather than minutes. Lobe never edits the folder the app you're running was built from. When you like its changes, pull them into your main copy with `git pull ../Lobe-dev main`.
+
+`AGENTS.md` tells agents how the code is laid out and what the rules are, and the `lobe-dev` skill (in `.agents/skills/`) has step-by-step recipes for the usual changes. Small, specific tasks work best, like an item from `docs/good-first-issues.md`.
+
 ## Reporting a problem
 
 `lobe report` writes one file with your Lobe and OS version, hardware, backends and whether they answer, each model's availability and fit, how each model's steps have gone, errors from recent runs, and your config with keys and tokens removed. Your task text and code are left out (`--tasks` adds the task text). Attach it to a [bug report](https://github.com/kennethyork/Lobe/issues/new/choose).
