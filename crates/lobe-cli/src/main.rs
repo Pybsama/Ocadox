@@ -408,6 +408,7 @@ async fn real_main() -> Result<()> {
             lobe_core::server::serve(engine, port, a.flags.contains_key("lan")).await?;
         }
         "run" => run(&a).await?,
+        "chat" => chat(&a).await?,
         "ask" => {
             let mut a = a;
             a.flags.insert("mode".into(), "ask".into());
@@ -660,6 +661,8 @@ async fn real_main() -> Result<()> {
                                   --attempts=N: try the whole task N times; your tests pick
                                   --agent=name: one of your custom agents (or start with @name)
                                   --scope=src/ui: only change files in that folder (comma-separate several)
+  lobe chat [--scope=dir] [--yes]  keep working in the terminal: each message continues the last task
+                                  (/diff, /merge, /discard, /new, /ask, /help, /quit)
   lobe ask \"question\"             answer a question about the project, change nothing
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
   lobe issue <n> [--pr]           work on a GitHub issue; --pr opens a pull request when it's done
@@ -713,7 +716,145 @@ async fn run(a: &Args) -> Result<()> {
     }
     let run_id = started.id.clone();
 
-    let final_state = loop {
+    let final_state = watch(&engine, &mut rx, &run_id, yes).await;
+
+    let runs = engine.runs.lock().unwrap().clone();
+    if let Some(r) = runs.iter().find(|r| r.id == run_id) {
+        if final_state == "done" && a.flags.contains_key("pr") && r.mode == "build" {
+            match lobe_core::github::open_pr(&engine, r).await {
+                Ok(v) => println!("\nOpened a pull request: {}", v["url"].as_str().unwrap_or("")),
+                Err(e) => println!("\n{}", color("31", &format!("Couldn't open a pull request: {e}"))),
+            }
+        } else if final_state == "done" && a.flags.contains_key("post") && r.source.as_deref().map(|s| s.starts_with("pr #")).unwrap_or(false) {
+            match lobe_core::github::post_review(&engine, r).await {
+                Ok(_) => println!("\nPosted the review on the pull request."),
+                Err(e) => println!("\n{}", color("31", &format!("Couldn't post the review: {e}"))),
+            }
+        } else if let Some(b) = r.sandbox.branch().filter(|_| r.sandbox.is_worktree() && r.mode == "build") {
+            println!("\nChanges are on branch {b}. Review with `git diff HEAD...{b}`, merge with `git merge --squash {b}`, or rerun with --pr to open a pull request.");
+        }
+    }
+    if final_state != "done" {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Read one line from the terminal (None at the end of input).
+async fn read_line(prompt: &str) -> Option<String> {
+    use std::io::Write;
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    tokio::task::spawn_blocking(|| {
+        let mut l = String::new();
+        match std::io::stdin().read_line(&mut l) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(l.trim().to_string()),
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+const CHAT_HELP: &str = "Type a task to start. When it's done, what you type next continues it, with its changes in place.
+  /diff      show the changes so far
+  /merge     keep them: merge into your project
+  /discard   throw them away
+  /new       start a fresh task (the current changes stay on their branch)
+  /ask ...   ask a question about the project; nothing is changed
+  /quit      leave (unmerged changes stay on their branch)";
+
+/// An ongoing session in the terminal, like `lobe run` that keeps going:
+/// each message continues the last task until you merge, discard or start anew.
+async fn chat(a: &Args) -> Result<()> {
+    let cfg = load_cfg(a)?;
+    let ws = cfg.workspace.clone();
+    let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+    let yes = a.flags.contains_key("yes");
+    let mut rx = engine.bus.subscribe();
+    engine.start();
+    println!("{}", color("1", &format!("Lobe chat in {ws}")));
+    println!("{}", color("2", CHAT_HELP));
+    let mut current: Option<std::sync::Arc<lobe_core::run::Run>> = None;
+    loop {
+        let Some(line) = read_line(&color("36", "\n> ")).await else { break };
+        let (cmd, rest) = line.split_once(' ').map(|(c, r)| (c, r.trim())).unwrap_or((line.as_str(), ""));
+        let id = current.as_ref().map(|r| serde_json::json!(r.id));
+        match cmd {
+            "" => continue,
+            "/quit" | "/exit" | "/q" => break,
+            "/help" | "/?" => println!("{CHAT_HELP}"),
+            "/diff" | "/merge" | "/discard" if id.is_none() => println!("Nothing yet: type a task first."),
+            "/diff" => {
+                let d = engine.call("diff", vec![id.unwrap()]).await?;
+                let text = d["diff"].as_str().unwrap_or("");
+                println!("{}", if text.trim().is_empty() { "No changes yet." } else { text });
+            }
+            "/merge" => {
+                let r = engine.call("merge", vec![id.unwrap()]).await?;
+                println!("{}", if r["ok"] == true { color("32", r["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("Merged.")) } else { color("31", &format!("Couldn't merge: {}", r["message"].as_str().unwrap_or(""))) });
+                if r["ok"] == true {
+                    current = None;
+                }
+            }
+            "/discard" => {
+                engine.call("discard", vec![id.unwrap()]).await?;
+                println!("Discarded. The next message starts a new task.");
+                current = None;
+            }
+            "/new" => {
+                if let Some(b) = current.as_ref().and_then(|r| r.sandbox.branch()) {
+                    println!("{}", color("2", &format!("The last changes stay on branch {b}.")));
+                }
+                current = None;
+                println!("The next message starts a new task.");
+            }
+            "/ask" if rest.is_empty() => println!("Ask what? For example: /ask where is the login handled?"),
+            _ if cmd.starts_with('/') && cmd != "/ask" => println!("No command {cmd}. Type /help for the list."),
+            _ => {
+                let ask = cmd == "/ask";
+                let text = if ask { rest } else { line.as_str() };
+                let started = match (&current, ask) {
+                    (Some(prev), false) => engine.follow_up(prev, text).await,
+                    _ => engine.start_run_opts(
+                        text,
+                        lobe_core::engine::RunOpts {
+                            mode: ask.then(|| "ask".to_string()),
+                            agent: a.flags.get("agent").cloned(),
+                            attempts: a.flags.get("attempts").and_then(|n| n.parse().ok()),
+                            scope: a.flags.get("scope").map(|s| vec![s.clone()]),
+                            ..Default::default()
+                        },
+                    ),
+                };
+                let run = match started {
+                    Ok(r) => r,
+                    Err(e) => {
+                        println!("{}", color("31", &e.to_string()));
+                        continue;
+                    }
+                };
+                let state = watch(&engine, &mut rx, &run.id, yes).await;
+                if !ask {
+                    if state == "done" {
+                        println!("{}", color("2", "Keep going with another message, or /diff, /merge, /discard."));
+                    }
+                    current = Some(run);
+                }
+            }
+        }
+    }
+    if let Some(b) = current.as_ref().filter(|r| r.state() != "merged").and_then(|r| r.sandbox.branch()) {
+        println!("Your changes weren't merged; they're on branch {b}.");
+    }
+    Ok(())
+}
+
+/// Print a run's events as they happen, ask about commands and plans, and
+/// return how it ended: done, failed or stopped.
+async fn watch(engine: &std::sync::Arc<Engine>, rx: &mut tokio::sync::broadcast::Receiver<serde_json::Value>, run_id: &str, yes: bool) -> String {
+loop {
         let e = match rx.recv().await {
             Ok(e) => e,
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -733,6 +874,7 @@ async fn run(a: &Args) -> Result<()> {
                 let args: String = e["args"].to_string().chars().take(90).collect();
                 println!("{}{}{}", color("36", &format!("  · {} ", s("tool"))), color("2", &args), if e["ok"].as_bool().unwrap_or(true) { String::new() } else { color("31", " failed") });
             }
+            "spill" => println!("{}", color("33", &format!("  ! {}", s("text")))),
             "repair" => println!("{}", color("33", &format!("  ↺ {} from {}: {}", if e["fixed"].as_bool().unwrap_or(false) { "fixed a bad reply" } else { "asked to retry" }, s("model"), s("error")))),
             "model" => println!("{}", color("2", &format!("  [{} {}{}]", s("id"), s("state"), e["gb"].as_f64().map(|g| format!(" {g:.1} GB")).unwrap_or_default()))),
             "check" => println!("{}{}", if e["ok"].as_bool().unwrap_or(false) { color("32", "  check passed: ") } else { color("31", "  check failed: ") }, s("command")),
@@ -832,28 +974,7 @@ async fn run(a: &Args) -> Result<()> {
             "log" if s("level") != "info" => println!("{}", color("33", &format!("  {}: {}", s("level"), s("text")))),
             _ => {}
         }
-    };
-
-    let runs = engine.runs.lock().unwrap().clone();
-    if let Some(r) = runs.iter().find(|r| r.id == run_id) {
-        if final_state == "done" && a.flags.contains_key("pr") && r.mode == "build" {
-            match lobe_core::github::open_pr(&engine, r).await {
-                Ok(v) => println!("\nOpened a pull request: {}", v["url"].as_str().unwrap_or("")),
-                Err(e) => println!("\n{}", color("31", &format!("Couldn't open a pull request: {e}"))),
-            }
-        } else if final_state == "done" && a.flags.contains_key("post") && r.source.as_deref().map(|s| s.starts_with("pr #")).unwrap_or(false) {
-            match lobe_core::github::post_review(&engine, r).await {
-                Ok(_) => println!("\nPosted the review on the pull request."),
-                Err(e) => println!("\n{}", color("31", &format!("Couldn't post the review: {e}"))),
-            }
-        } else if let Some(b) = r.sandbox.branch().filter(|_| r.sandbox.is_worktree() && r.mode == "build") {
-            println!("\nChanges are on branch {b}. Review with `git diff HEAD...{b}`, merge with `git merge --squash {b}`, or rerun with --pr to open a pull request.");
-        }
     }
-    if final_state != "done" {
-        std::process::exit(1);
-    }
-    Ok(())
 }
 
 /// Download enabled Ollama models that aren't on disk yet, through Ollama's /api/pull.

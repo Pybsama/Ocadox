@@ -211,9 +211,17 @@ Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, o
 
 Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
 
-### Limit a task to a folder
+### Chat in the terminal
+
+`lobe chat` keeps a session going in the terminal, the way Claude Code and OpenCode work. Type a task. You see it work, and approve commands as they come up. When it's done, whatever you type next continues the same task, with its changes in place. `/diff` shows the changes so far, `/merge` keeps them, `/discard` throws them away, `/new` starts a fresh task, and `/ask` asks a question without changing anything. `--scope`, `--agent` and `--attempts` work as they do for `lobe run`, and follow-ups keep the same folder and agent.
+
+## Limit a task to a folder
 
 Type a folder in the *Folder* box by the task (or `lobe run "..." --scope=src/ui`) and the task can only change files inside it. Agents can still read the whole project, because they often need context from elsewhere. Writes and edits outside the folder are refused, with a message telling the model why. Shell commands start in the folder, and anything a command changes outside it is undone straight away. A final check before you review undoes anything else that slipped through. Your own uncommitted changes outside the folder are never touched. Separate several folders with commas. `"scope": ["src/ui"]` in the config sets a default for every task.
+
+## When a model doesn't fit in the GPU
+
+When a model and its context don't fit in GPU memory, Ollama quietly runs part of it on the CPU, which makes it several times slower. Lobe checks Ollama every 30 seconds. When a model spills, it warns you once (in the app and the terminal) and shows the share on the CPU on the Models page until it's fixed. Give that model less context, or close other programs using the GPU.
 
 ## Only models that can use tools
 

@@ -1168,6 +1168,11 @@ async fn a_task_limited_to_a_folder_only_changes_that_folder() {
     assert!(r.join("app/here.txt").exists(), "the command ran in app/");
     assert!(!r.join("lib/stray.txt").exists());
     assert_eq!(std::fs::read_to_string(r.join("README.md")).unwrap(), "hi\n");
+
+    // A follow-up stays in the same folder.
+    let next = e.follow_up(&run, "now add a goodbye too").await.unwrap();
+    assert_eq!(next.scope, vec!["app"]);
+    wait_done(&next).await;
 }
 
 #[test]

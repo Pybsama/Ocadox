@@ -93,6 +93,9 @@ pub struct Engine {
     pub monitor: Arc<Monitor>,
     /// Models whose server said they can't take native tool calls; they get text mode.
     pub no_native_tools: Mutex<std::collections::HashSet<String>>,
+    /// Share of each loaded model that Ollama runs on the CPU (it didn't all
+    /// fit in the GPU), which makes it several times slower. Only spilled ones.
+    pub on_cpu: RwLock<HashMap<String, f64>>,
     pub governor: Arc<Governor>,
     pub scheduler: Arc<Scheduler>,
     pub router: Router,
@@ -148,6 +151,7 @@ impl Engine {
             demo,
             monitor,
             no_native_tools: Mutex::new(Default::default()),
+            on_cpu: RwLock::new(HashMap::new()),
             governor,
             scheduler,
             router,
@@ -267,6 +271,29 @@ impl Engine {
         cfg.upgrade_old_contexts();
     }
 
+    /// Ask Ollama how much of each loaded model is on the GPU. A model that
+    /// didn't fit is partly run on the CPU, quietly and much slower: say so
+    /// once when it starts, and keep it on the Models page while it lasts.
+    async fn check_spill(&self, models: &[crate::config::ModelSpec]) {
+        let backends: Vec<_> = self.cfg.read().unwrap().backends.iter().filter(|b| b.kind == "ollama").cloned().collect();
+        let Ok(http) = reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build() else { return };
+        let mut now = HashMap::new();
+        for b in backends {
+            let Ok(r) = http.get(format!("{}/api/ps", b.url.trim_end_matches('/'))).send().await else { continue };
+            let Ok(j) = r.json::<Value>().await else { continue };
+            for (id, share) in spilled(&j, models.iter().filter(|m| m.backend == b.id)) {
+                now.insert(id, share);
+            }
+        }
+        let before = std::mem::replace(&mut *self.on_cpu.write().unwrap(), now.clone());
+        for (id, share) in now {
+            if !before.contains_key(&id) {
+                self.bus.emit(json!({"type": "spill", "model": id, "cpu": share,
+                    "text": format!("{id} didn't fit in the GPU: {}% of it runs on the CPU, which makes it several times slower. Give it less context, or close other programs using the GPU.", (share * 100.0).round())}));
+            }
+        }
+    }
+
     pub async fn refresh_availability(&self) -> HashMap<String, String> {
         let mut listed: HashMap<String, Result<Vec<String>, String>> = HashMap::new();
         for (id, b) in self.scheduler.backends() {
@@ -292,6 +319,7 @@ impl Engine {
             next.insert(m.id.clone(), s.to_string());
         }
         self.learn_from_ollama(&models, &mut next).await;
+        self.check_spill(&models).await;
         let changed = *self.availability.read().unwrap() != next;
         if changed {
             *self.availability.write().unwrap() = next.clone();
@@ -960,7 +988,16 @@ impl Engine {
         }
         let head = prev.sandbox.head().await;
         let task = format!("{text}\n\n(This follows up an earlier task in the same session: \"{}\". Its changes are already in place.)", prev.task.lines().next().unwrap_or(""));
-        let opts = RunOpts { base: head.clone(), keep_base: if head.is_some() { prev.sandbox.base() } else { None }, source: Some("follow-up".into()), ..Default::default() };
+        // Same kind of task as before: its folder scope, agent and style carry over.
+        let opts = RunOpts {
+            base: head.clone(),
+            keep_base: if head.is_some() { prev.sandbox.base() } else { None },
+            source: Some("follow-up".into()),
+            scope: (!prev.scope.is_empty()).then(|| prev.scope.clone()),
+            agent: prev.agent.clone(),
+            style: Some(prev.style.clone()),
+            ..Default::default()
+        };
         let run = self.start_run_opts(&task, opts)?;
         // The new branch already holds the old one's commits once it exists.
         let me = self.clone();
@@ -1158,6 +1195,7 @@ impl Engine {
                     "adapter": resident.get(&m.id).and_then(|r| r.adapter.clone()),
                     "history": self.history.for_model(&m.id),
                     "scores": self.router.scores_for(m, &cfg.models, &cfg.routing),
+                    "on_cpu": self.on_cpu.read().unwrap().get(&m.id),
                 })
             })
             .collect();
@@ -1389,5 +1427,42 @@ fn scope_arg(v: &Value) -> Option<Vec<String>> {
         Value::Array(a) => Some(a.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
         Value::String(s) if !s.trim().is_empty() => Some(vec![s.clone()]),
         _ => None,
+    }
+}
+
+/// From Ollama's /api/ps: (model id, share on the CPU) for loaded models with
+/// more than 2% outside the GPU.
+fn spilled<'a>(ps: &Value, models: impl Iterator<Item = &'a crate::config::ModelSpec>) -> Vec<(String, f64)> {
+    let models: Vec<&crate::config::ModelSpec> = models.collect();
+    let bare = |n: &str| n.strip_suffix(":latest").unwrap_or(n).to_string();
+    let mut out = vec![];
+    for e in ps["models"].as_array().into_iter().flatten() {
+        let (size, vram) = (e["size"].as_f64().unwrap_or(0.0), e["size_vram"].as_f64().unwrap_or(0.0));
+        if size <= 0.0 {
+            continue;
+        }
+        let share = 1.0 - vram / size;
+        if share <= 0.02 {
+            continue;
+        }
+        let names = [bare(e["name"].as_str().unwrap_or("")), bare(e["model"].as_str().unwrap_or(""))];
+        if let Some(m) = models.iter().find(|m| names.contains(&bare(&m.model))) {
+            out.push((m.id.clone(), (share * 100.0).round() / 100.0));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod spill_tests {
+    #[test]
+    fn finds_models_running_partly_on_the_cpu() {
+        let m = |id: &str, model: &str| -> crate::config::ModelSpec { serde_json::from_value(serde_json::json!({"id": id, "backend": "ollama", "model": model})).unwrap() };
+        let models = [m("big", "qwen3.6:27b"), m("small", "lfm3:1.7b")];
+        let ps = serde_json::json!({"models": [
+            {"name": "qwen3.6:27b", "size": 22_000_000_000u64, "size_vram": 18_700_000_000u64},
+            {"name": "lfm3:1.7b", "size": 2_000_000_000u64, "size_vram": 2_000_000_000u64}
+        ]});
+        assert_eq!(super::spilled(&ps, models.iter()), vec![("big".to_string(), 0.15)]);
     }
 }
