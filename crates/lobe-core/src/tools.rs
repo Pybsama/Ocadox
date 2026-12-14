@@ -108,6 +108,24 @@ const BUILTIN: &[Def] = &[
         example: r##"{"actions": [{"open": "index.html"}, {"click": "#start"}, {"text": "main"}]}"##,
     },
     Def {
+        name: "make_image",
+        description: "Make an image with a local image model and save it in the project: sprites, textures, icons, backgrounds, illustrations, marketing art. Describe exactly what should be in it (subject, style, colors, background). quality \"fast\" takes seconds; \"quality\" is slower and better, and better with text in the picture.",
+        params: || obj(json!({"prompt": {"type": "string", "description": "What the image shows, in detail"}, "path": {"type": "string", "description": "Where to save it: .png, .jpg or .webp"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "quality": {"type": "string", "enum": ["fast", "quality"]}}), &["prompt", "path"]),
+        example: r#"{"prompt": "pixel art gold coin with a star, transparent background, game sprite", "path": "assets/coin.png", "width": 512, "height": 512}"#,
+    },
+    Def {
+        name: "make_video",
+        description: "Make a short video clip with a local video model and save it in the project: animated backgrounds, trailers, effects. Takes minutes. Describe the scene and the motion.",
+        params: || obj(json!({"prompt": {"type": "string", "description": "The scene and what moves"}, "path": {"type": "string", "description": "Where to save it: .webm, .webp or .avi"}, "seconds": {"type": "number", "description": "1 to 10, default 2"}, "quality": {"type": "string", "enum": ["fast", "quality"]}}), &["prompt", "path"]),
+        example: r#"{"prompt": "slow camera pan over a misty pixel-art forest at dawn", "path": "assets/intro.webm", "seconds": 3}"#,
+    },
+    Def {
+        name: "see",
+        description: "Look at an image or video in the project (a screenshot, a mockup, a sprite you made, a recording of a bug) and get an answer to a question about it from a vision model.",
+        params: || obj(json!({"path": {"type": "string"}, "question": {"type": "string", "description": "What you want to know about it"}}), &["path", "question"]),
+        example: r#"{"path": "assets/coin.png", "question": "Is the background transparent, and does it read as a coin at small size?"}"#,
+    },
+    Def {
         name: "note",
         description: "Leave a note on the shared task board for other steps and teammates.",
         params: || obj(json!({"text": {"type": "string"}}), &["text"]),
@@ -276,6 +294,28 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
         }
         "find_code" => Ok(crate::search::find_text(engine, &root, &s("query")).await),
         "subagent" => Box::pin(crate::helpers::ask(engine, run, caller, args)).await.map_err(|e| e.to_string()),
+        "make_image" | "make_video" => match resolve(&root, &s("path")) {
+            Err(e) => Err(e),
+            // A folder-scoped task saves only inside its folder.
+            Ok(out) if !crate::folders::allows(&run.scope, &rel_of(&root, &out.to_string_lossy())) => Err(crate::folders::refusal(&run.scope, &s("path"))),
+            Ok(out) => {
+                let num = |k: &str| args.get(k).and_then(Value::as_f64);
+                let ask = crate::media::Ask {
+                    prompt: s("prompt"),
+                    quality: Some(s("quality")).filter(|q| q == "fast" || q == "quality"),
+                    width: num("width").map(|w| w as u32),
+                    height: num("height").map(|h| h as u32),
+                    seconds: num("seconds"),
+                    seed: None,
+                };
+                let kind = if tool == "make_image" { "image" } else { "video" };
+                crate::media::make(engine, &run.id, caller, kind, &ask, &out).await.map_err(|e| e.to_string())
+            }
+        },
+        "see" => match resolve(&root, &s("path")) {
+            Err(e) => Err(e),
+            Ok(p) => crate::media::see(engine, run, caller, &p, &s("question")).await.map_err(|e| e.to_string()),
+        },
         "todowrite" => Ok(todowrite(engine, run, args)),
         "skill" => {
             let r = crate::skills::load(engine, &s("name"), &s("file")).map_err(|e| e.to_string());

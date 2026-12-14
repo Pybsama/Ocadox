@@ -211,7 +211,20 @@ Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, o
 
 Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
 
-### Quiet mode
+### Images and video
+
+Agents can make images and short videos during tasks (sprites, textures, icons, backgrounds, marketing art, trailers) and look at images and videos you give them, such as a mockup or a screen recording of a bug. Everything runs on your computer. Lobe downloads [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) and the models once, into `~/.lobe/media`, and unloads the language models while it generates, since the two don't share a GPU.
+
+| Setting | Model | Download | Good for |
+|---|---|---|---|
+| Fast images | Flux.1 schnell (8-bit) | about 18 GB | Assets while agents work: seconds per image |
+| Quality images | Qwen-Image (6-bit) | about 25 GB | Marketing: better detail and text in the picture |
+| Fast video | Wan 2.1 1.3B | about 9 GB | Short 480p clips, placeholders |
+| Quality video | Wan 2.2 5B | about 17 GB | 720p clips; several minutes each |
+
+All of them are Apache 2.0, so what you make can be used commercially. Set them up in Improve > Images and video, or with `lobe media setup fast-image,fast-video` (or `all`). Agents get three tools: `make_image` and `make_video` (saved into the project, inside the task's folder if it has one) and `see`, which needs a vision model and, for videos, ffmpeg. You can also make one yourself: `lobe media image "launch poster for my game, bold title text" poster.png --quality`. Videos are saved as `.webm`, `.webp` or `.avi`, not `.mp4`.
+
+## Quiet mode
 
 Tick *Quiet* by the task (or `lobe run "..." --quiet`, `lobe chat --quiet`, or `"quiet": true` in the config) and the task works to the end without asking you anything. Commands that would need your approval are skipped, the agent is told to find another way, and they're listed at the end so you can run any of them yourself. While it works, there's no step-by-step activity and no popups. When it's done, you get one summary: how it ended, what changed, whether the checks passed, and what was skipped.
 

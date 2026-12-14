@@ -150,7 +150,7 @@ pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &M
 }
 
 /// Tools a subagent may use: they only look.
-const READ_ONLY: &[&str] = &["read", "glob", "grep", "lookup", "find_code", "docs", "skill"];
+const READ_ONLY: &[&str] = &["read", "glob", "grep", "lookup", "find_code", "docs", "skill", "see"];
 const HELPER_TURNS: usize = 8;
 
 /// The helper's loop: tool calls (only the allowed ones) until it answers in words.

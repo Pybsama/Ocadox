@@ -160,6 +160,7 @@ async fn real_main() -> Result<()> {
                 println!("{}", color("2", "That's part of the benchmark. Only a full run (all 6 languages, no --limit) compares directly with the published scores."));
             }
         }
+        "media" => media(&a).await?,
         "skills" => {
             let cfg = load_cfg(&a)?;
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
@@ -662,6 +663,7 @@ async fn real_main() -> Result<()> {
                                   --agent=name: one of your custom agents (or start with @name)
                                   --scope=src/ui: only change files in that folder (comma-separate several)
                                   --quiet: don't ask anything, show only the result
+  lobe media [setup|image|video]  local images and video: what's set up, download models, make one
   lobe chat [--scope=dir] [--quiet] keep working in the terminal: each message continues the last task
                                   (/diff, /merge, /discard, /new, /ask, /help, /quit)
   lobe ask \"question\"             answer a question about the project, change nothing
@@ -1022,6 +1024,73 @@ async fn watch(engine: &std::sync::Arc<Engine>, rx: &mut tokio::sync::broadcast:
             _ => {}
         }
     }
+}
+
+/// `lobe media`: what's set up, downloading models, and making images or
+/// videos straight from the terminal (handy for marketing art).
+async fn media(a: &Args) -> Result<()> {
+    let cfg = load_cfg(a)?;
+    let engine = Engine::new(cfg, false);
+    let sub = a.pos.first().map(String::as_str).unwrap_or("");
+    match sub {
+        "" | "status" => {
+            let st = lobe_core::media::status(&engine);
+            println!("Images and video, in {}", st["dir"].as_str().unwrap_or(""));
+            for p in st["presets"].as_array().into_iter().flatten() {
+                let ready = p["installed"] == true;
+                println!(
+                    "  {} {:<14} {}{}",
+                    if ready { color("32", "✓") } else { color("2", "·") },
+                    p["id"].as_str().unwrap_or(""),
+                    p["label"].as_str().unwrap_or(""),
+                    if ready { String::new() } else { color("2", &format!("  ({} GB to download)", p["to_download_gb"])) }
+                );
+            }
+            println!("  Agents use: {} images, {} video.", st["image_quality"].as_str().unwrap_or(""), st["video_quality"].as_str().unwrap_or(""));
+            if st["ffmpeg"] != true {
+                println!("{}", color("2", "  Watching videos needs ffmpeg (Windows: winget install Gyan.FFmpeg)."));
+            }
+            println!("{}", color("2", "Set up: lobe media setup fast-image,fast-video (or all). Make one: lobe media image \"prompt\" out.png [--quality]"));
+        }
+        "setup" => {
+            let which = a.pos.get(1).cloned().unwrap_or_else(|| "fast-image,fast-video".into());
+            let ids: Vec<String> = if which == "all" { lobe_core::media::PRESETS.iter().map(|p| p.id.to_string()).collect() } else { which.split(',').map(|s| s.trim().to_string()).collect() };
+            let mut rx = engine.bus.subscribe();
+            let show = tokio::spawn(async move {
+                while let Ok(e) = rx.recv().await {
+                    if e["type"] == "media" && e["state"] == "download" {
+                        let (done, total) = (e["done"].as_f64().unwrap_or(0.0), e["total"].as_f64().unwrap_or(0.0));
+                        println!("  {} {:.1} / {:.1} GB", e["file"].as_str().unwrap_or(""), done / 1e9, total / 1e9);
+                    }
+                }
+            });
+            let r = lobe_core::media::setup(&engine, &ids).await;
+            show.abort();
+            r?;
+            println!("{}", color("32", "Ready. Agents can now make images and video during tasks."));
+        }
+        "image" | "video" => {
+            let (Some(prompt), Some(out)) = (a.pos.get(1), a.pos.get(2)) else {
+                bail!("Usage: lobe media {sub} \"what it shows\" {} [--quality] [--width=N --height=N]{}", if sub == "image" { "out.png" } else { "out.webm" }, if sub == "video" { " [--seconds=N]" } else { " [--seed=N]" });
+            };
+            let num = |k: &str| a.flags.get(k).and_then(|v| v.parse::<f64>().ok());
+            let ask = lobe_core::media::Ask {
+                prompt: prompt.clone(),
+                quality: Some(if a.flags.contains_key("quality") { "quality" } else { "fast" }.to_string()),
+                width: num("width").map(|w| w as u32),
+                height: num("height").map(|h| h as u32),
+                seconds: num("seconds"),
+                seed: a.flags.get("seed").and_then(|s| s.parse().ok()),
+            };
+            let path = std::env::current_dir()?.join(out);
+            if lobe_core::media::ready(&engine, sub) {
+                println!("{}", color("2", &format!("Making the {sub}. The language models are unloaded while it runs.")));
+            }
+            println!("{}", lobe_core::media::make(&engine, "cli", None, sub, &ask, &path).await?);
+        }
+        other => bail!("No `lobe media {other}`. Try: lobe media, lobe media setup, lobe media image, lobe media video."),
+    }
+    Ok(())
 }
 
 /// Download enabled Ollama models that aren't on disk yet, through Ollama's /api/pull.

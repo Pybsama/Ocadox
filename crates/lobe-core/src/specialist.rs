@@ -41,6 +41,16 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     if let Some(a) = &agent {
         specs.retain(|s| a.allows(&tools::canonical(&s.name, &serde_json::Map::new()).0));
     }
+    // Media tools only when they can work: models set up, a vision model on.
+    if !crate::media::ready(engine, "image") {
+        specs.retain(|s| s.name != "make_image");
+    }
+    if !crate::media::ready(engine, "video") {
+        specs.retain(|s| s.name != "make_video");
+    }
+    if engine.router.route("vision").is_err() {
+        specs.retain(|s| s.name != "see");
+    }
     let with_agent = |sys: String| match &agent {
         Some(a) if !a.prompt.is_empty() => format!("{sys}
 You are the {} agent. Your instructions:

@@ -359,6 +359,17 @@
     </section>
 
     <section class="imp">
+      <h3 class="sub-title">Images and video</h3>
+      <p class="hint">Agents can make images and short videos during tasks (sprites, textures, icons, marketing art, trailers) and look at images and videos you give them. Everything runs on this computer: Lobe downloads the models once. <b>Fast</b> is for assets while agents work; <b>quality</b> is slower and better, for marketing. All of these models allow commercial use.</p>
+      <ul class="agent-list" id="mediaList"></ul>
+      <div class="media-q">
+        <label>Agents make images with <select id="mediaImageQ"><option value="fast">Fast</option><option value="quality">Quality</option></select></label>
+        <label>and video with <select id="mediaVideoQ"><option value="fast">Fast</option><option value="quality">Quality</option></select></label>
+      </div>
+      <p class="hint" id="mediaProgress" aria-live="polite"></p>
+    </section>
+
+    <section class="imp">
       <h3 class="sub-title">Skills</h3>
       <p class="hint">Know-how agents load when a task matches: how to debug, write tests, build UI, and anything you add, like how your project does releases. Agents see each skill's one-line "when to use it" and load the rest only when they need it. A skill is a folder with a <code>SKILL.md</code> in <code>.lobe/skills/</code>; OpenCode and Claude skill folders work too.</p>
       <ul class="agent-list" id="skillList"></ul>

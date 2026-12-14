@@ -1203,6 +1203,61 @@ async fn a_quiet_run_never_asks_and_reports_only_the_result() {
     assert_eq!(run.sandbox.refused.lock().unwrap().clone(), vec!["touch made-by-agent.txt".to_string()]);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_make_images_and_videos_and_look_at_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = tmp_repo();
+    std::fs::create_dir_all(std::path::Path::new(&ws).join("art")).unwrap();
+    std::fs::write(std::path::Path::new(&ws).join("art/.keep"), "").unwrap();
+    // A stand-in for sd-cli: records its arguments, writes the output file.
+    let media = std::env::temp_dir().join(format!("lobe-media-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(media.join("bin")).unwrap();
+    std::fs::create_dir_all(media.join("models")).unwrap();
+    let log = media.join("args.txt");
+    let script = format!("#!/bin/sh\necho \"$@\" >> {}\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then printf made > \"$2\"; fi; shift; done\n", log.display());
+    std::fs::write(media.join("bin/sd-cli"), script).unwrap();
+    std::fs::set_permissions(media.join("bin/sd-cli"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    for id in ["fast-image", "fast-video"] {
+        for f in lobe_core::media::preset(id).unwrap().files {
+            std::fs::write(media.join("models").join(f.name()), "x").unwrap();
+        }
+    }
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "media": {"dir": media}})), true);
+    e.start();
+    assert!(lobe_core::media::ready(&e, "image") && lobe_core::media::ready(&e, "video"));
+    let run = e.start_run_opts("add a greeting module", lobe_core::engine::RunOpts { scope: Some(vec!["art".into()]), ..Default::default() }).unwrap();
+    wait_done(&run).await;
+    let root = run.sandbox.root();
+    let call = |tool: &'static str, args: Value| {
+        let (e, run) = (&e, &run);
+        async move { lobe_core::tools::call(e, run, &[], tool, args.as_object().unwrap(), Some("coder-24b")).await }
+    };
+
+    let (ok, msg) = call("make_image", json!({"prompt": "a gold coin sprite", "path": "art/coin.png", "width": 500, "height": 500})).await;
+    assert!(ok, "{msg}");
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&root).join("art/coin.png")).unwrap(), "made");
+    let args = std::fs::read_to_string(&log).unwrap();
+    assert!(args.contains("--steps 4") && args.contains("-W 496") && args.contains("a gold coin sprite"), "{args}");
+
+    // Outside the task's folder: refused.
+    let (ok, msg) = call("make_image", json!({"prompt": "x", "path": "coin.png"})).await;
+    assert!(!ok && msg.contains("outside this task's folder"), "{msg}");
+    // Quality isn't set up: the fast one does it.
+    let (ok, msg) = call("make_image", json!({"prompt": "poster", "path": "art/poster.png", "quality": "quality"})).await;
+    assert!(ok && msg.contains("Fast images"), "{msg}");
+
+    let (ok, msg) = call("make_video", json!({"prompt": "waves", "path": "art/intro.mp4"})).await;
+    assert!(!ok && msg.contains(".webm"), "{msg}");
+    let (ok, msg) = call("make_video", json!({"prompt": "waves", "path": "art/intro.webm", "seconds": 2})).await;
+    assert!(ok, "{msg}");
+    assert!(std::fs::read_to_string(&log).unwrap().contains("--video-frames 33"));
+
+    let (ok, msg) = call("see", json!({"path": "art/coin.png", "question": "What is it?"})).await;
+    assert!(ok && msg.contains("gold coin"), "{msg}");
+    let _ = std::fs::remove_dir_all(media);
+}
+
 #[test]
 fn read_only_commands_need_no_approval() {
     use lobe_core::sandbox::read_only;

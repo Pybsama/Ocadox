@@ -25,7 +25,7 @@ pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
 pub const API: &[&str] = &[
-    "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
+    "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
     "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
@@ -540,6 +540,37 @@ impl Engine {
             "setGovernor" => Ok(self.set_governor(args.first().cloned().unwrap_or(json!({})))),
             "pin" => self.pin(&s(0), args.get(1).and_then(Value::as_str)),
             "setRouting" => self.set_routing(&s(0)),
+            "mediaStatus" => Ok(crate::media::status(self)),
+            // Downloads take a while: they run in the background and report "media" events.
+            "mediaSetup" => {
+                let ids: Vec<String> = match args.first() {
+                    Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+                    Some(Value::String(s)) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+                    _ => vec![],
+                };
+                if ids.is_empty() {
+                    bail!("Say which to set up: fast-image, quality-image, fast-video or quality-video.");
+                }
+                let me = self.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = crate::media::setup(&me, &ids).await {
+                        me.bus.emit(json!({"type": "media", "state": "error", "error": e.to_string()}));
+                    }
+                });
+                Ok(json!({"started": true}))
+            }
+            "mediaQuality" => {
+                let (kind, q) = (s(0), s(1));
+                if !["image", "video"].contains(&kind.as_str()) || !["fast", "quality"].contains(&q.as_str()) {
+                    bail!("Use mediaQuality(image|video, fast|quality).");
+                }
+                {
+                    let mut c = self.cfg.write().unwrap();
+                    if kind == "image" { c.media.image_quality = q.clone() } else { c.media.video_quality = q.clone() }
+                }
+                self.cfg.read().unwrap().persist(|raw| raw["media"][format!("{kind}_quality")] = json!(q));
+                Ok(crate::media::status(self))
+            }
             "preview" => Ok(serde_json::to_value(self.router.route(&s(0))?)?),
             "diff" => {
                 let r = self.run(&s(0))?;

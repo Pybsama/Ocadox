@@ -518,3 +518,7 @@ table.cmp td.bad { color: var(--bone-dim); }
 
 /* Quiet mode toggle by the task */
 .quiet-pick { display: inline-flex; align-items: center; gap: .3rem; font-size: .85rem; cursor: pointer; }
+
+/* Images and video settings */
+.media-q { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin: .5rem 0; }
+.media-q select { margin-left: .35rem; }

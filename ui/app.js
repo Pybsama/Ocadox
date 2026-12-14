@@ -781,6 +781,9 @@
       case 'skill':
         if (e.runId === S.runId) activity('a-note', `<b>Loaded the ${esc(e.name)} skill</b>${e.file ? ` (${esc(e.file)})` : ''}`);
         break;
+      case 'media':
+        onMedia(e);
+        break;
       case 'quiet-done': {
         if (S.quietRuns) S.quietRuns.delete(e.runId);
         const files = e.files ? ` Changed ${e.files} file${e.files === 1 ? '' : 's'} (+${e.added} −${e.removed}).` : '';
@@ -937,7 +940,7 @@
       $('oTSize').textContent = $('tSize').value;
       const n = S.state.replayable_tasks || 0;
       $('replayCount').textContent = n ? `${n} task${n === 1 ? '' : 's'} logged so far.` : 'No finished tasks yet; each one you finish becomes a test.';
-      loadNight(); loadCompare(); loadAgents(); loadSkills(); loadBenchmark();
+      loadNight(); loadCompare(); loadAgents(); loadSkills(); loadBenchmark(); loadMedia();
       api('benchLatest').then(r => { if (r) renderBoard(r); });
       $('improveClose').focus();
     } else {
@@ -1102,6 +1105,34 @@
       loadBenchmark();
     }
     if (e.phase === 'error') { pgRunning(false); $('pgProgress').textContent = e.error; }
+  }
+
+  async function loadMedia() {
+    const st = await api('mediaStatus').catch(() => null);
+    if (!st) return;
+    $('mediaList').innerHTML = st.presets.map(p => `<li><b>${esc(p.label.split(':')[0])}</b> ${esc(p.label.split(':').slice(1).join(':').trim())}<span class="hint"> ${p.installed ? 'Ready' : `${p.to_download_gb} GB to download`}</span>${p.installed ? '' : ` <button class="btn" data-media-setup="${esc(p.id)}">Set up</button>`}</li>`).join('')
+      + (st.ffmpeg ? '' : '<li class="hint">Watching videos also needs ffmpeg (Windows: <code>winget install Gyan.FFmpeg</code>).</li>');
+    $('mediaImageQ').value = st.image_quality;
+    $('mediaVideoQ').value = st.video_quality;
+  }
+
+  function onMedia(e) {
+    if (e.state === 'download') {
+      const gb = n => (n / 1e9).toFixed(1);
+      $('mediaProgress').textContent = `Downloading ${e.file}: ${gb(e.done)}${e.total ? ' of ' + gb(e.total) : ''} GB`;
+    } else if (e.state === 'ready') {
+      $('mediaProgress').textContent = '';
+      toast('Ready. Agents can now make images and video during tasks.');
+      loadMedia();
+    } else if (e.state === 'error') {
+      $('mediaProgress').textContent = '';
+      toast(e.error);
+      loadMedia();
+    } else if (e.state === 'making' && e.runId === S.runId) {
+      activity('a-note', `<b>Making ${e.kind === 'image' ? 'an image' : 'a video'}</b> ${esc(e.prompt)}`);
+    } else if (e.state === 'made' && e.runId === S.runId) {
+      activity('a-pass', `<b>Made</b> ${esc(String(e.path).split(/[\\/]/).pop())} in ${e.seconds}s`);
+    }
   }
 
   async function loadSkills() {
@@ -1585,6 +1616,16 @@
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
   tryApi('github').then(g => { S.github = g; });
+  // Images and video: set up a model set, pick what agents use.
+  $('mediaList').addEventListener('click', async ev => {
+    const b = ev.target.closest('[data-media-setup]');
+    if (!b) return;
+    b.disabled = true; b.textContent = 'Downloading…';
+    if (await tryApi('mediaSetup', [b.dataset.mediaSetup])) $('mediaProgress').textContent = 'Starting the download…';
+  });
+  for (const [id, kind] of [['mediaImageQ', 'image'], ['mediaVideoQ', 'video']]) {
+    $(id).addEventListener('change', () => tryApi('mediaQuality', kind, $(id).value));
+  }
   // Quiet stays as you left it.
   try { $('quietPick').checked = localStorage.getItem('lobe.quiet') === '1'; } catch {}
   $('quietPick').addEventListener('change', () => { try { localStorage.setItem('lobe.quiet', $('quietPick').checked ? '1' : '0'); } catch {} });

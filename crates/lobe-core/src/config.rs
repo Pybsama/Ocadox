@@ -455,6 +455,8 @@ pub struct Config {
     pub sandbox: SandboxSpec,
     pub checker: CheckerSpec,
     pub look: LookSpec,
+    /// Making images and video locally (see media.rs).
+    pub media: crate::media::MediaSpec,
     pub energy: EnergySpec,
     pub tournament: TournamentSpec,
     pub doubt: DoubtSpec,
@@ -518,6 +520,7 @@ impl Default for Config {
             sandbox: SandboxSpec::default(),
             checker: CheckerSpec::default(),
             look: LookSpec::default(),
+            media: Default::default(),
             energy: EnergySpec::default(),
             tournament: TournamentSpec::default(),
             search: SearchSpec::default(),
@@ -650,7 +653,8 @@ impl Config {
     pub fn persist(&self, patch: impl FnOnce(&mut serde_json::Value)) {
         let Some(p) = &self.path else { return };
         let Ok(text) = std::fs::read_to_string(p) else { return };
-        let Ok(mut raw) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+        // A byte-order mark (Windows PowerShell, Notepad) would make every save fail.
+        let Ok(mut raw) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) else { return };
         patch(&mut raw);
         if let Ok(s) = serde_json::to_string_pretty(&raw) {
             let _ = std::fs::write(p, s + "\n");
