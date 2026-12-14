@@ -32,6 +32,8 @@ globset = "0.4"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 flate2 = "1"
 # Unpacking the stable-diffusion.cpp download.
+# Book export to HTML when pandoc isn't installed.
+pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Local time for schedules and night runs, without starting a program to ask the OS.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

@@ -367,7 +367,7 @@ fn agent_step(id: &str, goal: &str) -> Step {
 pub fn is_writing(task: &str) -> bool {
     let t = format!(" {} ", task.to_lowercase().replace(|c: char| !c.is_alphanumeric() && c != '\'' && c != '.', " "));
     const WRITE: &[&str] = &[
-        "lore", "story", "stories", "short story", "dialogue", "dialog", "backstory", "poem", "poetry", "lyrics", "narrative", "flavor text", "flavour text",
+        "lore", "story", "stories", "chapter", "chapters", "novel", "book", "manuscript", "short story", "dialogue", "dialog", "backstory", "poem", "poetry", "lyrics", "narrative", "flavor text", "flavour text",
         "store page", "steam page", "app store", "description", "blurb", "tagline", "slogan", "press release", "blog post", "article", "newsletter",
         "marketing copy", "ad copy", "copywriting", "trailer script", "quest text", "character bio", "bio", "caption", "captions", "pitch", "synopsis",
     ];

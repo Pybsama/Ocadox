@@ -11,6 +11,7 @@ pub mod backends;
 pub mod bench;
 pub mod benchmark;
 pub mod board;
+pub mod book;
 pub mod arch;
 pub mod art;
 pub mod checks;

@@ -228,6 +228,17 @@ All of them are Apache 2.0, so what you make can be used commercially. Set them 
 
 Lobe writes as well as codes: lore, stories, dialogue, quest text, store pages, marketing copy. A task that's writing (like "Write lore for the five factions in docs/lore.md") goes to your best writing model, not your best coder. In the 3090 preset that's Gemma 4 26B, then Mistral Small. Your tests aren't run over it. Writing into a data file, like dialogue in JSON, counts as code, so the format stays valid. The built-in `creative-writing` skill keeps agents in your voice: give a project a `WRITING.md` (the voice in three words, names and their spellings, words to avoid, two short examples) and agents follow it. The writing scores are estimates, like the others, and real results correct them.
 
+## Books
+
+`lobe book new "The Glass Orchard" --premise="..."` makes a book folder:
+- `WRITING.md` for the voice
+- `outline.md` with one `## Chapter N: Title` section per chapter
+- `characters.md`
+- `summaries.md`
+- `chapters/`
+
+A book is too long for a local model to hold at once, so it's written one chapter per task. In the book folder, `lobe book next` writes the next chapter from the outline. It reads the voice, the characters, every earlier chapter's summary and the end of the last chapter, then adds its own summary for the chapters after it. `lobe book` shows which chapters are written, and `lobe book export` puts them together as `book/book.md` and `book.html`, plus `book.epub` if pandoc is installed. In the app, "write the next chapter" works the same way through the built-in `book-writing` skill. Chapters go to your best writing model. Expect drafts to edit, not finished pages. If you publish, stores like Amazon KDP ask whether a book contains AI-generated text.
+
 ## Your own art engine (no AI)
 
 If you make art with Kenneth York's Art, point Lobe at it (Improve > Images and video, or `"art": {"app": "path/to/index.php"}`). Agents can then use it with three tools, and nothing is AI:

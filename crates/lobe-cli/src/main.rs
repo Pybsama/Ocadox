@@ -161,6 +161,7 @@ async fn real_main() -> Result<()> {
             }
         }
         "media" => media(&a).await?,
+        "book" => book(&a).await?,
         "copy" => {
             let cfg = load_cfg(&a)?;
             let engine = Engine::new(cfg, false);
@@ -696,6 +697,7 @@ async fn real_main() -> Result<()> {
                                   --scope=src/ui: only change files in that folder (comma-separate several)
                                   --quiet: don't ask anything, show only the result
   lobe copy [back|update]         work in a full copy of this repository; bring the changes back when they work
+  lobe book [new|next|export]     write a book chapter by chapter: start one, write the next chapter, put it together
   lobe media [setup|image|video]  local images and video: what's set up, download models, make one
   lobe media paint out.png        paint with your own art engine (art.app), no AI; paint-video records it
   lobe media promo out.png --title=..  a painting laid out as a thumbnail, post, story, banner or poster
@@ -1059,6 +1061,63 @@ async fn watch(engine: &std::sync::Arc<Engine>, rx: &mut tokio::sync::broadcast:
             _ => {}
         }
     }
+}
+
+/// `lobe book`: start a book, write the next chapter, put the book together.
+async fn book(a: &Args) -> Result<()> {
+    let here = std::env::current_dir()?;
+    match a.pos.first().map(String::as_str).unwrap_or("") {
+        "new" => {
+            let Some(title) = a.pos.get(1) else { bail!("Usage: lobe book new \"Title\" [--premise=\"two or three sentences\"]") };
+            let slug: String = title.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect::<String>().split('-').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-");
+            let dir = here.join(if slug.is_empty() { "book".to_string() } else { slug });
+            let made = lobe_core::book::scaffold(&dir, title, a.flags.get("premise").map(String::as_str).unwrap_or(""))?;
+            // Bring this folder's model setup along, pointed at the book.
+            let cfg = here.join("lobe.config.json");
+            if cfg.is_file() && !dir.join("lobe.config.json").exists() {
+                let mut raw: serde_json::Value = serde_json::from_str(std::fs::read_to_string(&cfg)?.trim_start_matches('\u{feff}'))?;
+                raw["workspace"] = serde_json::json!(".");
+                std::fs::write(dir.join("lobe.config.json"), serde_json::to_string_pretty(&raw)? + "\n")?;
+            }
+            println!("{}", color("32", &format!("Started \"{title}\" in {}", dir.display())));
+            println!("  Made: {}", made.join(", "));
+            println!("Next: fill in WRITING.md, characters.md and outline.md (or ask Lobe to: lobe run \"Outline the book from the premise\"),");
+            println!("then cd into it and run lobe book next for each chapter. lobe book export puts it together.");
+        }
+        "next" => {
+            let words = a.flags.get("words").and_then(|w| w.parse().ok()).unwrap_or(3000);
+            let (n, task) = lobe_core::book::next_task(&here, words)?;
+            println!("{}", color("2", &format!("Writing chapter {n}.")));
+            let mut flags = a.flags.clone();
+            flags.remove("words");
+            run(&Args { cmd: "run".into(), pos: vec![task], flags }).await?;
+        }
+        "export" => {
+            let made = lobe_core::book::export(&here).await?;
+            println!("{}", color("32", &format!("Put {} chapter(s) together:", lobe_core::book::chapters(&here).len())));
+            for p in &made {
+                println!("  {}", p.display());
+            }
+            if !made.iter().any(|p| p.extension().is_some_and(|e| e == "epub")) {
+                println!("{}", color("2", "For an EPUB, install pandoc (Windows: winget install JohnMacFarlane.Pandoc) and export again."));
+            }
+        }
+        "" | "status" => {
+            if !here.join("outline.md").is_file() {
+                println!("This folder isn't a book. Start one: lobe book new \"Title\"");
+                return Ok(());
+            }
+            let planned = lobe_core::book::outline(&here);
+            let done = lobe_core::book::chapters(&here);
+            println!("{} of {} chapters written.", done.len(), planned.len());
+            for (n, t) in &planned {
+                let mark = if done.iter().any(|d| d.0 == *n) { color("32", "✓") } else { color("2", "·") };
+                println!("  {mark} {n:>2}. {t}");
+            }
+        }
+        other => bail!("No `lobe book {other}`. Try: lobe book new \"Title\", lobe book next, lobe book export, lobe book."),
+    }
+    Ok(())
 }
 
 /// `lobe media`: what's set up, downloading models, and making images or
