@@ -11,7 +11,7 @@
 //!   description: Reviews changes for bugs and missing tests
 //!   mode: subagent          # primary (start tasks with it), subagent (others
 //!                           # call it with the subagent tool), or all (both)
-//!   model: reason           # a kind of work (code, reason, vision, fast, plan),
+//!   model: reason           # a kind of work (code, reason, write, vision, fast, plan),
 //!                           # a model id from lobe.config.json, or a model tag
 //!   tools:                  # leave out for all tools; or switch some off:
 //!     write: false

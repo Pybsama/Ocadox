@@ -224,6 +224,10 @@ Agents can make images and short videos during tasks (sprites, textures, icons, 
 
 All of them are Apache 2.0, so what you make can be used commercially. Set them up in Improve > Images and video, or with `lobe media setup fast-image,fast-video` (or `all`). Agents get three tools: `make_image` and `make_video` (saved into the project, inside the task's folder if it has one) and `see`, which needs a vision model and, for videos, ffmpeg. You can also make one yourself: `lobe media image "launch poster for my game, bold title text" poster.png --quality`. Videos are saved as `.webm`, `.webp` or `.avi`, not `.mp4`.
 
+## Writing
+
+Lobe writes as well as codes: lore, stories, dialogue, quest text, store pages, marketing copy. A task that's writing (like "Write lore for the five factions in docs/lore.md") goes to your best writing model, not your best coder. In the 3090 preset that's Gemma 4 26B, then Mistral Small. Your tests aren't run over it. Writing into a data file, like dialogue in JSON, counts as code, so the format stays valid. The built-in `creative-writing` skill keeps agents in your voice: give a project a `WRITING.md` (the voice in three words, names and their spellings, words to avoid, two short examples) and agents follow it. The writing scores are estimates, like the others, and real results correct them.
+
 ## Your own art engine (no AI)
 
 If you make art with Kenneth York's Art, point Lobe at it (Improve > Images and video, or `"art": {"app": "path/to/index.php"}`). Agents can then use it with three tools, and nothing is AI:

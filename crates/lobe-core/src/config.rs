@@ -589,6 +589,7 @@ impl Config {
         cfg.path = path;
         cfg.merge_scores();
         cfg.upgrade_old_contexts();
+        cfg.add_new_skills();
         cfg.validate()?;
         Ok(cfg)
     }
@@ -597,6 +598,21 @@ impl Config {
     /// for agent work. A model still at one of those preset sizes gets the
     /// preset's 32K if it fits the memory budget: checked again once its exact
     /// layout is known from Ollama. Sizes you chose stay.
+    /// Kinds of work added to the preset after you set up (like write) reach
+    /// your models too: a preset model gets the preset's score for any kind it
+    /// has none for. Scores it already has stay as they are.
+    fn add_new_skills(&mut self) {
+        let preset: serde_json::Value = serde_json::from_str(crate::setup::PRESET).unwrap_or_default();
+        for m in &mut self.models {
+            let Some(p) = preset["models"].as_array().into_iter().flatten().find(|p| p["id"] == m.id.as_str() && p["model"] == m.model.as_str()) else { continue };
+            for (k, v) in p["skills"].as_object().into_iter().flatten() {
+                if let (false, Some(v)) = (m.skills.contains_key(k), v.as_f64()) {
+                    m.skills.insert(k.clone(), v);
+                }
+            }
+        }
+    }
+
     pub(crate) fn upgrade_old_contexts(&mut self) {
         // Sizes earlier presets (and setup, shrinking to fit) gave these models.
         // (Setup shortens a preset model to the longest context that fits, in 4K steps.)
@@ -728,6 +744,17 @@ mod tests {
         assert_eq!(c.models[0].ctx, 32_768);
         assert_eq!(c.models[0].layers, Some(48));
         assert_eq!(c.models[1].ctx, 4096);
+    }
+
+    #[test]
+    fn new_kinds_of_work_reach_existing_setups() {
+        let raw = serde_json::json!({
+            "backends": [{"id": "ollama", "kind": "ollama", "url": "http://127.0.0.1:11434"}],
+            "models": [{"id": "gemma4-26b", "backend": "ollama", "model": "gemma4:26b", "ctx": 16384, "skills": {"plan": 70}}]
+        });
+        let c = super::Config::from_json(raw, None, Some(".")).unwrap();
+        assert_eq!(c.models[0].skills.get("write"), Some(&80.0));
+        assert_eq!(c.models[0].skills.get("plan"), Some(&70.0), "your own score stays");
     }
 
     #[test]

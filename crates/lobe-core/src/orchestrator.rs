@@ -116,7 +116,11 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
     if agent {
         // Agent mode: no plan. One agent takes the whole task, works in a
         // loop, runs the checks itself and calls other models as helpers.
-        add_steps(engine, run, vec![agent_step("s1", &run.task)], None);
+        let mut first = agent_step("s1", &run.task);
+        if is_writing(&run.task) {
+            first.kind = "write".into();
+        }
+        add_steps(engine, run, vec![first], None);
     } else {
         set_state(engine, run, "planning", None);
         let steps = plan(engine, run, &run.task).await?;
@@ -283,7 +287,7 @@ async fn plan(engine: &Arc<Engine>, run: &Arc<Run>, prompt: &str) -> Result<Vec<
             "type": "object",
             "properties": {
                 "id": {"type": "string"},
-                "kind": {"type": "string", "enum": ["code", "reason", "vision", "fast"]},
+                "kind": {"type": "string", "enum": ["code", "reason", "vision", "fast", "write"]},
                 "goal": {"type": "string"},
                 "files": {"type": "array", "items": {"type": "string"}},
                 "depends_on": {"type": "array", "items": {"type": "string"}},
@@ -293,7 +297,7 @@ async fn plan(engine: &Arc<Engine>, run: &Arc<Run>, prompt: &str) -> Result<Vec<
         "required": ["steps"],
     });
     let system = format!(
-        "[[lobe:plan]] You are the planner for a team of local models.\nSplit the task into at most {MAX_STEPS} small steps. Each step has one kind:\n- reason: investigate, debug, decide (no big edits)\n- code: write or edit code\n- vision: read an image or screenshot named in files\n- fast: docs, changelogs, small text\nName the files each step touches. Use depends_on for order. Prefer fewer, clearer steps.\nReply with JSON only: {{\"steps\": [{{\"id\": \"s1\", \"kind\": \"code\", \"goal\": \"...\", \"files\": [\"...\"], \"depends_on\": []}}]}}"
+        "[[lobe:plan]] You are the planner for a team of local models.\nSplit the task into at most {MAX_STEPS} small steps. Each step has one kind:\n- reason: investigate, debug, decide (no big edits)\n- code: write or edit code\n- vision: read an image or screenshot named in files\n- fast: docs, changelogs, small text\n- write: stories, lore, dialogue, store pages, marketing copy, longer writing\nName the files each step touches. Use depends_on for order. Prefer fewer, clearer steps.\nReply with JSON only: {{\"steps\": [{{\"id\": \"s1\", \"kind\": \"code\", \"goal\": \"...\", \"files\": [\"...\"], \"depends_on\": []}}]}}"
     );
     let mut user = {
         let b = run.board.lock().unwrap();
@@ -355,6 +359,25 @@ fn valid_plan(j: &Value) -> std::result::Result<Vec<Step>, String> {
 /// The single step of agent mode: the whole task, routed to the best coder.
 fn agent_step(id: &str, goal: &str) -> Step {
     serde_json::from_value(json!({"id": id, "kind": "code", "goal": goal, "files": [], "depends_on": []})).expect("a valid step")
+}
+
+/// Is this task writing (stories, lore, dialogue, store pages, copy) rather
+/// than code? Then agent mode gives it to the best writer, not the best coder,
+/// and doesn't run the tests over it.
+pub fn is_writing(task: &str) -> bool {
+    let t = format!(" {} ", task.to_lowercase().replace(|c: char| !c.is_alphanumeric() && c != '\'' && c != '.', " "));
+    const WRITE: &[&str] = &[
+        "lore", "story", "stories", "short story", "dialogue", "dialog", "backstory", "poem", "poetry", "lyrics", "narrative", "flavor text", "flavour text",
+        "store page", "steam page", "app store", "description", "blurb", "tagline", "slogan", "press release", "blog post", "article", "newsletter",
+        "marketing copy", "ad copy", "copywriting", "trailer script", "quest text", "character bio", "bio", "caption", "captions", "pitch", "synopsis",
+    ];
+    const CODE: &[&str] = &[
+        "function", "bug", "fix", "test", "tests", "compile", "refactor", "api", "class", "method", "endpoint", "crash", "error", "build", "implement",
+        "component", "css", "html", "database", "query", "variable", ".rs", ".js", ".ts", ".py", ".php", ".java", ".cpp", ".go", ".json", "json",
+    ];
+    // Words match whole; file extensions match anywhere (data/dialogue.json).
+    let has = |w: &&str| if w.starts_with('.') { t.contains(&format!("{w} ")) } else { t.contains(&format!(" {w} ")) };
+    WRITE.iter().any(has) && !CODE.iter().any(has)
 }
 
 fn add_steps(engine: &Engine, run: &Run, steps: Vec<Step>, prefix: Option<&str>) {
@@ -827,4 +850,19 @@ fn set_state(engine: &Engine, run: &Run, state: &str, detail: Option<String>) {
     *run.state.lock().unwrap() = state.into();
     crate::runstore::save(engine, run);
     engine.bus.emit(json!({"type": "run", "runId": run.id, "state": state, "task": run.task, "detail": detail, "replay": run.is_replay}));
+}
+
+#[cfg(test)]
+mod writing_tests {
+    use super::is_writing;
+
+    #[test]
+    fn tells_writing_from_code() {
+        assert!(is_writing("Write lore for the five Aehelgard factions in docs/lore.md"));
+        assert!(is_writing("write the steam page description for Block Worlds"));
+        assert!(is_writing("Dialogue for the village NPCs"));
+        assert!(!is_writing("fix the bug in the dialogue system"));
+        assert!(!is_writing("write the NPC dialogue into data/dialogue.json"));
+        assert!(!is_writing("add a greeting module"));
+    }
 }

@@ -1359,6 +1359,25 @@ async fn work_in_a_copy_then_bring_it_back() {
     let _ = std::fs::remove_dir_all(copy);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writing_tasks_go_to_the_writer_and_skip_the_tests() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "default_style": "agent"})), true);
+    e.start();
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_opts("Write lore for the five factions in docs/lore.md", Default::default()).unwrap();
+    let mut route = None;
+    while route.is_none() {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv()).await.unwrap().unwrap();
+        if ev["type"] == "route" && ev["runId"] == run.id.as_str() && ev["stepId"] == "s1" {
+            route = Some(ev);
+        }
+    }
+    assert_eq!(route.unwrap()["kind"], "write");
+    wait_done(&run).await;
+    assert_eq!(run.board.lock().unwrap().steps[0].kind, "write");
+}
+
 #[test]
 fn read_only_commands_need_no_approval() {
     use lobe_core::sandbox::read_only;

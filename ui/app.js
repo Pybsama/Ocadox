@@ -3,8 +3,8 @@
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-  const SKILLS = ['plan', 'code', 'reason', 'vision', 'fast'];
-  const SKILL_NAMES = { plan: 'Plan', code: 'Code', reason: 'Reason', vision: 'Vision', fast: 'Fast' };
+  const SKILLS = ['plan', 'code', 'reason', 'write', 'vision', 'fast'];
+  const SKILL_NAMES = { plan: 'Plan', code: 'Code', reason: 'Reason', write: 'Write', vision: 'Vision', fast: 'Fast' };
   const STATE_TEXT = { working: 'Working', loading: 'Loading into VRAM', resident: 'In VRAM, idle', unloaded: 'Not loaded' };
   const AVAIL_TEXT = { missing: 'Not downloaded', offline: 'Backend offline', disabled: 'Turned off', no_tools: "Can't use tools" };
   const usable = m => m.enabled && (m.availability === 'ready' || m.availability === 'unknown');

@@ -20,7 +20,8 @@ const CATEGORY_MAP: &[(&str, &str)] = &[
     ("reason", "reason"), ("reasoning", "reason"), ("math", "reason"), ("logic", "reason"), ("debug", "reason"),
     ("plan", "plan"), ("planning", "plan"), ("agentic", "plan"), ("tool_use", "plan"), ("tools", "plan"), ("function_calling", "plan"),
     ("vision", "vision"), ("vqa", "vision"), ("image", "vision"), ("multimodal", "vision"),
-    ("fast", "fast"), ("summary", "fast"), ("summarization", "fast"), ("writing", "fast"), ("docs", "fast"),
+    ("fast", "fast"), ("summary", "fast"), ("summarization", "fast"), ("docs", "fast"),
+    ("writing", "write"), ("creative", "write"), ("creative_writing", "write"), ("story", "write"),
 ];
 
 const FIELD_ALIASES: &[(&str, &[&str])] = &[
