@@ -285,7 +285,11 @@ async fn checks_fail(engine: &Engine, run: &Run, step: &Step) -> Option<String> 
 /// disk for llama.cpp), so a model doesn't re-read the repo for every step.
 fn system_prompt(run: &Run, tools: &str, native: bool) -> String {
     let b = run.board.lock().unwrap();
-    let scope = if run.style == "agent" { "You own the whole task. Keep going (read, edit, run the checks, fix) until it's done." } else { "Stay inside this step. Leave notes for later steps with the note tool." };
+    let mut scope = if run.style == "agent" { "You own the whole task. Keep going (read, edit, run the checks, fix) until it's done." } else { "Stay inside this step. Leave notes for later steps with the note tool." }.to_string();
+    if !run.scope.is_empty() {
+        let f = crate::folders::describe(&run.scope);
+        scope.push_str(&format!("\n- This task is limited to {f}. Read anything in the project, but only change files inside {f}: changes anywhere else are refused or undone."));
+    }
     let outline = if b.repo_map.is_empty() { "(empty project)" } else { &b.repo_map };
     if native {
         // The tools arrive as real definitions; the prompt only says how to work.

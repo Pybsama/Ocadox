@@ -1124,6 +1124,52 @@ async fn only_models_that_can_make_tool_calls_get_work() {
     assert_eq!(e.refresh_availability().await["coder-24b"], "ready");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_limited_to_a_folder_only_changes_that_folder() {
+    let ws = tmp_repo();
+    let w = std::path::Path::new(&ws);
+    std::fs::create_dir_all(w.join("app")).unwrap();
+    std::fs::create_dir_all(w.join("lib")).unwrap();
+    std::fs::write(w.join("app/main.txt"), "app\n").unwrap();
+    std::fs::write(w.join("lib/keep.txt"), "lib\n").unwrap();
+    assert!(Command::new("git").args(["add", "."]).current_dir(w).status().unwrap().success());
+    assert!(Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "folders"]).current_dir(w).status().unwrap().success());
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "checker": {"commands": [], "detect": false}})), true);
+    e.start();
+
+    // A folder that isn't there is caught before anything runs.
+    let err = e.start_run_opts("x", lobe_core::engine::RunOpts { scope: Some(vec!["nope".into()]), ..Default::default() }).err().expect("a missing folder is an error");
+    assert!(err.to_string().contains("no folder called nope"), "{err}");
+
+    let run = e.start_run_opts("add a greeting module", lobe_core::engine::RunOpts { scope: Some(vec!["./app/".into()]), ..Default::default() }).unwrap();
+    assert_eq!(run.scope, vec!["app"]);
+    wait_done(&run).await;
+    let root = run.sandbox.root();
+    let r = std::path::Path::new(&root);
+    let call = |tool: &str, args: Value| {
+        let (e, run) = (&e, &run);
+        let tool = tool.to_string();
+        async move { lobe_core::tools::call(e, run, &[], &tool, args.as_object().unwrap(), None).await }
+    };
+
+    // Writing outside the folder is refused; inside is fine.
+    let (ok, msg) = call("write", json!({"path": "lib/new.txt", "content": "x"})).await;
+    assert!(!ok && msg.contains("outside this task's folder"), "{msg}");
+    assert!(!r.join("lib/new.txt").exists());
+    let (ok, _) = call("write", json!({"path": "app/new.txt", "content": "x"})).await;
+    assert!(ok);
+    let (ok, msg) = call("edit", json!({"path": "lib/keep.txt", "oldString": "lib", "newString": "changed"})).await;
+    assert!(!ok, "{msg}");
+
+    // A command's changes outside are undone; inside they stay. It starts in the folder.
+    let (ok, msg) = call("shell", json!({"command": "echo made > here.txt && echo x > ../lib/stray.txt && echo more >> ../README.md"})).await;
+    assert!(ok, "{msg}");
+    assert!(msg.contains("Undone"), "{msg}");
+    assert!(r.join("app/here.txt").exists(), "the command ran in app/");
+    assert!(!r.join("lib/stray.txt").exists());
+    assert_eq!(std::fs::read_to_string(r.join("README.md")).unwrap(), "hi\n");
+}
+
 #[test]
 fn read_only_commands_need_no_approval() {
     use lobe_core::sandbox::read_only;

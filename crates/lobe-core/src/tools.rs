@@ -255,14 +255,17 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
     let n = |k: &str| args.get(k).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|x| x.trim().parse().ok())));
     let b = |k: &str| args.get(k).and_then(|v| v.as_bool().or_else(|| v.as_str().map(|x| x == "true")));
     let root = run.sandbox.root();
+    // Searches and commands start in the task's folder, when it has one.
+    let home = run.scope.first().cloned().unwrap_or_default();
+    let or_home = |p: String| if p.trim().is_empty() { home.clone() } else { p };
     let r: Result<String, String> = match tool.as_str() {
         "read" => read(&root, &s("path"), n("offset"), n("limit")),
         "glob" => {
-            let (r, p, d, l) = (root.clone(), s("pattern"), s("path"), n("limit").unwrap_or(100) as usize);
+            let (r, p, d, l) = (root.clone(), s("pattern"), or_home(s("path")), n("limit").unwrap_or(100) as usize);
             tokio::task::spawn_blocking(move || glob(&r, &p, &d, l)).await.unwrap_or_else(|e| Err(e.to_string()))
         }
         "grep" => {
-            let o = GrepOpts { pattern: s("pattern"), path: s("path"), include: s("include"), literal: b("literal").unwrap_or(false), case_sensitive: b("caseSensitive").unwrap_or(true), limit: n("limit").unwrap_or(100) as usize };
+            let o = GrepOpts { pattern: s("pattern"), path: or_home(s("path")), include: s("include"), literal: b("literal").unwrap_or(false), case_sensitive: b("caseSensitive").unwrap_or(true), limit: n("limit").unwrap_or(100) as usize };
             let r = root.clone();
             tokio::task::spawn_blocking(move || grep(&r, &o)).await.unwrap_or_else(|e| Err(e.to_string()))
         }
@@ -304,6 +307,7 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
             Ok(tokio::task::spawn_blocking(move || crate::docs::search(&ws, &state, &p, &q)).await.unwrap_or_default())
         }
         "browser" => crate::browser::tool(crate::browser::browser_path(engine), &root, args).await.map_err(|e| e.to_string()),
+        "write" | "edit" if !run.scope.is_empty() && !crate::folders::allows(&run.scope, &resolve(&root, &s("path")).map(|p| rel_of(&root, &p.to_string_lossy())).unwrap_or_else(|_| s("path"))) => Err(crate::folders::refusal(&run.scope, &s("path"))),
         "write" | "edit" => {
             let r = if tool == "write" { write_file(&root, &s("path"), &s("content")) } else { edit(&root, &s("path"), &s("oldString"), &s("newString"), b("replaceAll").unwrap_or(false)) };
             match r {
@@ -323,12 +327,18 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
         "shell" => match crate::hooks::before_command(engine, run, &s("command")).await {
             Some(blocked) => Err(blocked),
             None => {
-                let dir = s("workdir");
+                let dir = or_home(s("workdir"));
                 match if dir.is_empty() { Ok(()) } else { resolve(&root, &dir).map(|_| ()) } {
                     Err(e) => Err(e),
                     Ok(()) => {
                         let secs = (n("timeout").unwrap_or(120_000) / 1000).clamp(1, 600);
-                        Ok(run_command(run, &s("command"), &dir, secs).await)
+                        let before = if run.scope.is_empty() { Default::default() } else { crate::folders::snapshot(&root).await };
+                        let mut out = run_command(run, &s("command"), &dir, secs).await;
+                        let undone = crate::folders::undo_outside(&root, &run.scope, &before).await;
+                        if !undone.is_empty() {
+                            out.push_str(&format!("\n\nUndone, because they're outside this task's folder ({}): {}.", crate::folders::describe(&run.scope), undone.join(", ")));
+                        }
+                        Ok(out)
                     }
                 }
             }

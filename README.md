@@ -211,7 +211,11 @@ Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, o
 
 Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
 
-### Only models that can use tools
+### Limit a task to a folder
+
+Type a folder in the *Folder* box by the task (or `lobe run "..." --scope=src/ui`) and the task can only change files inside it. Agents can still read the whole project, because they often need context from elsewhere. Writes and edits outside the folder are refused, with a message telling the model why. Shell commands start in the folder, and anything a command changes outside it is undone straight away. A final check before you review undoes anything else that slipped through. Your own uncommitted changes outside the folder are never touched. Separate several folders with commas. `"scope": ["src/ui"]` in the config sets a default for every task.
+
+## Only models that can use tools
 
 Lobe's agents do everything through tool calls, so a model that can't make them fails every task. Lobe switches those off: models the model check (`lobe doctor`) found unable to make usable tool calls, and, until they're checked, models Ollama says have no tool support. Some of those still work with tools given as text, so the check tests that too, and a model that passes comes back on. The Models page shows switched-off models as *Can't use tools*. `"require_tools": false` uses every model anyway.
 

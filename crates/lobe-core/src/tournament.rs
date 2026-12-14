@@ -102,6 +102,10 @@ pub async fn run(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step) -> Result<Ou
         let sandbox = run.sandbox.child(&format!("{}-t{}", step.id, i + 1)).await?;
         let mut child = Run::new(run.id.clone(), run.task.clone(), sandbox, engine.bus.clone(), run.is_replay);
         child.pins = run.pins.clone();
+        // Same kind of run: its style, agent and folder scope carry over.
+        child.style = run.style.clone();
+        child.agent = run.agent.clone();
+        child.scope = run.scope.clone();
         {
             let src = run.board.lock().unwrap();
             let mut dst = child.board.lock().unwrap();

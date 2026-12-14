@@ -25,7 +25,7 @@ pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
 pub const API: &[&str] = &[
-    "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
+    "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
     "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
@@ -57,6 +57,8 @@ pub struct RunOpts {
     pub agent: Option<String>,
     /// Best-of-N attempts at the whole task; None uses the config's `attempts`.
     pub attempts: Option<u32>,
+    /// Folders the task may change; None uses the config's `scope`.
+    pub scope: Option<Vec<String>>,
 }
 
 impl RunOpts {
@@ -74,7 +76,7 @@ impl RunOpts {
                 (bytes.len() <= 8_000_000).then(|| (i["name"].as_str().unwrap_or("image.png").to_string(), bytes))
             })
             .collect();
-        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, style: v["style"].as_str().map(String::from), agent: v["agent"].as_str().filter(|a| !a.is_empty()).map(String::from), attempts: v["attempts"].as_u64().map(|n| n as u32), ..Default::default() }
+        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, style: v["style"].as_str().map(String::from), agent: v["agent"].as_str().filter(|a| !a.is_empty()).map(String::from), attempts: v["attempts"].as_u64().map(|n| n as u32), scope: scope_arg(&v["scope"]), ..Default::default() }
     }
 }
 
@@ -666,6 +668,7 @@ impl Engine {
             }
             // Accept changes one at a time (from the editor): staged in your
             // project, and the run stays open for the rest.
+            "folders" => Ok(json!(crate::folders::list(&self.cfg.read().unwrap().workspace))),
             "skills" => Ok(json!(crate::skills::list(self).iter().map(|k| k.to_json()).collect::<Vec<_>>())),
             "saveSkill" => {
                 let path = crate::skills::save(self, &s(0), &s(1), &s(2), args.get(3).and_then(Value::as_bool).unwrap_or(false))?;
@@ -996,7 +999,13 @@ impl Engine {
     }
 
     pub fn start_run_opts(self: &Arc<Self>, task: &str, opts: RunOpts) -> Result<Arc<Run>> {
-        let RunOpts { base, replay, mut pins, checks, mut mode, review, keep_base, unattended, source, images, mut style, agent, attempts } = opts;
+        let RunOpts { base, replay, mut pins, checks, mut mode, review, keep_base, unattended, source, images, mut style, agent, attempts, scope } = opts;
+        // Folders the task may change: checked up front so a typo isn't a silent no-op.
+        let scope = crate::folders::normalize(&scope.unwrap_or_else(|| self.cfg.read().unwrap().scope.clone()));
+        let missing = crate::folders::missing(&self.cfg.read().unwrap().workspace, &scope);
+        if !missing.is_empty() {
+            anyhow::bail!("There's no folder called {} in the project. Pick a folder that exists, or leave it empty for the whole project.", missing.join(", "));
+        }
         // A custom agent, named or @mentioned at the start of the task.
         let (agent, task_text) = match agent.and_then(|a| crate::agents::get(self, &a)) {
             Some(a) => (Some(a), task.to_string()),
@@ -1074,12 +1083,13 @@ impl Engine {
         run.source = source;
         run.attachments = attachments;
         run.agent = agent.as_ref().map(|a| a.name.clone());
+        run.scope = scope;
         // The default extra attempts need checks to choose between them; an
         // explicit number is used as given (a judge picks when there are no checks).
         run.attempts = attempts.unwrap_or_else(|| if has_checks { self.cfg.read().unwrap().attempts } else { 1 }).clamp(1, 10);
         let run = Arc::new(run);
         self.runs.lock().unwrap().push(run.clone());
-        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "style": run.style, "source": run.source}));
+        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "style": run.style, "source": run.source, "scope": run.scope}));
         tokio::spawn(crate::orchestrator::execute(self.clone(), run.clone()));
         Ok(run)
     }
@@ -1370,5 +1380,14 @@ impl Engine {
                 arr.push(v);
             }
         });
+    }
+}
+
+/// Folders from the app: a list, or one string ("src/ui, docs").
+fn scope_arg(v: &Value) -> Option<Vec<String>> {
+    match v {
+        Value::Array(a) => Some(a.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
+        Value::String(s) if !s.trim().is_empty() => Some(vec![s.clone()]),
+        _ => None,
     }
 }

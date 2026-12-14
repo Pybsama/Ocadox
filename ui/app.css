@@ -511,3 +511,7 @@ table.cmp td.bad { color: var(--bone-dim); }
 
 /* Estimated skill scores, until real results replace them */
 .skills .est { opacity: .55; }
+
+/* Folder scope box by the task */
+.scope-pick input { width: 9.5rem; font: inherit; font-size: .85rem; padding: .3rem .5rem; border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: inherit; }
+.scope-pick input:not(:placeholder-shown) { border-color: var(--hot-1); }

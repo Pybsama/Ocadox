@@ -13,6 +13,7 @@ pub mod benchmark;
 pub mod board;
 pub mod arch;
 pub mod checks;
+pub mod folders;
 pub mod browser;
 pub mod budget;
 pub mod cluster;

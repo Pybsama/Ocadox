@@ -1150,7 +1150,7 @@
         : gp ? await tryApi('reviewPr', gp[1])
         : S.pmode === 'follow'
         ? await tryApi('followUp', prevId, task)
-        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', agent: S.pmode === 'build' ? $('agentPick').value : '', attempts: S.pmode === 'build' && +$('attemptsPick').value ? +$('attemptsPick').value : undefined, review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
+        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', agent: S.pmode === 'build' ? $('agentPick').value : '', attempts: S.pmode === 'build' && +$('attemptsPick').value ? +$('attemptsPick').value : undefined, scope: $('scopePick').value.trim() || undefined, review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
       if (!r) { S.runId = prevId; return; }
       S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
       S.run = { id: r.runId, task: r.task || task, state: 'planning', steps: [], mode: gp || S.pmode === 'ask' ? 'ask' : 'build', source: gi ? 'issue' : gp ? `pr #${gp[1]}` : undefined };
@@ -1555,5 +1555,7 @@
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
   tryApi('github').then(g => { S.github = g; });
+  // The Folder box suggests the project's folders.
+  tryApi('folders').then(f => { if (f) $('folderList').innerHTML = f.map(x => `<option value="${esc(x)}">`).join(''); });
   setInterval(refresh, 8000);
 })();

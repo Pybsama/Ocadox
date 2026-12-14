@@ -45,6 +45,12 @@ pub struct Run {
     pub agent: Option<String>,
     /// Best-of-N: how many attempts at the whole task (agent mode).
     pub attempts: u32,
+    /// Folders this task may change (project-relative); empty: the whole
+    /// project. Reading is never limited. See folders.rs.
+    pub scope: Vec<String>,
+    /// Changed files when the run started, so anything changed outside the
+    /// scope during it can be undone at the end (your own changes stay).
+    pub scope_start: Mutex<Option<crate::folders::Snapshot>>,
     /// Stop after planning so you can edit or approve the plan.
     pub review: bool,
     /// Your answer to the plan review: {"action": "approve"|"replan", ...}.
@@ -97,6 +103,8 @@ impl Run {
             style: "steps".into(),
             agent: None,
             attempts: 1,
+            scope: vec![],
+            scope_start: Mutex::new(None),
             review: false,
             plan_answer: Mutex::new(None),
             source: None,

@@ -26,6 +26,15 @@ pub async fn execute(engine: Arc<Engine>, run: Arc<Run>) {
         Ok(()) => run_inner(&engine, &run).await,
         Err(e) => Err(e),
     };
+    // Last guard for a folder-scoped task: whatever else changed files outside
+    // the folder (the checks, an MCP tool) is undone before you see the result.
+    let start = run.scope_start.lock().unwrap().take();
+    if let Some(start) = start {
+        let undone = crate::folders::undo_outside(&run.sandbox.root(), &run.scope, &start).await;
+        if !undone.is_empty() {
+            engine.bus.emit(json!({"type": "log", "runId": run.id, "text": format!("Undid changes outside {}: {}", crate::folders::describe(&run.scope), undone.join(", "))}));
+        }
+    }
     finish(&engine, &run, r.is_ok());
     let final_state = match &r {
         Ok(()) => "done",
@@ -85,6 +94,9 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
             let _ = std::fs::create_dir_all(d);
         }
         let _ = std::fs::write(p, bytes);
+    }
+    if !run.scope.is_empty() {
+        *run.scope_start.lock().unwrap() = Some(crate::folders::snapshot(&run.sandbox.root()).await);
     }
     let root = run.sandbox.root();
     let cache = engine.cfg.read().unwrap().state_dir().join("index");
@@ -605,6 +617,10 @@ async fn side_step(engine: &Arc<Engine>, run: &Arc<Run>, mut step: Step, route: 
     };
     let mut child = Run::new(run.id.clone(), run.task.clone(), sandbox, engine.bus.clone(), true);
     child.pins = run.pins.clone();
+    // Same kind of run: its style, agent and folder scope carry over.
+    child.style = run.style.clone();
+    child.agent = run.agent.clone();
+    child.scope = run.scope.clone();
     {
         let src = run.board.lock().unwrap();
         let mut dst = child.board.lock().unwrap();

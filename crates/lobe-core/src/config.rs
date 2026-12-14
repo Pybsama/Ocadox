@@ -492,6 +492,9 @@ pub struct Config {
     /// Only use models that can make tool calls: agents work through tools, so
     /// one that can't fails every task. Models found unable are switched off.
     pub require_tools: bool,
+    /// Folders tasks may change by default (project-relative); empty: the
+    /// whole project. A task can set its own. Reading is never limited.
+    pub scope: Vec<String>,
     pub mcp: Vec<McpServerSpec>,
     pub max_turns: u32,
     pub state_dir: String,
@@ -531,6 +534,7 @@ impl Default for Config {
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
             require_tools: true,
+            scope: vec![],
             mcp: vec![],
             max_turns: 16,
             state_dir: ".lobe".into(),

@@ -659,6 +659,7 @@ async fn real_main() -> Result<()> {
                                   --plan: the brain plans steps first (--review: check the plan)
                                   --attempts=N: try the whole task N times; your tests pick
                                   --agent=name: one of your custom agents (or start with @name)
+                                  --scope=src/ui: only change files in that folder (comma-separate several)
   lobe ask \"question\"             answer a question about the project, change nothing
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
   lobe issue <n> [--pr]           work on a GitHub issue; --pr opens a pull request when it's done
@@ -696,6 +697,7 @@ async fn run(a: &Args) -> Result<()> {
         style: if a.flags.contains_key("plan") || a.flags.contains_key("review") { Some("steps".into()) } else { a.flags.get("style").cloned() },
         agent: a.flags.get("agent").cloned(),
         attempts: a.flags.get("attempts").and_then(|n| n.parse().ok()),
+        scope: a.flags.get("scope").map(|s| vec![s.clone()]),
         review: a.flags.contains_key("review") && !yes,
         ..Default::default()
     };
