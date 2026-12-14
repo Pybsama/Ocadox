@@ -602,7 +602,11 @@ impl Config {
             up.layers = up.layers.or(p["layers"].as_u64());
             up.kv_heads = up.kv_heads.or(p["kv_heads"].as_u64());
             up.head_dim = up.head_dim.or(p["head_dim"].as_u64());
-            if up.ctx > old && crate::hw::vram::estimate(&up, None).total <= budget {
+            // The preset's size if it fits, else the largest that does, in 4K steps.
+            if crate::hw::vram::estimate(&up, None).total > budget {
+                up.ctx = (crate::hw::vram::max_context(&up, budget) / 4096 * 4096).min(up.ctx);
+            }
+            if up.ctx > old {
                 *m = up;
             }
         }
@@ -712,14 +716,25 @@ mod tests {
     }
 
     #[test]
+    fn a_model_that_cant_reach_32k_gets_the_most_that_fits() {
+        let raw = serde_json::json!({
+            "backends": [{"id": "ollama", "kind": "ollama", "url": "http://127.0.0.1:11434"}],
+            "models": [{"id": "glm-4.7-flash", "backend": "ollama", "model": "glm-4.7-flash", "ctx": 8192, "file_gb": 19, "params_b": 30, "kv_bits": 8}]
+        });
+        let c = super::Config::from_json(raw, None, Some(".")).unwrap();
+        assert_eq!(c.models[0].ctx, 16_384);
+        assert!(crate::hw::vram::estimate(&c.models[0], None).total <= c.governor.vram_budget_gb);
+    }
+
+    #[test]
     fn thirty_two_k_once_the_exact_layout_shows_it_fits() {
         let raw = serde_json::json!({
             "backends": [{"id": "ollama", "kind": "ollama", "url": "http://127.0.0.1:11434"}],
             "models": [{"id": "qwen3.6-27b-coding", "backend": "ollama", "model": "qwen3.6:27b-coding", "ctx": 16384, "file_gb": 18.5, "params_b": 27, "kv_bits": 8}]
         });
         let mut c = super::Config::from_json(raw, None, Some(".")).unwrap();
-        // The rule of thumb says 32K won't fit in 22 GB, so it stays.
-        assert_eq!(c.models[0].ctx, 16_384);
+        // The rule of thumb says 32K won't fit in 22 GB: it gets the most that does.
+        assert_eq!(c.models[0].ctx, 24_576);
         // Ollama reports a compact layout: now it fits, and it's raised.
         c.models[0].layers = Some(16);
         c.models[0].kv_heads = Some(4);

@@ -183,13 +183,16 @@ pub async fn check(engine: &Arc<Engine>, id: &str) -> Value {
         _ if scores.contains(&0) => "unreliable",
         _ => "needs repair",
     };
-    match tool {
+    // Agents use native tool calls when they work; the text test only matters
+    // for models that need tools given as text.
+    match if native == "works" { "clean" } else { tool } {
         "broken" => problems.push("It couldn't make a usable tool call. Use it for plain writing jobs, or switch to a model trained for tools.".into()),
         "unreliable" => problems.push("Some tool calls were unusable even after repair. Expect retries.".into()),
         "needs repair" => notes.push("Its tool calls needed Lobe's repair layer (stray text, quotes, trailing commas). That works, but costs a little time.".into()),
         _ => {}
     }
     match (native, tool) {
+        ("works", "broken" | "unreliable") => notes.push("Its tool calls as text didn't hold up, but it doesn't need them: native tool calls work.".into()),
         ("works", _) => {}
         (_, "broken") => {}
         ("unsupported", _) => notes.push("It can't take native tool calls on this server, so Lobe gives it its tools as text, which worked in the test above.".into()),
@@ -233,6 +236,24 @@ pub async fn run(engine: &Arc<Engine>, ids: &[String], progress: impl Fn(&Value)
     all.retain(|r| !ids.iter().any(|id| r["model"] == id.as_str()));
     all.extend(report["models"].as_array().cloned().unwrap_or_default());
     let _ = std::fs::write(p, serde_json::to_string_pretty(&json!({"at": report["at"], "models": all}))?);
+    // Measured speed replaces the config's guess (kept in .lobe/scores.json).
+    let measured: Vec<(String, f64)> = report["models"].as_array().into_iter().flatten().filter_map(|r| Some((r["model"].as_str()?.to_string(), r["tok_s"].as_f64()?))).collect();
+    if !measured.is_empty() {
+        let sp = engine.cfg.read().unwrap().state_dir().join("scores.json");
+        let mut scores: Value = std::fs::read_to_string(&sp).ok().and_then(|t| serde_json::from_str(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+        let mut cfg = engine.cfg.write().unwrap();
+        for (id, t) in measured {
+            if !scores[&id].is_object() {
+                scores[&id] = json!({});
+            }
+            scores[&id]["tok_s"] = json!(t);
+            if let Some(m) = cfg.models.iter_mut().find(|m| m.id == id) {
+                m.tok_s = Some(t);
+            }
+        }
+        drop(cfg);
+        let _ = std::fs::write(&sp, serde_json::to_string_pretty(&scores)?);
+    }
     // A model that now passes comes back on; one that fails goes off.
     engine.refresh_availability().await;
     Ok(report)
@@ -246,8 +267,21 @@ pub fn latest(engine: &Engine) -> Value {
         if let Some(m) = cfg.models.iter().find(|m| r["model"] == m.id.as_str()) {
             refresh_ctx(r, m.ctx);
         }
+        native_first(r);
     }
     v
+}
+
+/// Saved before native tool calls counted: when they work, a failed text
+/// test isn't a problem (agents use native calls).
+fn native_first(r: &mut Value) {
+    if r["native_tools"] != "works" {
+        return;
+    }
+    if let Some(p) = r["problems"].as_array_mut() {
+        p.retain(|x| !x.as_str().is_some_and(|s| s.starts_with("It couldn't make a usable tool call") || s.starts_with("Some tool calls were unusable")));
+        r["ok"] = json!(p.is_empty());
+    }
 }
 
 /// A saved check whose context findings no longer match the config (it was
@@ -285,6 +319,20 @@ mod tests {
         let r = without_thinking("<think>The user wants the README, so I should call read_file.</think>{\"tool\": \"read_file\", \"args\": {\"path\": \"README.md\"}}");
         assert_eq!(score_reply(&r, "read_file", "README.md"), 2);
         assert_eq!(without_thinking("<think>still going when the tokens ran out"), "");
+    }
+
+    #[test]
+    fn a_failed_text_test_isnt_a_problem_when_native_tool_calls_work() {
+        // As saved by older checks (gpt-oss: native works, text test failed).
+        let mut r = json!({"model": "m", "ok": false, "native_tools": "works", "ctx": {"config": 32768},
+            "problems": ["It couldn't make a usable tool call. Use it for plain writing jobs, or switch to a model trained for tools."]});
+        native_first(&mut r);
+        assert!(r["problems"].as_array().unwrap().is_empty());
+        assert_eq!(r["ok"], true);
+        // Without working native calls, the failure stands.
+        let mut r = json!({"native_tools": "unsupported", "problems": ["It couldn't make a usable tool call."]});
+        native_first(&mut r);
+        assert_eq!(r["problems"].as_array().unwrap().len(), 1);
     }
 
     #[test]
