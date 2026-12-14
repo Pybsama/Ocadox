@@ -389,6 +389,8 @@ pub(crate) async fn clear_gpu(engine: &Engine, caller: Option<&str>) {
 }
 
 pub(crate) async fn give_back(engine: &Engine, caller: Option<&str>) {
+    // The models you keep loaded come back too.
+    crate::keep::rewarm(engine);
     if let Some(c) = caller {
         let _ = engine.scheduler.acquire(c, None).await;
     }

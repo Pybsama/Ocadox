@@ -1136,9 +1136,20 @@
     toast(`Open it: in a terminal, cd "${path}" and run lobe serve (or lobe chat).`);
   }
 
+  async function loadKeep() {
+    const p = await api('keepPlan').catch(() => null);
+    if (!p) return;
+    $('keepNow').textContent = p.now.length ? `Kept loaded now: ${p.now.join(', ')}.` : 'No models are kept loaded now.';
+    $('keepPlan').innerHTML = p.keep.map(m => `<li><b>${esc(m.id)}</b><span class="hint"> ${m.gb} GB</span></li>`).join('')
+      + `<li class="hint">The best set that fits together: ${p.gb} of ${p.budget} GB.</li>`;
+    $('keepOn').disabled = !p.keep.length;
+    $('keepOff').hidden = !p.now.length;
+  }
+
   async function loadMedia() {
     showArt(await api('artStatus').catch(() => null));
     showAudio(await api('audioStatus').catch(() => null));
+    loadKeep();
     const st = await api('mediaStatus').catch(() => null);
     if (!st) return;
     $('mediaList').innerHTML = st.presets.map(p => `<li><b>${esc(p.label.split(':')[0])}</b> ${esc(p.label.split(':').slice(1).join(':').trim())}<span class="hint"> ${p.installed ? 'Ready' : `${p.to_download_gb} GB to download`}</span>${p.installed ? '' : ` <button class="btn" data-media-setup="${esc(p.id)}">Set up</button>`}</li>`).join('')
@@ -1656,7 +1667,7 @@
   }
   Lobe.on(onEvent);
   Lobe.connect(ok => { if (!ok) toast('Lost connection to Lobe. Reconnecting…'); });
-  refresh().then(loadAgents);
+  refresh().then(loadAgents).then(loadKeep);
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
   tryApi('github').then(g => { S.github = g; });
@@ -1670,6 +1681,16 @@
   for (const [id, kind] of [['mediaImageQ', 'image'], ['mediaVideoQ', 'video']]) {
     $(id).addEventListener('change', () => tryApi('mediaQuality', kind, $(id).value));
   }
+  $('keepOn').addEventListener('click', async () => {
+    const p = await api('keepPlan').catch(() => null);
+    if (!p) return;
+    $('keepOn').disabled = true; $('keepOn').textContent = 'Loading…';
+    const r = await tryApi('keepModels', p.keep.map(m => m.id));
+    $('keepOn').textContent = 'Keep these loaded';
+    if (r) toast(r.failed.length ? `Couldn't load: ${r.failed.join('; ')}` : `Kept loaded: ${r.keep.map(m => m.id).join(', ')}.`);
+    loadKeep(); refresh();
+  });
+  $('keepOff').addEventListener('click', async () => { if (await tryApi('keepModels', [])) toast('No models are kept loaded now.'); loadKeep(); refresh(); });
   $('audioList').addEventListener('click', async ev => {
     const b = ev.target.closest('[data-audio-setup]');
     if (!b) return;

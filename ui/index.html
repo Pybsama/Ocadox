@@ -180,6 +180,13 @@
         <p class="hint">Anyone with this link can drive Lobe, so keep it private.</p>
       </div>
     </section>
+    <section class="imp">
+      <h3 class="sub-title">Keep models loaded</h3>
+      <p class="hint">Switching models takes seconds each time. Keep a set that fits in your GPU together and Lobe loads them once and never swaps them. The brain then uses a loaded model unless another is clearly better. Images, video and audio still borrow the GPU, and the models come back afterwards.</p>
+      <p id="keepNow"></p>
+      <ul class="agent-list" id="keepPlan"></ul>
+      <button class="btn" id="keepOn" type="button">Keep these loaded</button> <button class="btn" id="keepOff" type="button">Stop keeping models loaded</button>
+    </section>
     <section class="imp offline-box">
       <h3 class="sub-title">Offline mode</h3>
       <label class="check"><input type="checkbox" id="offlineOn"> Keep everything inside my network</label>

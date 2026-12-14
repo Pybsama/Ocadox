@@ -161,7 +161,7 @@ impl OpenAiBackend {
         if let Some(n) = opts.max_tokens {
             options["num_predict"] = json!(n);
         }
-        let mut body = json!({"model": model.model, "messages": msgs, "stream": true, "options": options, "keep_alive": "30m"});
+        let mut body = json!({"model": model.model, "messages": msgs, "stream": true, "options": options, "keep_alive": keep_alive(model)});
         if let Some(tools) = &opts.tools {
             body["tools"] = tools.clone();
         } else if let (Some(schema), true) = (&opts.schema, model.constrained) {
@@ -248,7 +248,7 @@ impl OpenAiBackend {
         crate::net::model_server(&self.spec.url, self.offline.load(std::sync::atomic::Ordering::SeqCst))?;
         match self.spec.kind.as_str() {
             "ollama" => {
-                self.post("/api/generate", json!({"model": model.model, "keep_alive": "30m", "options": {"num_ctx": model.ctx}})).await?;
+                self.post("/api/generate", json!({"model": model.model, "keep_alive": keep_alive(model), "options": {"num_ctx": model.ctx}})).await?;
             }
             "llama-swap" => {
                 // llama-swap starts the right llama-server on the first request; one token warms it.
@@ -307,7 +307,7 @@ impl OpenAiBackend {
         let (path, body) = match self.spec.kind.as_str() {
             "ollama" => (
                 "/api/generate".to_string(),
-                json!({"model": model.model, "prompt": prefix, "suffix": suffix, "stream": false, "keep_alive": "30m",
+                json!({"model": model.model, "prompt": prefix, "suffix": suffix, "stream": false, "keep_alive": keep_alive(model),
                        "options": {"num_ctx": model.ctx.min(8192), "num_predict": max_tokens, "temperature": 0.2}}),
             ),
             "llamacpp" => ("/infill".to_string(), json!({"input_prefix": prefix, "input_suffix": suffix, "n_predict": max_tokens, "temperature": 0.2})),
@@ -473,5 +473,15 @@ mod msg_tests {
         assert!(http_msg("ollama", "ollama", 404, r#"{"error":"model 'qwen3:8b' not found, try pulling it first"}"#, "qwen3:8b").contains("ollama pull qwen3:8b"));
         assert!(http_msg("ollama", "ollama", 500, "CUDA error: out of memory", "big:70b").contains("didn't fit"));
         assert!(http_msg("openai", "vllm", 400, "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens; prompt too long, exceeds", "m").contains("context"));
+    }
+}
+
+/// How long Ollama keeps a model loaded: forever for a model Lobe keeps
+/// loaded (Lobe unloads it itself when needed), 30 minutes for the rest.
+fn keep_alive(model: &ModelSpec) -> Value {
+    if model.resident {
+        json!(-1)
+    } else {
+        json!("30m")
     }
 }

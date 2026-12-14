@@ -249,6 +249,12 @@ If you make art with Kenneth York's Art, point Lobe at it (Improve > Images and 
 
 Lobe reads the painting page out of your app and runs it in its headless browser on your computer. Nothing of the app is copied into Lobe, and nothing is sent to your server. From the terminal: `lobe media paint out.png --style=mine --seed=314`, `lobe media paint-video out.mp4 --seconds=70 --shape=vt`, `lobe media promo thumb.png --kind=thumbnail --title="Block Worlds is out" --cta="Play free" --photo=screenshot.png`.
 
+## Keep models loaded
+
+On one GPU, switching models takes seconds each time. `lobe keep` shows the best set of your models that fits in VRAM together: the strongest coder first, then whatever adds the most for its size. `lobe keep on` keeps that set loaded (or name your own: `lobe keep qwen-27b,granite-3b`), and `lobe keep off` stops. The same is in the app under Limits.
+
+Kept models load when Lobe starts and aren't unloaded; with Ollama they're loaded with no time limit. The brain then uses a model that's already loaded unless one that isn't scores more than 10 points higher for that step, and the activity says when it chose not to switch. Images, video and audio still clear the GPU while they run, and the kept models load again afterwards.
+
 ## Voices, music and sound effects
 
 Agents can make audio for games, trailers and art videos, all on your computer:

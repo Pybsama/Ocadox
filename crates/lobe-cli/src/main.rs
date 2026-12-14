@@ -162,6 +162,7 @@ async fn real_main() -> Result<()> {
         }
         "media" => media(&a).await?,
         "audio" => audio(&a).await?,
+        "keep" => keep(&a).await?,
         "book" => book(&a).await?,
         "copy" => {
             let cfg = load_cfg(&a)?;
@@ -713,6 +714,7 @@ async fn real_main() -> Result<()> {
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
   lobe issue <n> [--pr]           work on a GitHub issue; --pr opens a pull request when it's done
   lobe review-pr <n> [--post]     review a pull request; --post adds the review to it
+  lobe keep [on|off|a,b]          keep models loaded together so the GPU never swaps (shows the plan; on keeps it)
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
   lobe docs [query] [--package=x]  your locked packages, or search their real APIs offline
@@ -1312,6 +1314,51 @@ async fn audio(a: &Args) -> Result<()> {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     show.abort();
     r
+}
+
+/// Keep models loaded together, so the GPU doesn't swap between them.
+async fn keep(a: &Args) -> Result<()> {
+    let cfg = load_cfg(a)?;
+    let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+    engine.refresh_availability().await;
+    let show = |p: &serde_json::Value| {
+        for m in p["keep"].as_array().into_iter().flatten() {
+            println!("  {} {:<20} {:.1} GB", color("32", "●"), m["id"].as_str().unwrap_or(""), m["gb"].as_f64().unwrap_or(0.0));
+        }
+        println!("  {:.1} of {:.1} GB", p["gb"].as_f64().unwrap_or(0.0), p["budget"].as_f64().unwrap_or(0.0));
+    };
+    match a.pos.first().map(String::as_str).unwrap_or("") {
+        "" => {
+            let p = lobe_core::keep::plan(&engine);
+            let now: Vec<&str> = p["now"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
+            println!("Kept loaded now: {}", if now.is_empty() { "none".to_string() } else { now.join(", ") });
+            println!("The best set that fits together:");
+            show(&p);
+            println!("{}", color("2", "Keep these: lobe keep on. Your own pick: lobe keep model-a,model-b. Stop: lobe keep off."));
+        }
+        "off" => {
+            lobe_core::keep::apply(&engine, &[]).await?;
+            println!("No models are kept loaded now. Lobe loads each when it's needed.");
+        }
+        which => {
+            let ids: Vec<String> = if which == "on" {
+                lobe_core::keep::plan(&engine)["keep"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(String::from)).collect()
+            } else {
+                which.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+            };
+            if ids.is_empty() {
+                bail!("No model fits in the GPU. Check your models are downloaded (lobe models --check).");
+            }
+            let p = lobe_core::keep::apply(&engine, &ids).await?;
+            println!("Kept loaded:");
+            show(&p);
+            for f in p["failed"].as_array().into_iter().flatten() {
+                println!("{}", color("33", &format!("  Couldn't load {}", f.as_str().unwrap_or(""))));
+            }
+            println!("{}", color("2", "Saved. Lobe loads these when it starts and won't unload them, except while it makes images, video or audio."));
+        }
+    }
+    Ok(())
 }
 
 /// Download enabled Ollama models that aren't on disk yet, through Ollama's /api/pull.

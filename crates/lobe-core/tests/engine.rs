@@ -1624,3 +1624,31 @@ async fn agents_make_voices_music_and_sounds_routed_by_the_brain() {
     }
     let _ = std::fs::remove_dir_all(media);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn models_kept_loaded_stay_loaded_and_win_close_routes() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    // The plan starts with the best coder and fits in the GPU.
+    let p = lobe_core::keep::plan(&e);
+    assert_eq!(p["keep"][0]["id"], "coder-24b", "{p}");
+    assert!(p["gb"].as_f64().unwrap() <= p["budget"].as_f64().unwrap(), "{p}");
+    // Too much to keep together: refused, nothing changed.
+    let all: Vec<String> = ["coder-24b", "reasoner-14b", "brain-7b", "eyes-7b"].map(String::from).to_vec();
+    assert!(lobe_core::keep::apply(&e, &all).await.unwrap_err().to_string().contains("Pick fewer"));
+    // Keep the reasoner: it's loaded, it's saved, the others aren't kept.
+    let r = lobe_core::keep::apply(&e, &["reasoner-14b".to_string()]).await.unwrap();
+    assert_eq!(r["failed"], json!([]));
+    assert!(e.scheduler.is_resident("reasoner-14b"));
+    assert!(e.cfg.read().unwrap().model("reasoner-14b").unwrap().resident);
+    assert!(!e.cfg.read().unwrap().model("brain-7b").unwrap().resident);
+    // Planning: brain-7b scores 80, the loaded reasoner 71. Close enough: no switch.
+    let route = e.router.route("plan").unwrap();
+    assert_eq!(route.model, "reasoner-14b");
+    assert!(route.reason.contains("Already loaded") && route.reason.contains("brain-7b"), "{}", route.reason);
+    // Coding: coder-24b (86) is far better than the reasoner (64): worth switching.
+    assert_eq!(e.router.route("code").unwrap().model, "coder-24b");
+    // Stop keeping any.
+    lobe_core::keep::apply(&e, &[]).await.unwrap();
+    assert!(!e.cfg.read().unwrap().models.iter().any(|m| m.resident));
+}

@@ -117,12 +117,23 @@ impl Router {
             bail!("No available model fits the VRAM budget. Check that your backends are running and the models are downloaded (lobe models --check), or raise the budget.");
         }
         cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        // Switching models costs seconds on one GPU: a model that's loaded now
+        // wins unless one that isn't is clearly better.
+        let mut switch = None;
+        let kept = |id: &str| self.scheduler.is_resident(id);
+        if !kept(&cands[0].model) {
+            if let Some(i) = cands.iter().position(|c| kept(&c.model) && c.score >= cands[0].score - crate::keep::SWITCH_MARGIN) {
+                let k = cands.remove(i);
+                switch = Some(format!("Already loaded for {label} ({:.0}); {} scores {:.0} but would mean switching models{skipped}", k.score, cands[0].model, cands[0].score));
+                cands.insert(0, k);
+            }
+        }
         let top = &cands[0];
         let what = if mode == "learned" { "learned score" } else { "skill score" };
         Ok(Route {
             model: top.model.clone(),
             adapter: top.adapter.clone(),
-            reason: format!("Best {what} for {label} ({:.0}){skipped}", top.score),
+            reason: switch.unwrap_or_else(|| format!("Best {what} for {label} ({:.0}){skipped}", top.score)),
             candidates: cands
                 .iter()
                 .take(4)
