@@ -1175,6 +1175,34 @@ async fn a_task_limited_to_a_folder_only_changes_that_folder() {
     wait_done(&next).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_run_never_asks_and_reports_only_the_result() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "ask", "worktrees": true}, "look": {"enabled": false}})), true);
+    e.start();
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_opts("add a greeting module", lobe_core::engine::RunOpts { quiet: Some(true), review: true, ..Default::default() }).unwrap();
+    assert!(run.quiet && !run.review, "quiet runs don't stop for a plan review");
+    let mut summary = None;
+    while summary.is_none() {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(120), rx.recv()).await.expect("the run finishes").unwrap();
+        assert_ne!(ev["type"], "approval", "a quiet run never asks");
+        if ev["type"] == "quiet-done" && ev["runId"] == run.id.as_str() {
+            summary = Some(ev);
+        }
+    }
+    let summary = summary.unwrap();
+    // Sent after the final state, so it says how the run really ended.
+    assert_eq!(summary["state"], run.state().as_str());
+    assert_eq!(summary["state"], "done");
+    assert!(summary["files"].as_u64().unwrap() > 0);
+
+    // A command that needs approval is skipped, not asked about, and listed.
+    let (ok, msg) = lobe_core::tools::call(&e, &run, &[], "shell", json!({"command": "touch made-by-agent.txt"}).as_object().unwrap(), None).await;
+    assert!(!std::path::Path::new(&run.sandbox.root()).join("made-by-agent.txt").exists(), "{ok} {msg}");
+    assert_eq!(run.sandbox.refused.lock().unwrap().clone(), vec!["touch made-by-agent.txt".to_string()]);
+}
+
 #[test]
 fn read_only_commands_need_no_approval() {
     use lobe_core::sandbox::read_only;

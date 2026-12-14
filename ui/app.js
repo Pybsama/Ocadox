@@ -39,6 +39,13 @@
   };
 
   // ---------------------------------------------------------------------------
+  // Toasts that come from Lobe rather than from something you just clicked:
+  // held back while a quiet task runs.
+  function notice(msg) {
+    if (S.quietRuns && S.quietRuns.size) return;
+    toast(msg);
+  }
+
   function toast(msg) {
     const t = $('toast');
     t.textContent = msg; t.hidden = false;
@@ -286,7 +293,7 @@
     if (!r) return;
     S.runId = r.id; S.routes = {}; S.looks = {}; S.tourneys = {};
     S.steps = new Map((r.steps || []).map(s => [s.id, s]));
-    S.run = { id: r.id, task: r.task, state: r.state, mode: r.mode, receipt: r.receipt, worktree: r.worktree, steps: r.steps, source: r.source, answer: r.answer };
+    S.run = { id: r.id, task: r.task, state: r.state, mode: r.mode, receipt: r.receipt, worktree: r.worktree, steps: r.steps, source: r.source, answer: r.answer, quiet: !!r.quiet };
     $('activity').innerHTML = '';
     activity('a-note', '<b>Switched runs</b> New activity for this run shows here.');
     showScan();
@@ -572,7 +579,10 @@
     </figure>`;
   }
 
-  function activity(cls, html) {
+  // Quiet runs show only their result: no step-by-step activity, no live text.
+  const quietRun = () => !!(S.run && S.run.quiet && ACTIVE.includes(S.run.state));
+  function activity(cls, html, force) {
+    if (quietRun() && !force) return;
     const li = document.createElement('li');
     li.className = cls; li.innerHTML = html;
     const list = $('activity');
@@ -607,16 +617,19 @@
         refreshSoon();
         break;
       case 'run':
+        S.quietRuns = S.quietRuns || new Set();
+        if (e.quiet) S.quietRuns.add(e.runId);
         if (e.runId !== S.runId) {
           renderRunTabs();
           // Another run (scheduled, queued, parallel): don't pull the view away from an active one.
           if (!e.task || e.replay || (S.run && ACTIVE.includes(S.run.state) && S.runId)) { refreshSoon(); break; }
           S.runId = e.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
-          S.run = { id: e.runId, task: e.task, state: e.state, steps: [], mode: e.mode, source: e.source };
+          S.run = { id: e.runId, task: e.task, state: e.state, steps: [], mode: e.mode, source: e.source, quiet: !!e.quiet };
           $('activity').innerHTML = '';
           showScan();
         }
         S.run.state = e.state; S.run.detail = e.detail || '';
+        if (e.quiet !== undefined) S.run.quiet = !!e.quiet;
         if (e.task) S.run.task = e.task;
         if (!ACTIVE.includes(e.state)) {
           for (const [id, st] of Object.entries(S.modelState)) if (st === 'working') setModel(id, 'resident');
@@ -688,7 +701,7 @@
         activity(e.ok ? 'a-note' : 'a-fail', `<b>Hook ${e.ok ? 'ran' : 'failed'}</b> ${esc(e.command)}`);
         break;
       case 'schedule':
-        toast(`Scheduled task “${e.name}” started.`);
+        notice(`Scheduled task “${e.name}” started.`);
         refreshSoon();
         break;
       case 'plan-review':
@@ -768,8 +781,18 @@
       case 'skill':
         if (e.runId === S.runId) activity('a-note', `<b>Loaded the ${esc(e.name)} skill</b>${e.file ? ` (${esc(e.file)})` : ''}`);
         break;
+      case 'quiet-done': {
+        if (S.quietRuns) S.quietRuns.delete(e.runId);
+        const files = e.files ? ` Changed ${e.files} file${e.files === 1 ? '' : 's'} (+${e.added} −${e.removed}).` : '';
+        const checks = e.checked ? (e.state === 'done' ? ' Checks passed.' : ' Checks didn’t pass.') : ' No checks were run.';
+        const skipped = (e.skipped || []).length ? ` Skipped, because they need approval: ${e.skipped.join('; ')}.` : '';
+        const head = e.state === 'done' ? 'Done' : e.state === 'stopped' ? 'Stopped' : 'Didn’t finish';
+        toast(`${head}: ${e.task}.${files}${checks}${skipped}`);
+        if (e.runId === S.runId) activity(e.state === 'done' ? 'a-pass' : 'a-fail', `<b>${head}</b>${esc(files + checks)}${e.error && e.state !== 'done' ? '<br>' + esc(e.error) : ''}${skipped ? '<br>' + esc(skipped) : ''}`, true);
+        break;
+      }
       case 'spill':
-        toast(e.text);
+        notice(e.text);
         refresh();
         break;
       case 'benchmark':
@@ -786,7 +809,7 @@
         break;
       case 'log':
         if (e.level !== 'info') activity('a-error', `<b>${esc(e.level)}</b> ${esc(e.text)}`);
-        if (e.level === 'error') toast(e.text);
+        if (e.level === 'error') notice(e.text);
         break;
       case 'approval':
         showApproval(e);
@@ -803,6 +826,7 @@
   }
 
   function showStream(stepId, model, goal) {
+    if (quietRun()) return;
     S.streamStep = stepId;
     $('streamBox').hidden = false;
     $('streamHead').textContent = `${model} on ${stepId}${goal ? ': ' + (goal.length > 140 ? goal.slice(0, 138) + '…' : goal) : ''}`;
@@ -812,6 +836,7 @@
   }
 
   function appendStream(t) {
+    if (quietRun()) return;
     const el = $('streamText');
     el.textContent = (el.textContent + t).slice(-5000);
     el.scrollTop = el.scrollHeight;
@@ -1155,10 +1180,10 @@
         : gp ? await tryApi('reviewPr', gp[1])
         : S.pmode === 'follow'
         ? await tryApi('followUp', prevId, task)
-        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', agent: S.pmode === 'build' ? $('agentPick').value : '', attempts: S.pmode === 'build' && +$('attemptsPick').value ? +$('attemptsPick').value : undefined, scope: $('scopePick').value.trim() || undefined, review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
+        : await tryApi('startRun', task, { mode: S.pmode === 'ask' ? 'ask' : 'build', style: S.pmode === 'plan' ? 'steps' : 'agent', agent: S.pmode === 'build' ? $('agentPick').value : '', attempts: S.pmode === 'build' && +$('attemptsPick').value ? +$('attemptsPick').value : undefined, scope: $('scopePick').value.trim() || undefined, quiet: $('quietPick').checked, review: S.pmode === 'plan' && $('reviewPlan').checked, images: S.attach });
       if (!r) { S.runId = prevId; return; }
       S.runId = r.runId; S.steps = new Map(); S.routes = {}; S.looks = {}; S.tourneys = {};
-      S.run = { id: r.runId, task: r.task || task, state: 'planning', steps: [], mode: gp || S.pmode === 'ask' ? 'ask' : 'build', source: gi ? 'issue' : gp ? `pr #${gp[1]}` : undefined };
+      S.run = { id: r.runId, task: r.task || task, state: 'planning', steps: [], mode: gp || S.pmode === 'ask' ? 'ask' : 'build', source: gi ? 'issue' : gp ? `pr #${gp[1]}` : undefined, quiet: $('quietPick').checked };
       S.pmode = S.pmode === 'follow' ? 'build' : S.pmode;
       $('activity').innerHTML = '';
       $('task').value = '';
@@ -1560,6 +1585,9 @@
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
   tryApi('github').then(g => { S.github = g; });
+  // Quiet stays as you left it.
+  try { $('quietPick').checked = localStorage.getItem('lobe.quiet') === '1'; } catch {}
+  $('quietPick').addEventListener('change', () => { try { localStorage.setItem('lobe.quiet', $('quietPick').checked ? '1' : '0'); } catch {} });
   // The Folder box suggests the project's folders.
   tryApi('folders').then(f => { if (f) $('folderList').innerHTML = f.map(x => `<option value="${esc(x)}">`).join(''); });
   setInterval(refresh, 8000);

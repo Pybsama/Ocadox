@@ -515,3 +515,6 @@ table.cmp td.bad { color: var(--bone-dim); }
 /* Folder scope box by the task */
 .scope-pick input { width: 9.5rem; font: inherit; font-size: .85rem; padding: .3rem .5rem; border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: inherit; }
 .scope-pick input:not(:placeholder-shown) { border-color: var(--hot-1); }
+
+/* Quiet mode toggle by the task */
+.quiet-pick { display: inline-flex; align-items: center; gap: .3rem; font-size: .85rem; cursor: pointer; }

@@ -88,6 +88,10 @@ pub struct Sandbox {
     /// Nobody is watching (benchmarks, night shift): commands that would need
     /// approval are refused instead of waiting.
     pub unattended: bool,
+    /// Commands refused because nobody is asked (quiet or unattended runs),
+    /// listed at the end so you can run any of them yourself.
+    /// Shared with Best-of-N attempts' sandboxes, so their skips are listed too.
+    pub refused: Arc<Mutex<Vec<String>>>,
     /// Diff and merge against this commit instead of the starting one
     /// (a follow-up continues another run's branch but shows all changes).
     pub keep_base: Option<String>,
@@ -99,7 +103,7 @@ pub struct Sandbox {
 impl Sandbox {
     pub fn new(cfg: SharedCfg, gov: Arc<Governor>, approvals: Arc<Approvals>, bus: Bus, run_id: String) -> Self {
         let root = cfg.read().unwrap().workspace.clone();
-        Self { cfg, gov, approvals, bus, run_id, start_at: None, unattended: false, keep_base: None, checks: vec![], state: Mutex::new(State { root, ..Default::default() }) }
+        Self { cfg, gov, approvals, bus, run_id, start_at: None, unattended: false, refused: Default::default(), keep_base: None, checks: vec![], state: Mutex::new(State { root, ..Default::default() }) }
     }
 
     pub fn root(&self) -> String {
@@ -202,6 +206,7 @@ impl Sandbox {
             run_id: self.run_id.clone(),
             start_at: None,
             unattended: self.unattended,
+            refused: self.refused.clone(),
             keep_base: None,
             checks: vec![],
             state: Mutex::new(State { root: dir, branch: Some(branch), base: Some(head), worktree: true }),
@@ -410,7 +415,8 @@ impl Sandbox {
             return true;
         }
         if self.unattended {
-            self.bus.emit(json!({"type": "note", "runId": self.run_id, "text": format!("Refused `{command}`: nobody is here to approve it during an unattended run. Add it to sandbox.allowlist to allow it.")}));
+            self.bus.emit(json!({"type": "note", "runId": self.run_id, "text": format!("Skipped `{command}`: it needs approval, and this run doesn't ask. Add it to sandbox.allowlist to allow it.")}));
+            self.refused.lock().unwrap().push(command.to_string());
             return false;
         }
         self.approvals.request(&self.run_id, command).await

@@ -48,6 +48,8 @@ pub struct Run {
     /// Folders this task may change (project-relative); empty: the whole
     /// project. Reading is never limited. See folders.rs.
     pub scope: Vec<String>,
+    /// Quiet mode: works to the end without asking, shows only the result.
+    pub quiet: bool,
     /// Changed files when the run started, so anything changed outside the
     /// scope during it can be undone at the end (your own changes stay).
     pub scope_start: Mutex<Option<crate::folders::Snapshot>>,
@@ -104,6 +106,7 @@ impl Run {
             agent: None,
             attempts: 1,
             scope: vec![],
+            quiet: false,
             scope_start: Mutex::new(None),
             review: false,
             plan_answer: Mutex::new(None),
@@ -138,6 +141,7 @@ impl Run {
             "error": *self.error.lock().unwrap(),
             "branch": self.sandbox.branch(),
             "worktree": self.sandbox.is_worktree(),
+            "quiet": self.quiet,
             "steps": b.steps,
             "notes": b.notes,
             "started": self.started,

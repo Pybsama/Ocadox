@@ -661,7 +661,8 @@ async fn real_main() -> Result<()> {
                                   --attempts=N: try the whole task N times; your tests pick
                                   --agent=name: one of your custom agents (or start with @name)
                                   --scope=src/ui: only change files in that folder (comma-separate several)
-  lobe chat [--scope=dir] [--yes]  keep working in the terminal: each message continues the last task
+                                  --quiet: don't ask anything, show only the result
+  lobe chat [--scope=dir] [--quiet] keep working in the terminal: each message continues the last task
                                   (/diff, /merge, /discard, /new, /ask, /help, /quit)
   lobe ask \"question\"             answer a question about the project, change nothing
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
@@ -692,9 +693,11 @@ async fn run(a: &Args) -> Result<()> {
     let cfg = load_cfg(a)?;
     let engine = Engine::new(cfg, a.flags.contains_key("demo"));
     let yes = a.flags.contains_key("yes");
+    let quiet = a.flags.contains_key("quiet") || engine.cfg.read().unwrap().quiet;
     let mut rx = engine.bus.subscribe();
     engine.start();
     let opts = lobe_core::engine::RunOpts {
+        quiet: Some(quiet),
         mode: a.flags.get("mode").cloned(),
         // --plan: the brain plans steps first. Default: the agent (or default_style in the config).
         style: if a.flags.contains_key("plan") || a.flags.contains_key("review") { Some("steps".into()) } else { a.flags.get("style").cloned() },
@@ -716,7 +719,7 @@ async fn run(a: &Args) -> Result<()> {
     }
     let run_id = started.id.clone();
 
-    let final_state = watch(&engine, &mut rx, &run_id, yes).await;
+    let final_state = watch(&engine, &mut rx, &run_id, yes || quiet, quiet).await;
 
     let runs = engine.runs.lock().unwrap().clone();
     if let Some(r) = runs.iter().find(|r| r.id == run_id) {
@@ -772,9 +775,10 @@ async fn chat(a: &Args) -> Result<()> {
     let ws = cfg.workspace.clone();
     let engine = Engine::new(cfg, a.flags.contains_key("demo"));
     let yes = a.flags.contains_key("yes");
+    let quiet = a.flags.contains_key("quiet") || engine.cfg.read().unwrap().quiet;
     let mut rx = engine.bus.subscribe();
     engine.start();
-    println!("{}", color("1", &format!("Lobe chat in {ws}")));
+    println!("{}", color("1", &format!("Lobe chat in {ws}{}", if quiet { " (quiet)" } else { "" })));
     println!("{}", color("2", CHAT_HELP));
     let mut current: Option<std::sync::Arc<lobe_core::run::Run>> = None;
     loop {
@@ -824,6 +828,7 @@ async fn chat(a: &Args) -> Result<()> {
                             agent: a.flags.get("agent").cloned(),
                             attempts: a.flags.get("attempts").and_then(|n| n.parse().ok()),
                             scope: a.flags.get("scope").map(|s| vec![s.clone()]),
+                            quiet: Some(quiet),
                             ..Default::default()
                         },
                     ),
@@ -835,7 +840,7 @@ async fn chat(a: &Args) -> Result<()> {
                         continue;
                     }
                 };
-                let state = watch(&engine, &mut rx, &run.id, yes).await;
+                let state = watch(&engine, &mut rx, &run.id, yes, quiet).await;
                 if !ask {
                     if state == "done" {
                         println!("{}", color("2", "Keep going with another message, or /diff, /merge, /discard."));
@@ -851,16 +856,58 @@ async fn chat(a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// A quiet run's one message: how it ended, what changed, whether the checks
+/// passed, and the commands it skipped because it doesn't ask.
+fn quiet_result(e: &serde_json::Value, detail: &str) -> String {
+    let st = e["state"].as_str().unwrap_or("");
+    let task = e["task"].as_str().unwrap_or("");
+    let mut out = if st == "done" { color("32", &format!("✓ Done: {task}")) } else { color("31", &format!("✗ {}: {task}", if st == "stopped" { "Stopped" } else { "Didn't finish" })) };
+    let why = e["error"].as_str().unwrap_or(detail);
+    if st != "done" && !why.is_empty() {
+        out.push_str(&format!("\n  {why}"));
+    }
+    let files = e["files"].as_u64().unwrap_or(0);
+    out.push_str("\n ");
+    if files > 0 {
+        out.push_str(&format!(" Changed {files} file{} (+{} -{}).", if files == 1 { "" } else { "s" }, e["added"], e["removed"]));
+    }
+    out.push_str(match (e["checked"].as_bool().unwrap_or(false), st == "done") {
+        (true, true) => " Checks passed.",
+        (true, false) => " Checks didn't pass.",
+        (false, _) => " No checks were run.",
+    });
+    let skipped: Vec<&str> = e["skipped"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
+    if !skipped.is_empty() {
+        out.push_str(&format!("\n  {}", color("33", &format!("Skipped, because they need approval: {}", skipped.join("; ")))));
+    }
+    out
+}
+
 /// Print a run's events as they happen, ask about commands and plans, and
 /// return how it ended: done, failed or stopped.
-async fn watch(engine: &std::sync::Arc<Engine>, rx: &mut tokio::sync::broadcast::Receiver<serde_json::Value>, run_id: &str, yes: bool) -> String {
-loop {
+async fn watch(engine: &std::sync::Arc<Engine>, rx: &mut tokio::sync::broadcast::Receiver<serde_json::Value>, run_id: &str, yes: bool, quiet: bool) -> String {
+    let mut detail = String::new();
+    loop {
         let e = match rx.recv().await {
             Ok(e) => e,
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
             Err(_) => break "failed".to_string(),
         };
         let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
+        // Quiet: nothing while it works, then only the result.
+        if quiet {
+            match s("type").as_str() {
+                "run" if s("runId") == run_id && !s("detail").is_empty() => detail = s("detail"),
+                "answer" if s("runId") == run_id => println!("\n{}\n{}", color("1", &format!("Answer ({})", s("model"))), s("text")),
+                "quiet-done" if s("runId") == run_id => {
+                    let st = s("state");
+                    println!("{}", quiet_result(&e, &detail));
+                    break st;
+                }
+                _ => {}
+            }
+            continue;
+        }
         match s("type").as_str() {
             "route" => println!("\n{}{}", color("35", &format!("◆ {} → {}", s("stepId"), s("model"))), color("2", &format!("  {}", s("reason")))),
             "step" => {

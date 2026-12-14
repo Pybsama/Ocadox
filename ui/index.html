@@ -492,6 +492,7 @@
           </div>
           <label class="check" id="reviewWrap" hidden><input type="checkbox" id="reviewPlan"> Check the plan before it starts</label>
           <label class="agent-pick" id="attemptsWrap" title="Try the whole task several times, with different models; your tests pick the result. Automatic tries again with another model only when the first attempt fails the tests."><span class="visually-hidden">Attempts</span><select id="attemptsPick"><option value="0" selected>Automatic</option><option value="1">1 attempt</option><option value="3">Best of 3</option><option value="5">Best of 5</option></select></label>
+          <label class="quiet-pick" title="Quiet: works to the end without asking you anything (commands that need approval are skipped and listed at the end), shows only the result, and no popups while it works."><input type="checkbox" id="quietPick"> Quiet</label>
           <label class="scope-pick" id="scopeWrap" title="Only change files in this folder (agents can still read the whole project). Empty: the whole project. Separate several with commas."><span class="visually-hidden">Folder</span><input id="scopePick" list="folderList" placeholder="Whole project" spellcheck="false" autocomplete="off"><datalist id="folderList"></datalist></label>
           <label class="agent-pick" id="agentWrap" hidden><span class="visually-hidden">Agent</span><select id="agentPick" title="Run this task with one of your custom agents (or start the task with @name)"><option value="">Default agent</option></select></label>
         </div>

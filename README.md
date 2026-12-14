@@ -211,7 +211,11 @@ Build tasks run one of two ways. Pick in the task box, with `lobe run --plan`, o
 
 Either way, a coding step can't just say it's done. When it calls finish, Lobe runs your checks, and if they fail the step gets the error back and keeps going (up to three times; in Plan mode this happens on the last coding step). Agents may run your check commands and read-only commands (`git status`, `git diff`, `ls`, `cat`, `grep`, `find` without `-exec` or `-delete`, and so on) without asking, even in unattended runs. Anything else still asks you, or is refused when nobody's watching.
 
-### Chat in the terminal
+### Quiet mode
+
+Tick *Quiet* by the task (or `lobe run "..." --quiet`, `lobe chat --quiet`, or `"quiet": true` in the config) and the task works to the end without asking you anything. Commands that would need your approval are skipped, the agent is told to find another way, and they're listed at the end so you can run any of them yourself. While it works, there's no step-by-step activity and no popups. When it's done, you get one summary: how it ended, what changed, whether the checks passed, and what was skipped.
+
+## Chat in the terminal
 
 `lobe chat` keeps a session going in the terminal, the way Claude Code and OpenCode work. Type a task. You see it work, and approve commands as they come up. When it's done, whatever you type next continues the same task, with its changes in place. `/diff` shows the changes so far, `/merge` keeps them, `/discard` throws them away, `/new` starts a fresh task, and `/ask` asks a question without changing anything. `--scope`, `--agent` and `--attempts` work as they do for `lobe run`, and follow-ups keep the same folder and agent.
 

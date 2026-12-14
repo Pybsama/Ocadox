@@ -492,6 +492,9 @@ pub struct Config {
     /// Only use models that can make tool calls: agents work through tools, so
     /// one that can't fails every task. Models found unable are switched off.
     pub require_tools: bool,
+    /// Quiet mode for every task: no questions (commands that need approval
+    /// are skipped and listed at the end), only the result shown, no popups.
+    pub quiet: bool,
     /// Folders tasks may change by default (project-relative); empty: the
     /// whole project. A task can set its own. Reading is never limited.
     pub scope: Vec<String>,
@@ -534,6 +537,7 @@ impl Default for Config {
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
             require_tools: true,
+            quiet: false,
             scope: vec![],
             mcp: vec![],
             max_turns: 16,

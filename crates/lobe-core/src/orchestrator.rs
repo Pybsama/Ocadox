@@ -59,6 +59,10 @@ pub async fn execute(engine: Arc<Engine>, run: Arc<Run>) {
             set_state(&engine, &run, "failed", Some(e.to_string()));
         }
     }
+    // After the final state, so it reports how the run really ended.
+    if run.quiet {
+        quiet_summary(&engine, &run).await;
+    }
 }
 
 /// Wait for a free run slot (parallel_runs). Benchmark replays skip the queue.
@@ -743,6 +747,20 @@ fn record_outcome(engine: &Engine, run: &Run, steps: &[Step], ok: bool, output: 
 
 /// End-of-run bookkeeping: the electricity receipt, learning from which written
 /// lines got changed later, and logging the task for future replays.
+/// The one thing a quiet run shows: how it ended, what changed, whether the
+/// checks passed, and any commands it skipped because it doesn't ask.
+async fn quiet_summary(engine: &Engine, run: &Run) {
+    let diff = if run.mode == "build" { run.sandbox.diff().await } else { String::new() };
+    let files = diff.lines().filter(|l| l.starts_with("diff --git ")).count();
+    let added = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).count();
+    let removed = diff.lines().filter(|l| l.starts_with('-') && !l.starts_with("---")).count();
+    let checked = run.checks.as_ref().is_some_and(|c| !c.is_empty()) || !engine.cfg.read().unwrap().checker.commands.is_empty();
+    let skipped = run.sandbox.refused.lock().unwrap().clone();
+    let error = run.error.lock().unwrap().clone();
+    engine.bus.emit(json!({"type": "quiet-done", "runId": run.id, "task": run.task.lines().next().unwrap_or(""), "state": run.state(), "error": error,
+        "files": files, "added": added, "removed": removed, "checked": checked, "skipped": skipped}));
+}
+
 fn finish(engine: &Engine, run: &Run, ok: bool) {
     // Receipt.
     let e = engine.cfg.read().unwrap().energy.clone();

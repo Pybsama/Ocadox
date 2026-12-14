@@ -59,6 +59,8 @@ pub struct RunOpts {
     pub attempts: Option<u32>,
     /// Folders the task may change; None uses the config's `scope`.
     pub scope: Option<Vec<String>>,
+    /// Quiet mode; None uses the config's `quiet`.
+    pub quiet: Option<bool>,
 }
 
 impl RunOpts {
@@ -76,7 +78,7 @@ impl RunOpts {
                 (bytes.len() <= 8_000_000).then(|| (i["name"].as_str().unwrap_or("image.png").to_string(), bytes))
             })
             .collect();
-        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, style: v["style"].as_str().map(String::from), agent: v["agent"].as_str().filter(|a| !a.is_empty()).map(String::from), attempts: v["attempts"].as_u64().map(|n| n as u32), scope: scope_arg(&v["scope"]), ..Default::default() }
+        Self { mode: v["mode"].as_str().map(String::from), review: v["review"].as_bool().unwrap_or(false), images, style: v["style"].as_str().map(String::from), agent: v["agent"].as_str().filter(|a| !a.is_empty()).map(String::from), attempts: v["attempts"].as_u64().map(|n| n as u32), scope: scope_arg(&v["scope"]), quiet: v["quiet"].as_bool(), ..Default::default() }
     }
 }
 
@@ -1036,7 +1038,8 @@ impl Engine {
     }
 
     pub fn start_run_opts(self: &Arc<Self>, task: &str, opts: RunOpts) -> Result<Arc<Run>> {
-        let RunOpts { base, replay, mut pins, checks, mut mode, review, keep_base, unattended, source, images, mut style, agent, attempts, scope } = opts;
+        let RunOpts { base, replay, mut pins, checks, mut mode, review, keep_base, unattended, source, images, mut style, agent, attempts, scope, quiet } = opts;
+        let quiet = quiet.unwrap_or_else(|| self.cfg.read().unwrap().quiet);
         // Folders the task may change: checked up front so a typo isn't a silent no-op.
         let scope = crate::folders::normalize(&scope.unwrap_or_else(|| self.cfg.read().unwrap().scope.clone()));
         let missing = crate::folders::missing(&self.cfg.read().unwrap().workspace, &scope);
@@ -1107,14 +1110,16 @@ impl Engine {
         let id = format!("{}-{:04x}", chrono_like_stamp(), rand::random::<u16>());
         let mut sandbox = Sandbox::new(self.cfg.clone(), self.governor.clone(), self.approvals.clone(), self.bus.clone(), id.clone());
         sandbox.start_at = base;
-        sandbox.unattended = replay || unattended;
+        // Quiet runs never ask: commands that need approval are skipped.
+        sandbox.unattended = replay || unattended || quiet;
         sandbox.keep_base = keep_base;
         sandbox.checks = checks.clone().unwrap_or_default();
         let mut run = Run::new(id.clone(), task.to_string(), sandbox, self.bus.clone(), replay);
         run.pins = pins;
         run.checks = checks;
         run.mode = if mode.as_deref() == Some("ask") { "ask".into() } else { "build".into() };
-        run.review = review && !replay && !unattended && run.mode == "build";
+        run.review = review && !replay && !unattended && !quiet && run.mode == "build";
+        run.quiet = quiet;
         // Checking the plan first only makes sense when there is a plan.
         run.style = if run.review { "steps".into() } else { style.filter(|s| s == "agent" || s == "steps").unwrap_or_else(|| self.cfg.read().unwrap().default_style.clone()) };
         run.source = source;
@@ -1126,7 +1131,7 @@ impl Engine {
         run.attempts = attempts.unwrap_or_else(|| if has_checks { self.cfg.read().unwrap().attempts } else { 1 }).clamp(1, 10);
         let run = Arc::new(run);
         self.runs.lock().unwrap().push(run.clone());
-        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "style": run.style, "source": run.source, "scope": run.scope}));
+        self.bus.emit(json!({"type": "run", "runId": id, "state": "planning", "task": task, "replay": replay, "mode": run.mode, "style": run.style, "source": run.source, "scope": run.scope, "quiet": run.quiet}));
         tokio::spawn(crate::orchestrator::execute(self.clone(), run.clone()));
         Ok(run)
     }
