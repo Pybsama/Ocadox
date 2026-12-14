@@ -69,6 +69,11 @@ impl Session {
             "--no-first-run",
             "--no-default-browser-check",
             "--hide-scrollbars",
+            // Pages that animate or record (process videos) run at full speed.
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
+            "--autoplay-policy=no-user-gesture-required",
             "--remote-debugging-port=0",
             &format!("--user-data-dir={}", profile.display()),
             &format!("--window-size={width},{height}"),

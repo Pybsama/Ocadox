@@ -48,6 +48,9 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     if !crate::media::ready(engine, "video") {
         specs.retain(|s| s.name != "make_video");
     }
+    if !crate::art::available(engine) {
+        specs.retain(|s| s.name != "paint" && s.name != "paint_video" && s.name != "promo");
+    }
     if engine.router.route("vision").is_err() {
         specs.retain(|s| s.name != "see");
     }

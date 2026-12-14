@@ -1258,6 +1258,107 @@ async fn agents_make_images_and_videos_and_look_at_them() {
     let _ = std::fs::remove_dir_all(media);
 }
 
+/// A stand-in with the same shape as Kenneth York's Art: a PHP file whose
+/// painting page has render(), usePhoto(), STYLES, PHOTO and playProcess().
+const FAKE_ART_APP: &str = r#"<?php
+function serve_app(bool $live = false): void { ?>
+<!DOCTYPE html><html><body>
+<canvas id="art" width="300" height="300"></canvas><input id="seed">
+<select id="vfmt"><option value="vt">vt</option><option value="sq">sq</option></select>
+<select id="vlen"><option value="custom">custom</option></select><input id="vcustom"><select id="vsnd"><option value="none">none</option></select>
+<script>window.SEEDWORKS={csrf:<?= json_encode($_SESSION['csrf']) ?>};
+const STYLES=['any','landscape','seaside'],PHOTO={oil:1,mine:1},cv=document.getElementById('art'),g=cv.getContext('2d');let style='any',photo=null;
+function usePhoto(img){photo=img}
+function render(seed,st,record=true){g.fillStyle='hsl('+(seed%360)+',60%,50%)';g.fillRect(0,0,300,300);if(st.startsWith('ph_')&&photo)g.drawImage(photo,50,50,200,200);window.lastPainted=st}
+async function playProcess(record){const secs=+document.getElementById('vcustom').value;const rec=new MediaRecorder(cv.captureStream(15));rec.start(500);
+  const t0=performance.now();await new Promise(r=>{(function f(){g.fillStyle='hsl('+((performance.now()-t0)/10%360)+',70%,50%)';g.fillRect(0,0,300,300);if(performance.now()-t0<secs*1000)requestAnimationFrame(f);else r()})()});
+  await new Promise(r=>{rec.onstop=r;rec.stop()})}
+</script></body></html>
+<?php }
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_paint_with_your_own_art_engine() {
+    let ws = tmp_repo();
+    let app = std::path::Path::new(&ws).join("art-app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("index.php"), FAKE_ART_APP).unwrap();
+    let media = std::env::temp_dir().join(format!("lobe-art-{:08x}", rand::random::<u32>()));
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "media": {"dir": media}, "art": {"app": app}})), true);
+    if !lobe_core::art::available(&e) {
+        eprintln!("No Chrome here: skipping the painting test.");
+        return;
+    }
+    e.start();
+    let run = e.start_run_opts("add a greeting module", Default::default()).unwrap();
+    wait_done(&run).await;
+    let root = std::path::PathBuf::from(run.sandbox.root());
+    std::fs::write(root.join("shot.png"), base64::Engine::decode(&base64::engine::general_purpose::STANDARD, "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==").unwrap()).unwrap();
+    let call = |tool: &'static str, args: Value| {
+        let (e, run) = (&e, &run);
+        async move { lobe_core::tools::call(e, run, &[], tool, args.as_object().unwrap(), None).await }
+    };
+
+    let (ok, msg) = call("paint", json!({"style": "landscape", "seed": 314, "path": "art/key.png"})).await;
+    assert!(ok, "{msg}");
+    let png = std::fs::read(root.join("art/key.png")).unwrap();
+    assert_eq!(&png[1..4], b"PNG");
+    assert!(msg.contains("seed 314") && msg.contains("no AI"), "{msg}");
+
+    // Paint my photo: a project image repainted in a photo style.
+    let (ok, msg) = call("paint", json!({"style": "oil", "photo": "shot.png", "path": "art/shot-oil.png"})).await;
+    assert!(ok && msg.contains(" oil "), "{msg}");
+
+    let (ok, msg) = call("paint", json!({"style": "cubism-ish", "path": "art/x.png"})).await;
+    assert!(!ok && msg.contains("landscape") && msg.contains("mine"), "the styles are listed: {msg}");
+
+    // A promo: the painting with a headline and button, at YouTube thumbnail size.
+    let (ok, msg) = call("promo", json!({"kind": "thumbnail", "title": "Block Worlds is out", "cta": "Play free", "style": "landscape", "path": "art/thumb.png"})).await;
+    assert!(ok, "{msg}");
+    let png = std::fs::read(root.join("art/thumb.png")).unwrap();
+    let dim = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+    assert_eq!((dim(16), dim(20)), (1280, 720));
+    let (ok, msg) = call("promo", json!({"kind": "billboard", "title": "x", "path": "art/x.png"})).await;
+    assert!(!ok && msg.contains("thumbnail, square"), "{msg}");
+
+    let (ok, msg) = call("paint_video", json!({"style": "seaside", "seconds": 5, "shape": "sq", "path": "art/process.mp4"})).await;
+    assert!(ok, "{msg}");
+    let made = ["art/process.mp4", "art/process.webm"].iter().map(|p| root.join(p)).find(|p| p.is_file()).expect("a video file");
+    assert!(std::fs::metadata(made).unwrap().len() > 1000);
+    let _ = std::fs::remove_dir_all(media);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_in_a_copy_then_bring_it_back() {
+    let ws = tmp_repo();
+    let w = std::path::Path::new(&ws);
+    std::fs::write(w.join(".gitignore"), "assets/\n").unwrap();
+    std::fs::create_dir_all(w.join("assets")).unwrap();
+    std::fs::write(w.join("assets/song.ogg"), "big").unwrap();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    let made = lobe_core::copy::make(&e).await.unwrap();
+    let copy = std::path::PathBuf::from(made["copy"].as_str().unwrap());
+    assert!(copy.join("assets/song.ogg").is_file(), "the copy has files git doesn't track, so it runs");
+    assert!(!copy.join(".lobe/worktrees").exists());
+    assert_eq!(lobe_core::copy::make(&e).await.unwrap()["copy"], made["copy"], "asking again returns the same copy");
+
+    // A change in the copy (not committed) comes back into the main repository.
+    std::fs::write(copy.join("README.md"), "hi from the copy\n").unwrap();
+    let back = lobe_core::copy::back(&e).await.unwrap();
+    assert_eq!(back["commits"], 1);
+    assert_eq!(std::fs::read_to_string(w.join("README.md")).unwrap(), "hi from the copy\n");
+
+    // The same line changed in both places: nothing changes, and it says why.
+    std::fs::write(copy.join("README.md"), "copy says\n").unwrap();
+    std::fs::write(w.join("README.md"), "main says\n").unwrap();
+    assert!(Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "main edit"]).current_dir(w).status().unwrap().success());
+    let err = lobe_core::copy::back(&e).await.unwrap_err().to_string();
+    assert!(err.contains("README.md") && err.contains("changed in both"), "{err}");
+    assert_eq!(std::fs::read_to_string(w.join("README.md")).unwrap(), "main says\n");
+    assert!(!w.join(".git/MERGE_HEAD").exists());
+    let _ = std::fs::remove_dir_all(copy);
+}
+
 #[test]
 fn read_only_commands_need_no_approval() {
     use lobe_core::sandbox::read_only;

@@ -367,6 +367,10 @@
         <label>and video with <select id="mediaVideoQ"><option value="fast">Fast</option><option value="quality">Quality</option></select></label>
       </div>
       <p class="hint" id="mediaProgress" aria-live="polite"></p>
+      <h4>Your own art engine (no AI)</h4>
+      <p class="hint">Point Lobe at your copy of Kenneth York’s Art and agents can paint with it: key art, thumbnails, game screenshots repainted in your style, and process videos of a painting being made. It runs on this computer in a hidden browser; nothing goes to your server.</p>
+      <form id="artForm" class="media-q"><label>index.php or its folder <input id="artApp" size="40" placeholder="D:\Documents\KennethYorkArt" spellcheck="false"></label><button class="btn">Save</button></form>
+      <p class="hint" id="artStat"></p>
     </section>
 
     <section class="imp">
@@ -489,6 +493,7 @@
       </div>
     </div>
     <ul class="cmd-list" id="cmdList" role="listbox" aria-label="Commands" hidden></ul>
+    <div class="copy-bar" id="copyBar" aria-live="polite"></div>
     <form class="prompt" id="promptForm">
       <div class="prompt-main">
         <label for="task" class="visually-hidden">Task</label>

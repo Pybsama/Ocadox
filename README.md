@@ -224,6 +224,20 @@ Agents can make images and short videos during tasks (sprites, textures, icons, 
 
 All of them are Apache 2.0, so what you make can be used commercially. Set them up in Improve > Images and video, or with `lobe media setup fast-image,fast-video` (or `all`). Agents get three tools: `make_image` and `make_video` (saved into the project, inside the task's folder if it has one) and `see`, which needs a vision model and, for videos, ffmpeg. You can also make one yourself: `lobe media image "launch poster for my game, bold title text" poster.png --quality`. Videos are saved as `.webm`, `.webp` or `.avi`, not `.mp4`.
 
+## Your own art engine (no AI)
+
+If you make art with Kenneth York's Art, point Lobe at it (Improve > Images and video, or `"art": {"app": "path/to/index.php"}`). Agents can then use it with three tools, and nothing is AI:
+
+- `paint` makes a painting from a seed and style (`mine` is the signature style, or a subject like `landscape`), or repaints a project image such as a game screenshot in a photo style (`mine`, `oil`, `watercolour`, `kintsugi`...). The same seed and style always paint the same picture.
+- `paint_video` records a process video of a painting being made: vertical, square, 4:5 or 16:9, saved as MP4. It plays in real time.
+- `promo` makes a finished promotional piece. The painting fills the frame (with no print border), and a headline, subtitle, button line and logo are laid out for where it'll go: YouTube thumbnail, square post, 4:5 feed, 9:16 story, 3:1 banner or 2:3 poster.
+
+Lobe reads the painting page out of your app and runs it in its headless browser on your computer. Nothing of the app is copied into Lobe, and nothing is sent to your server. From the terminal: `lobe media paint out.png --style=mine --seed=314`, `lobe media paint-video out.mp4 --seconds=70 --shape=vt`, `lobe media promo thumb.png --kind=thumbnail --title="Block Worlds is out" --cta="Play free" --photo=screenshot.png`.
+
+## Work in a copy
+
+Click *Work in a copy* (or run `lobe copy`) and Lobe makes a full copy of the project next to it (`<name>-copy`), with every file, including assets git doesn't track, so you can run it. The desktop app reopens on the copy. Lobe changes the copy while you run and test it; your main repository isn't touched. When it works, click *Bring changes back* (or `lobe copy back`, from either folder). Anything not yet committed in the copy is committed, and the copy's commits are merged into the main repository. If the same lines changed in both places, nothing changes and Lobe says which files. *Get main's changes* (`lobe copy update`) brings the main repository's newer work into the copy. Files git doesn't track stay in the copy.
+
 ## Quiet mode
 
 Tick *Quiet* by the task (or `lobe run "..." --quiet`, `lobe chat --quiet`, or `"quiet": true` in the config) and the task works to the end without asking you anything. Commands that would need your approval are skipped, the agent is told to find another way, and they're listed at the end so you can run any of them yourself. While it works, there's no step-by-step activity and no popups. When it's done, you get one summary: how it ended, what changed, whether the checks passed, and what was skipped.

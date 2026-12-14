@@ -1107,7 +1107,35 @@
     if (e.phase === 'error') { pgRunning(false); $('pgProgress').textContent = e.error; }
   }
 
+  function showArt(a) {
+    if (!a) return;
+    $('artApp').value = a.app || '';
+    $('artStat').textContent = !a.app ? 'Not set.' : !a.found ? 'Lobe can’t find index.php there.' : !a.browser ? 'Found. Painting also needs Chrome, Chromium or Edge.' : 'Ready: agents can paint and record process videos.';
+  }
+
+  // Work in a copy: a full copy of the project to change and test; bring the
+  // changes back to the main repository when they work.
+  async function loadCopy() {
+    const c = await api('copyInfo').catch(() => null);
+    const bar = $('copyBar');
+    if (!c) { bar.innerHTML = ''; return; }
+    const name = p => esc(String(p).split(/[\\/]/).filter(Boolean).pop());
+    bar.innerHTML = c.role === 'copy'
+      ? `<span>Working in a copy of <b>${name(c.main)}</b>. Your main repository isn’t touched until you bring the changes back.</span>
+         <button class="btn" type="button" id="copyBack">Bring changes back</button><button class="btn btn-quiet" type="button" id="copyUpdate">Get main’s changes</button>`
+      : c.role === 'main'
+      ? `<span>This project has a copy: <b>${name(c.copy)}</b>.</span><button class="btn btn-quiet" type="button" id="copyOpen">Open the copy</button><button class="btn btn-quiet" type="button" id="copyBack">Bring its changes back</button>`
+      : `<button class="btn btn-quiet" type="button" id="copyMake" title="Makes a full copy of this project next to it. Lobe changes the copy while you run and test it; bring the changes back when you know they work.">Work in a copy</button>`;
+    S.copy = c;
+  }
+
+  async function openFolder(path) {
+    if (Lobe.openFolder) { await Lobe.openFolder(path).catch(e => toast(String(e.message || e))); return; }
+    toast(`Open it: in a terminal, cd "${path}" and run lobe serve (or lobe chat).`);
+  }
+
   async function loadMedia() {
+    showArt(await api('artStatus').catch(() => null));
     const st = await api('mediaStatus').catch(() => null);
     if (!st) return;
     $('mediaList').innerHTML = st.presets.map(p => `<li><b>${esc(p.label.split(':')[0])}</b> ${esc(p.label.split(':').slice(1).join(':').trim())}<span class="hint"> ${p.installed ? 'Ready' : `${p.to_download_gb} GB to download`}</span>${p.installed ? '' : ` <button class="btn" data-media-setup="${esc(p.id)}">Set up</button>`}</li>`).join('')
@@ -1626,6 +1654,24 @@
   for (const [id, kind] of [['mediaImageQ', 'image'], ['mediaVideoQ', 'video']]) {
     $(id).addEventListener('change', () => tryApi('mediaQuality', kind, $(id).value));
   }
+  $('artForm').addEventListener('submit', async ev => { ev.preventDefault(); const r = await tryApi('setArtApp', $('artApp').value); if (r) { showArt(r); if (r.available) toast('Saved. Agents can paint with your art engine.'); } });
+  $('copyBar').addEventListener('click', async ev => {
+    const id = ev.target.id;
+    if (id === 'copyMake') {
+      ev.target.disabled = true; ev.target.textContent = 'Copying…';
+      const r = await tryApi('copyMake');
+      if (r) { toast(`Made a copy: ${r.copy}. Opening it.`); await openFolder(r.copy); }
+      loadCopy();
+    } else if (id === 'copyOpen') {
+      openFolder(S.copy.copy);
+    } else if (id === 'copyBack' || id === 'copyUpdate') {
+      ev.target.disabled = true;
+      const r = await tryApi(id);
+      if (r) toast(r.commits ? `${id === 'copyBack' ? 'Brought back' : 'Got'} ${r.commits} commit${r.commits === 1 ? '' : 's'} (${r.files.length} file${r.files.length === 1 ? '' : 's'}).${id === 'copyBack' ? ' Files git doesn’t track stay in the copy.' : ''}` : 'Nothing new to bring over.');
+      loadCopy();
+    }
+  });
+  loadCopy();
   // Quiet stays as you left it.
   try { $('quietPick').checked = localStorage.getItem('lobe.quiet') === '1'; } catch {}
   $('quietPick').addEventListener('change', () => { try { localStorage.setItem('lobe.quiet', $('quietPick').checked ? '1' : '0'); } catch {} });

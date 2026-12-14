@@ -161,6 +161,38 @@ async fn real_main() -> Result<()> {
             }
         }
         "media" => media(&a).await?,
+        "copy" => {
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, false);
+            let show = |r: &serde_json::Value| {
+                let files = r["files"].as_array().map(|f| f.len()).unwrap_or(0);
+                format!("{} commit(s), {files} file(s) changed.", r["commits"])
+            };
+            match a.pos.first().map(String::as_str).unwrap_or("") {
+                "" => {
+                    let before = lobe_core::copy::info(&engine);
+                    let r = lobe_core::copy::make(&engine).await?;
+                    if before["role"] == "main" {
+                        println!("This project already has a copy: {}", r["copy"].as_str().unwrap_or(""));
+                    } else {
+                        println!("{}", color("32", &format!("Made a copy: {}", r["copy"].as_str().unwrap_or(""))));
+                    }
+                    println!("Work there (cd into it, then lobe chat or lobe serve). Run and test it; your main repository isn't touched.");
+                    println!("When it works: lobe copy back (from either folder).");
+                }
+                "back" => {
+                    let r = lobe_core::copy::back(&engine).await?;
+                    println!("{}", color("32", &format!("Brought back into {}: {}", r["main"].as_str().unwrap_or(""), show(&r))));
+                    println!("{}", color("2", r["note"].as_str().unwrap_or("")));
+                }
+                "update" => {
+                    let r = lobe_core::copy::update(&engine).await?;
+                    println!("{}", color("32", &format!("The copy now has the main repository's changes: {}", show(&r))));
+                }
+                "status" => println!("{}", serde_json::to_string_pretty(&lobe_core::copy::info(&engine))?),
+                other => bail!("No `lobe copy {other}`. Try: lobe copy, lobe copy back, lobe copy update."),
+            }
+        }
         "skills" => {
             let cfg = load_cfg(&a)?;
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
@@ -663,7 +695,10 @@ async fn real_main() -> Result<()> {
                                   --agent=name: one of your custom agents (or start with @name)
                                   --scope=src/ui: only change files in that folder (comma-separate several)
                                   --quiet: don't ask anything, show only the result
+  lobe copy [back|update]         work in a full copy of this repository; bring the changes back when they work
   lobe media [setup|image|video]  local images and video: what's set up, download models, make one
+  lobe media paint out.png        paint with your own art engine (art.app), no AI; paint-video records it
+  lobe media promo out.png --title=..  a painting laid out as a thumbnail, post, story, banner or poster
   lobe chat [--scope=dir] [--quiet] keep working in the terminal: each message continues the last task
                                   (/diff, /merge, /discard, /new, /ask, /help, /quit)
   lobe ask \"question\"             answer a question about the project, change nothing
@@ -1088,7 +1123,41 @@ async fn media(a: &Args) -> Result<()> {
             }
             println!("{}", lobe_core::media::make(&engine, "cli", None, sub, &ask, &path).await?);
         }
-        other => bail!("No `lobe media {other}`. Try: lobe media, lobe media setup, lobe media image, lobe media video."),
+        // Your own art engine (no AI): a painting, or a process video of one.
+        "paint" | "paint-video" => {
+            let Some(out) = a.pos.get(1) else {
+                bail!("Usage: lobe media {sub} out.{} [--style=mine] [--seed=N] [--photo=shot.png]{}", if sub == "paint" { "png" } else { "mp4" }, if sub == "paint-video" { " [--seconds=70] [--shape=vt|sq|ig|hz] [--sound]" } else { "" });
+            };
+            let here = std::env::current_dir()?;
+            let p = lobe_core::art::Paint {
+                style: a.flags.get("style").cloned().unwrap_or_else(|| "mine".into()),
+                seed: a.flags.get("seed").and_then(|s| s.parse().ok()),
+                photo: a.flags.get("photo").map(|f| here.join(f)),
+                seconds: a.flags.get("seconds").and_then(|s| s.parse().ok()),
+                shape: a.flags.get("shape").cloned(),
+                sound: a.flags.contains_key("sound"),
+                border: if a.flags.contains_key("no-border") { Some(false) } else { None },
+            };
+            let path = here.join(out);
+            println!("{}", if sub == "paint" { lobe_core::art::paint(&engine, "cli", &p, &path).await? } else { lobe_core::art::process_video(&engine, "cli", &p, &path).await? });
+        }
+        "promo" => {
+            let (Some(out), Some(title)) = (a.pos.get(1), a.flags.get("title")) else {
+                bail!("Usage: lobe media promo out.png --title=\"Headline\" [--kind=thumbnail|square|portrait|story|banner|poster] [--subtitle=..] [--cta=..] [--style=mine] [--seed=N] [--photo=shot.png] [--logo=logo.png] [--font=serif]");
+            };
+            let here = std::env::current_dir()?;
+            let p = lobe_core::art::Promo {
+                kind: a.flags.get("kind").cloned().unwrap_or_else(|| "square".into()),
+                title: title.clone(),
+                subtitle: a.flags.get("subtitle").cloned().unwrap_or_default(),
+                cta: a.flags.get("cta").cloned().unwrap_or_default(),
+                logo: a.flags.get("logo").map(|f| here.join(f)),
+                font: a.flags.get("font").cloned().unwrap_or_default(),
+                paint: lobe_core::art::Paint { style: a.flags.get("style").cloned().unwrap_or_else(|| "mine".into()), seed: a.flags.get("seed").and_then(|s| s.parse().ok()), photo: a.flags.get("photo").map(|f| here.join(f)), ..Default::default() },
+            };
+            println!("{}", lobe_core::art::promo(&engine, "cli", &p, &here.join(out)).await?);
+        }
+        other => bail!("No `lobe media {other}`. Try: lobe media, lobe media setup, lobe media image, lobe media video, lobe media paint, lobe media paint-video, lobe media promo."),
     }
     Ok(())
 }

@@ -46,6 +46,26 @@ async fn app_update_install(app: tauri::AppHandle) -> Result<(), String> {
     app.restart();
 }
 
+/// Open Lobe on another folder (a copy of the project): start a new window of
+/// the app there, with that folder's config if it has one, and close this one.
+#[tauri::command]
+fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = std::path::Path::new(&path);
+    if !dir.is_dir() {
+        return Err(format!("There's no folder at {path}."));
+    }
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(format!("--workspace={path}"));
+    let cfg = dir.join("lobe.config.json");
+    if cfg.is_file() {
+        cmd.arg(format!("--config={}", cfg.display()));
+    }
+    cmd.spawn().map_err(|e| format!("Couldn't open Lobe there: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 async fn lobe_call(state: State<'_, Lobe>, method: String, args: Vec<Value>) -> Result<Value, String> {
     if !API.contains(&method.as_str()) {
@@ -153,7 +173,7 @@ pub fn run() {
             app.manage(Lobe(engine));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![lobe_call, app_update_install])
+        .invoke_handler(tauri::generate_handler![lobe_call, app_update_install, open_folder])
         .run(tauri::generate_context!())
         .expect("error while running Lobe");
 }

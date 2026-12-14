@@ -120,6 +120,24 @@ const BUILTIN: &[Def] = &[
         example: r#"{"prompt": "slow camera pan over a misty pixel-art forest at dawn", "path": "assets/intro.webm", "seconds": 3}"#,
     },
     Def {
+        name: "paint",
+        description: "Paint a picture with the owner's own art engine (Kenneth York's Art, no AI) and save it as a PNG: key art, backgrounds, thumbnails, posters in the artist's style. style \"mine\" is the artist's signature style; subjects like \"landscape\", \"seaside\", \"castles\". With a photo (for example a game screenshot) it repaints the photo: styles like \"mine\", \"oil\", \"watercolour\", \"impressionist\", \"kintsugi\". The same seed and style always give the same picture.",
+        params: || obj(json!({"style": {"type": "string"}, "path": {"type": "string", "description": "Where to save it (.png)"}, "seed": {"type": "integer", "description": "Optional; a new one each time if left out"}, "photo": {"type": "string", "description": "Optional: a project image to repaint"}}), &["style", "path"]),
+        example: r#"{"style": "mine", "photo": "screenshots/level1.png", "path": "marketing/level1-painted.png"}"#,
+    },
+    Def {
+        name: "paint_video",
+        description: "Record a process video of the owner's art engine painting a picture stroke by stroke (no AI), for social posts and trailers. Takes as long as the video (real time). shape: vt (vertical 9:16), sq (square), ig (4:5), hz (16:9). Saved as MP4 where the browser can, else WebM.",
+        params: || obj(json!({"style": {"type": "string"}, "path": {"type": "string"}, "seconds": {"type": "integer", "description": "5 to 600, default 30"}, "shape": {"type": "string", "enum": ["vt", "sq", "ig", "hz"]}, "seed": {"type": "integer"}, "photo": {"type": "string"}, "sound": {"type": "boolean", "description": "Ambient sound; default off"}}), &["style", "path"]),
+        example: r#"{"style": "mine", "path": "marketing/painting.mp4", "seconds": 70, "shape": "vt"}"#,
+    },
+    Def {
+        name: "promo",
+        description: "Make a finished promotional piece (no AI): one of the owner's paintings with a headline, optional subtitle and button line (\"Play free on Steam\", \"Prints available\") and a logo, laid out for where it'll be posted: thumbnail (YouTube 16:9), square, portrait (4:5 feed), story (9:16 Shorts/Reels/TikTok), banner (3:1 header), poster (2:3). Use a game screenshot as photo to promote a game in the artist's style.",
+        params: || obj(json!({"kind": {"type": "string", "enum": ["thumbnail", "square", "portrait", "story", "banner", "poster"]}, "title": {"type": "string", "description": "The headline: short and bold"}, "subtitle": {"type": "string"}, "cta": {"type": "string", "description": "Button line, e.g. Play free"}, "path": {"type": "string", "description": "Where to save it (.png)"}, "style": {"type": "string", "description": "Painting style; default mine"}, "seed": {"type": "integer"}, "photo": {"type": "string", "description": "Optional image to repaint, e.g. a game screenshot"}, "logo": {"type": "string", "description": "Optional logo image (PNG with transparency works best)"}, "font": {"type": "string", "enum": ["sans", "serif"]}}), &["kind", "title", "path"]),
+        example: r#"{"kind": "thumbnail", "title": "Block Worlds is out", "cta": "Play free", "photo": "screenshots/world.png", "path": "marketing/launch-thumb.png"}"#,
+    },
+    Def {
         name: "see",
         description: "Look at an image or video in the project (a screenshot, a mockup, a sprite you made, a recording of a bug) and get an answer to a question about it from a vision model.",
         params: || obj(json!({"path": {"type": "string"}, "question": {"type": "string", "description": "What you want to know about it"}}), &["path", "question"]),
@@ -310,6 +328,47 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
                 };
                 let kind = if tool == "make_image" { "image" } else { "video" };
                 crate::media::make(engine, &run.id, caller, kind, &ask, &out).await.map_err(|e| e.to_string())
+            }
+        },
+        "promo" => match (resolve(&root, &s("path")), [s("photo"), s("logo")].map(|f| if f.is_empty() { Ok(None) } else { resolve(&root, &f).map(Some) })) {
+            (Err(e), _) | (_, [Err(e), _]) | (_, [_, Err(e)]) => Err(e),
+            (Ok(out), _) if !crate::folders::allows(&run.scope, &rel_of(&root, &out.to_string_lossy())) => Err(crate::folders::refusal(&run.scope, &s("path"))),
+            (Ok(out), [Ok(photo), Ok(logo)]) => {
+                let p = crate::art::Promo {
+                    kind: s("kind"),
+                    title: s("title"),
+                    subtitle: s("subtitle"),
+                    cta: s("cta"),
+                    logo,
+                    font: s("font"),
+                    paint: crate::art::Paint { style: s("style"), seed: args.get("seed").and_then(Value::as_u64).map(|n| n as u32), photo, ..Default::default() },
+                };
+                crate::art::promo(engine, &run.id, &p, &out).await.map_err(|e| e.to_string())
+            }
+        },
+        "paint" | "paint_video" => match resolve(&root, &s("path")) {
+            Err(e) => Err(e),
+            Ok(out) if !crate::folders::allows(&run.scope, &rel_of(&root, &out.to_string_lossy())) => Err(crate::folders::refusal(&run.scope, &s("path"))),
+            Ok(out) => {
+                let photo = match s("photo").as_str() {
+                    "" => Ok(None),
+                    p => resolve(&root, p).map(Some),
+                };
+                match photo {
+                    Err(e) => Err(e),
+                    Ok(photo) => {
+                        let p = crate::art::Paint {
+                            style: s("style"),
+                            seed: args.get("seed").and_then(Value::as_u64).map(|n| n as u32),
+                            photo,
+                            seconds: args.get("seconds").and_then(Value::as_u64).map(|n| n as u32),
+                            shape: Some(s("shape")).filter(|x| !x.is_empty()),
+                            sound: args.get("sound").and_then(Value::as_bool).unwrap_or(false),
+                            border: args.get("border").and_then(Value::as_bool),
+                        };
+                        if tool == "paint" { crate::art::paint(engine, &run.id, &p, &out).await } else { crate::art::process_video(engine, &run.id, &p, &out).await }.map_err(|e| e.to_string())
+                    }
+                }
             }
         },
         "see" => match resolve(&root, &s("path")) {

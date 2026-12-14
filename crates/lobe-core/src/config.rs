@@ -457,6 +457,8 @@ pub struct Config {
     pub look: LookSpec,
     /// Making images and video locally (see media.rs).
     pub media: crate::media::MediaSpec,
+    /// Your own art engine (Kenneth York's Art), for paintings with no AI.
+    pub art: crate::art::ArtSpec,
     pub energy: EnergySpec,
     pub tournament: TournamentSpec,
     pub doubt: DoubtSpec,
@@ -521,6 +523,7 @@ impl Default for Config {
             checker: CheckerSpec::default(),
             look: LookSpec::default(),
             media: Default::default(),
+            art: Default::default(),
             energy: EnergySpec::default(),
             tournament: TournamentSpec::default(),
             search: SearchSpec::default(),

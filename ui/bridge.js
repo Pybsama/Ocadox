@@ -72,5 +72,7 @@
     on: fn => listeners.push(fn),
     hasToken: () => isDesktop || token !== '',
     installUpdate: () => tauri.core.invoke('app_update_install'),
+    // Reopen the desktop app on another folder (a copy of the project).
+    openFolder: (path) => tauri.core.invoke('open_folder', { path }),
   };
 })();
