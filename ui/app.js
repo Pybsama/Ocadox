@@ -663,6 +663,8 @@
       }
       case 'route':
         if (e.runId !== S.runId) break;
+        // Voices, music and sounds: the engine the brain picked, and why.
+        if (['voice', 'music', 'sound'].includes(e.kind)) { activity('a-note', `<b>Using</b> ${esc(e.reason)}`); break; }
         S.routes[e.stepId] = e;
         if (e.stepId === 'plan') {
           S.planner = e.model;
@@ -1136,6 +1138,7 @@
 
   async function loadMedia() {
     showArt(await api('artStatus').catch(() => null));
+    showAudio(await api('audioStatus').catch(() => null));
     const st = await api('mediaStatus').catch(() => null);
     if (!st) return;
     $('mediaList').innerHTML = st.presets.map(p => `<li><b>${esc(p.label.split(':')[0])}</b> ${esc(p.label.split(':').slice(1).join(':').trim())}<span class="hint"> ${p.installed ? 'Ready' : `${p.to_download_gb} GB to download`}</span>${p.installed ? '' : ` <button class="btn" data-media-setup="${esc(p.id)}">Set up</button>`}</li>`).join('')
@@ -1144,20 +1147,33 @@
     $('mediaVideoQ').value = st.video_quality;
   }
 
+  function showAudio(st) {
+    if (!st) return;
+    const rows = [
+      ['voice', 'Voices', 'Speak lines in a described or copied voice. About 5 GB to download.', st.voice],
+      ['music', 'Music and songs', 'Instrumentals and songs with sung lyrics, up to 10 minutes. About 10 GB to download; needs git.', st.music],
+      ['', 'Sound effects', 'Coins, jumps, lasers, explosions and more, made instantly with no AI.', true],
+    ];
+    $('audioList').innerHTML = rows.map(([id, name, what, ready]) => `<li><b>${name}</b> ${what}<span class="hint"> ${ready ? 'Ready' : 'Not set up'}</span>${ready || !id ? '' : ` <button class="btn" data-audio-setup="${id}">Set up</button>`}</li>`).join('')
+      + (st.mix ? '' : '<li class="hint">Putting sound on videos needs ffmpeg (Windows: <code>winget install Gyan.FFmpeg</code>).</li>');
+  }
+
   function onMedia(e) {
     if (e.state === 'download') {
       const gb = n => (n / 1e9).toFixed(1);
       $('mediaProgress').textContent = `Downloading ${e.file}: ${gb(e.done)}${e.total ? ' of ' + gb(e.total) : ''} GB`;
+    } else if (e.state === 'setup') {
+      $('mediaProgress').textContent = e.text || '';
     } else if (e.state === 'ready') {
       $('mediaProgress').textContent = '';
-      toast('Ready. Agents can now make images and video during tasks.');
+      toast('Ready. Agents can use it during tasks now.');
       loadMedia();
     } else if (e.state === 'error') {
       $('mediaProgress').textContent = '';
       toast(e.error);
       loadMedia();
     } else if (e.state === 'making' && e.runId === S.runId) {
-      activity('a-note', `<b>Making ${e.kind === 'image' ? 'an image' : 'a video'}</b> ${esc(e.prompt)}`);
+      activity('a-note', `<b>Making ${({ image: 'an image', video: 'a video', voice: 'a voice line', music: 'music', promo: 'a promo' })[e.kind] || 'it'}</b> ${esc(e.prompt)}`);
     } else if (e.state === 'made' && e.runId === S.runId) {
       activity('a-pass', `<b>Made</b> ${esc(String(e.path).split(/[\\/]/).pop())} in ${e.seconds}s`);
     }
@@ -1654,6 +1670,13 @@
   for (const [id, kind] of [['mediaImageQ', 'image'], ['mediaVideoQ', 'video']]) {
     $(id).addEventListener('change', () => tryApi('mediaQuality', kind, $(id).value));
   }
+  $('audioList').addEventListener('click', async ev => {
+    const b = ev.target.closest('[data-audio-setup]');
+    if (!b) return;
+    b.disabled = true; b.textContent = 'Setting up…';
+    if (await tryApi('audioSetup', [b.dataset.audioSetup])) $('mediaProgress').textContent = 'Starting…';
+  });
+  $('musicForm').addEventListener('submit', async ev => { ev.preventDefault(); const r = await tryApi('setMusicUrl', $('musicUrl').value); if (r) { showAudio(r); toast(r.music ? 'Saved. Agents can make music.' : 'Saved.'); } });
   $('artForm').addEventListener('submit', async ev => { ev.preventDefault(); const r = await tryApi('setArtApp', $('artApp').value); if (r) { showArt(r); if (r.available) toast('Saved. Agents can paint with your art engine.'); } });
   $('copyBar').addEventListener('click', async ev => {
     const id = ev.target.id;

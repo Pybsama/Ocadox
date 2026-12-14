@@ -371,10 +371,27 @@ pub fn command(engine: &Engine, p: &Preset, ask: &Ask, out: &Path) -> Vec<String
     a
 }
 
-/// One image or video job at a time; they need the whole GPU.
-fn gpu_lock() -> &'static tokio::sync::Mutex<()> {
+/// One image, video or audio job at a time; they need the whole GPU.
+pub(crate) fn gpu_lock() -> &'static tokio::sync::Mutex<()> {
     static L: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     L.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Clear the GPU for a generator: let go of the calling agent's model and
+/// unload every language model. `give_back` takes the caller's model again.
+pub(crate) async fn clear_gpu(engine: &Engine, caller: Option<&str>) {
+    if let Some(c) = caller {
+        engine.scheduler.release(c);
+    }
+    for id in engine.scheduler.resident().keys().cloned().collect::<Vec<_>>() {
+        let _ = engine.scheduler.unload(&id).await;
+    }
+}
+
+pub(crate) async fn give_back(engine: &Engine, caller: Option<&str>) {
+    if let Some(c) = caller {
+        let _ = engine.scheduler.acquire(c, None).await;
+    }
 }
 
 /// Make an image or video at `out` (an absolute path). `caller` is the model of
@@ -394,12 +411,7 @@ pub async fn make(engine: &Engine, run_id: &str, caller: Option<&str>, kind: &st
     engine.bus.emit(json!({"type": "media", "state": "making", "runId": run_id, "kind": kind, "preset": p.id, "prompt": ask.prompt}));
 
     // Clear the GPU: language models out (the caller's too, for now).
-    if let Some(c) = caller {
-        engine.scheduler.release(c);
-    }
-    for id in engine.scheduler.resident().keys().cloned().collect::<Vec<_>>() {
-        let _ = engine.scheduler.unload(&id).await;
-    }
+    clear_gpu(engine, caller).await;
     let tmp = dir(engine).join("out");
     std::fs::create_dir_all(&tmp)?;
     let ext = out.extension().and_then(|e| e.to_str()).unwrap_or(if kind == "image" { "png" } else { "webm" }).to_lowercase();
@@ -410,9 +422,7 @@ pub async fn make(engine: &Engine, run_id: &str, caller: Option<&str>, kind: &st
     let mut argv: Vec<&str> = vec![program.to_str().unwrap_or("sd-cli")];
     argv.extend(args.iter().map(String::as_str));
     let r = crate::proc::run_str(&argv, Some(&tmp.to_string_lossy()), timeout).await;
-    if let Some(c) = caller {
-        let _ = engine.scheduler.acquire(c, None).await;
-    }
+    give_back(engine, caller).await;
     if r.code != 0 || !made.is_file() {
         let tail: String = r.err.lines().chain(r.out.lines()).filter(|l| !l.trim().is_empty()).rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         bail!("Making the {kind} failed ({}).\n{tail}", if r.timed_out { "it took too long".to_string() } else { format!("exit {}", r.code) });

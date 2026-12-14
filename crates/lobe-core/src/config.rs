@@ -459,6 +459,8 @@ pub struct Config {
     pub media: crate::media::MediaSpec,
     /// Your own art engine (Kenneth York's Art), for paintings with no AI.
     pub art: crate::art::ArtSpec,
+    /// Voices, music and sound effects made locally (see audio.rs).
+    pub audio: crate::audio::AudioSpec,
     pub energy: EnergySpec,
     pub tournament: TournamentSpec,
     pub doubt: DoubtSpec,
@@ -523,6 +525,7 @@ impl Default for Config {
             checker: CheckerSpec::default(),
             look: LookSpec::default(),
             media: Default::default(),
+            audio: Default::default(),
             art: Default::default(),
             energy: EnergySpec::default(),
             tournament: TournamentSpec::default(),

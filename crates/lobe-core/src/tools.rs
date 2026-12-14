@@ -138,6 +138,30 @@ const BUILTIN: &[Def] = &[
         example: r#"{"kind": "thumbnail", "title": "Block Worlds is out", "cta": "Play free", "photo": "screenshots/world.png", "path": "marketing/launch-thumb.png"}"#,
     },
     Def {
+        name: "speak",
+        description: "Make a spoken voice line with a local voice model and save it as a .wav: game dialogue, narration for trailers and art videos, announcer lines. voice describes how it should sound (\"gruff old dwarf, slow, amused\", \"warm female narrator, calm\"); like is a short clip of a voice to sound like. Takes seconds to a minute.",
+        params: || obj(json!({"text": {"type": "string", "description": "What is said"}, "path": {"type": "string", "description": "Where to save it (.wav)"}, "voice": {"type": "string", "description": "How the voice sounds: age, gender, accent, mood, pace"}, "like": {"type": "string", "description": "Optional: a project audio clip (3 to 15 seconds) of the voice to copy"}, "like_text": {"type": "string", "description": "Optional: what is said in that clip"}, "language": {"type": "string", "description": "Default English"}}), &["text", "path"]),
+        example: r#"{"text": "Ye dare enter the mines? Then mind the dark.", "voice": "gruff old dwarf, low and slow, a little amused", "path": "audio/voice/dwarf_greeting.wav"}"#,
+    },
+    Def {
+        name: "make_music",
+        description: "Make music with a local music model and save it (.mp3, .wav or .flac): game soundtracks and loops, trailer music, songs with sung lyrics, music for art videos. Describe genre, mood, instruments and tempo. Leave lyrics out for an instrumental; for a song, write lyrics with [verse] and [chorus] tags. Takes a minute or more.",
+        params: || obj(json!({"prompt": {"type": "string", "description": "Genre, mood, instruments, tempo"}, "path": {"type": "string"}, "lyrics": {"type": "string", "description": "Optional sung lyrics"}, "seconds": {"type": "integer", "description": "10 to 600, default 60"}, "seed": {"type": "integer"}}), &["prompt", "path"]),
+        example: r#"{"prompt": "calm fantasy village theme, harp and flute, soft strings, 90 bpm, loopable", "path": "audio/music/village.mp3", "seconds": 90}"#,
+    },
+    Def {
+        name: "make_sound",
+        description: "Make a game sound effect instantly with a synthesizer (no AI) and save it as .wav: coin, jump, laser, explosion, hit, powerup, blip, click. Each seed gives a different variation of the same kind; the same seed always gives the same sound.",
+        params: || obj(json!({"kind": {"type": "string", "enum": crate::sfx::KINDS}, "path": {"type": "string", "description": "Where to save it (.wav)"}, "seed": {"type": "integer"}}), &["kind", "path"]),
+        example: r#"{"kind": "coin", "path": "audio/sfx/coin.wav", "seed": 12}"#,
+    },
+    Def {
+        name: "mix_audio",
+        description: "Put music or a voice-over on a video (needs ffmpeg): for trailers, promos and art process videos. Replaces the video's sound, or mixes with it when keep is true. The video picture is copied unchanged; the result ends with the video.",
+        params: || obj(json!({"video": {"type": "string"}, "audio": {"type": "string"}, "path": {"type": "string", "description": "Where to save the result (.mp4, .mkv or .mov)"}, "volume": {"type": "number", "description": "Audio volume, default 1"}, "keep": {"type": "boolean", "description": "Keep the video's own sound and mix this in"}}), &["video", "audio", "path"]),
+        example: r#"{"video": "marketing/painting.mp4", "audio": "audio/music/calm.mp3", "path": "marketing/painting-music.mp4"}"#,
+    },
+    Def {
         name: "see",
         description: "Look at an image or video in the project (a screenshot, a mockup, a sprite you made, a recording of a bug) and get an answer to a question about it from a vision model.",
         params: || obj(json!({"path": {"type": "string"}, "question": {"type": "string", "description": "What you want to know about it"}}), &["path", "question"]),
@@ -328,6 +352,31 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
                 };
                 let kind = if tool == "make_image" { "image" } else { "video" };
                 crate::media::make(engine, &run.id, caller, kind, &ask, &out).await.map_err(|e| e.to_string())
+            }
+        },
+        "speak" | "make_music" | "make_sound" | "mix_audio" => match resolve(&root, &s("path")) {
+            Err(e) => Err(e),
+            Ok(out) if !crate::folders::allows(&run.scope, &rel_of(&root, &out.to_string_lossy())) => Err(crate::folders::refusal(&run.scope, &s("path"))),
+            Ok(out) => {
+                let seed = args.get("seed").and_then(Value::as_i64);
+                match tool.as_str() {
+                    "speak" => match Some(s("like")).filter(|l| !l.is_empty()).map(|l| resolve(&root, &l)).transpose() {
+                        Err(e) => Err(e),
+                        Ok(like) => {
+                            let sp = crate::audio::Speak { text: s("text"), voice: s("voice"), like, like_text: s("like_text"), language: s("language"), speaker: s("speaker") };
+                            crate::audio::speak(engine, &run.id, caller, &sp, &out).await.map_err(|e| e.to_string())
+                        }
+                    },
+                    "make_music" => {
+                        let m = crate::audio::Music { prompt: s("prompt"), lyrics: s("lyrics"), seconds: n("seconds").unwrap_or(60) as u32, seed };
+                        crate::audio::music(engine, &run.id, caller, &m, &out).await.map_err(|e| e.to_string())
+                    }
+                    "make_sound" => crate::audio::sound(engine, &run.id, &s("kind"), seed.map(|x| x as u32), &out).map_err(|e| e.to_string()),
+                    _ => match (resolve(&root, &s("video")), resolve(&root, &s("audio"))) {
+                        (Err(e), _) | (_, Err(e)) => Err(e),
+                        (Ok(v), Ok(a)) => crate::audio::mix(&v, &a, &out, args.get("volume").and_then(Value::as_f64).unwrap_or(1.0), b("keep").unwrap_or(false)).await.map_err(|e| e.to_string()),
+                    },
+                }
             }
         },
         "promo" => match (resolve(&root, &s("path")), [s("photo"), s("logo")].map(|f| if f.is_empty() { Ok(None) } else { resolve(&root, &f).map(Some) })) {

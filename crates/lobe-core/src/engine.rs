@@ -25,7 +25,7 @@ pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
 pub const API: &[&str] = &[
-    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
+    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
     "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
@@ -542,6 +542,34 @@ impl Engine {
             "setRouting" => self.set_routing(&s(0)),
             "mediaStatus" => Ok(crate::media::status(self)),
             "artStatus" => Ok(crate::art::status(self)),
+            "audioStatus" => Ok(crate::audio::status(self)),
+            "setMusicUrl" => {
+                let url = s(0).trim().trim_end_matches('/').to_string();
+                if !url.is_empty() {
+                    crate::net::model_server(&url, false)?;
+                }
+                self.cfg.write().unwrap().audio.music_url = url.clone();
+                self.cfg.read().unwrap().persist(|raw| raw["audio"]["music_url"] = json!(url));
+                Ok(crate::audio::status(self))
+            }
+            // Voice and music setup downloads several GB: it runs in the background.
+            "audioSetup" => {
+                let ids: Vec<String> = match args.first() {
+                    Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+                    Some(Value::String(s)) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+                    _ => vec![],
+                };
+                if ids.is_empty() {
+                    bail!("Say which to set up: voice, music or both.");
+                }
+                let me = self.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = crate::audio::setup(&me, &ids).await {
+                        me.bus.emit(json!({"type": "media", "state": "error", "error": e.to_string()}));
+                    }
+                });
+                Ok(json!({"started": true}))
+            }
             "copyInfo" => Ok(crate::copy::info(self)),
             "copyMake" => crate::copy::make(self).await,
             "copyBack" => crate::copy::back(self).await,

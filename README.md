@@ -249,6 +249,21 @@ If you make art with Kenneth York's Art, point Lobe at it (Improve > Images and 
 
 Lobe reads the painting page out of your app and runs it in its headless browser on your computer. Nothing of the app is copied into Lobe, and nothing is sent to your server. From the terminal: `lobe media paint out.png --style=mine --seed=314`, `lobe media paint-video out.mp4 --seconds=70 --shape=vt`, `lobe media promo thumb.png --kind=thumbnail --title="Block Worlds is out" --cta="Play free" --photo=screenshot.png`.
 
+## Voices, music and sound effects
+
+Agents can make audio for games, trailers and art videos, all on your computer:
+
+- `speak` says a line in a voice you describe ("gruff old dwarf, slow, amused"), in the voice of a short clip you give it, or in a built-in voice. It uses Qwen3-TTS (Apache 2.0) and saves a `.wav`.
+- `make_music` makes instrumentals, or songs with sung lyrics, from 10 seconds to 10 minutes, as `.mp3`, `.wav` or `.flac`. It uses ACE-Step 1.5 (MIT).
+- `make_sound` makes game sound effects instantly with a synthesizer, no AI: coin, jump, laser, explosion, hit, powerup, blip and click. Each seed gives a variation, and the same seed always gives the same sound.
+- `mix_audio` puts music or a voice-over on a video, for example on a `paint_video` process video. It needs ffmpeg.
+
+The brain routes audio like other work. For each job it picks the engine that fits and is set up (cloning when there's a clip, a designed voice when there's a description), says why in the activity, and records whether it worked, so its scores follow real results. Language models are unloaded while a voice or song is made, and the GPU is used for one job at a time.
+
+Set voices and music up in Improve > Images and video, or with `lobe audio setup voice,music`. Lobe downloads uv and keeps a private Python environment in `~/.lobe/media/audio`, so your own Python isn't touched; on Windows with an NVIDIA card it installs PyTorch with CUDA. Music also needs git. The models download on first use, about 15 GB in all. If you already run ACE-Step, give its address instead (`"audio": {"music_url": "http://127.0.0.1:8001"}`); it must be on your own machine or network. Sound effects need no setup.
+
+From the terminal: `lobe audio speak "Mind the dark." dwarf.wav --voice="gruff old dwarf"`, `lobe audio music "calm fantasy village, harp and flute, 90 bpm" village.mp3 --seconds=90`, `lobe audio sound coin coin.wav --seed=12`, `lobe audio mix painting.mp4 village.mp3 painting-music.mp4`.
+
 ## Work in a copy
 
 Click *Work in a copy* (or run `lobe copy`) and Lobe makes a full copy of the project next to it (`<name>-copy`), with every file, including assets git doesn't track, so you can run it. The desktop app reopens on the copy. Lobe changes the copy while you run and test it; your main repository isn't touched. When it works, click *Bring changes back* (or `lobe copy back`, from either folder). Anything not yet committed in the copy is committed, and the copy's commits are merged into the main repository. If the same lines changed in both places, nothing changes and Lobe says which files. *Get main's changes* (`lobe copy update`) brings the main repository's newer work into the copy. Files git doesn't track stay in the copy.

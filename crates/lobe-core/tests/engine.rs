@@ -1489,3 +1489,138 @@ async fn skills_are_listed_loaded_and_saved() {
     e.call("saveSkill", vec![json!("Deploys"), json!("Use when deploying"), json!("Run make deploy.")]).await.unwrap();
     assert!(lobe_core::skills::get(&e, "deploys").is_some());
 }
+
+/// A stand-in for ACE-Step's API: health, take a job, finish it, serve the file.
+#[cfg(unix)]
+async fn fake_ace_step() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut c, _)) = l.accept().await else { return };
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read the headers, then the body by its length.
+                let (head, mut body) = loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break (String::from_utf8_lossy(&buf[..i]).to_string(), buf[i + 4..].to_vec());
+                    }
+                };
+                let len = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                while body.len() < len {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                let line = head.lines().next().unwrap_or("").to_string();
+                log.lock().unwrap().push(format!("{line} {}", String::from_utf8_lossy(&body)));
+                let (ctype, out): (&str, Vec<u8>) = if line.contains("/health") {
+                    ("application/json", br#"{"data":{"status":"ok"},"code":200}"#.to_vec())
+                } else if line.contains("/release_task") {
+                    ("application/json", br#"{"data":{"task_id":"t1","status":"queued"},"code":200}"#.to_vec())
+                } else if line.contains("/query_result") {
+                    ("application/json", br#"{"data":[{"task_id":"t1","status":1,"result":"[{\"file\": \"/v1/audio?path=%2Ftmp%2Fsong.mp3\", \"status\": 1}]"}],"code":200}"#.to_vec())
+                } else if line.contains("/v1/audio") {
+                    ("audio/mpeg", b"ID3song".to_vec())
+                } else {
+                    ("text/plain", b"no".to_vec())
+                };
+                let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", out.len());
+                let _ = c.write_all(resp.as_bytes()).await;
+                let _ = c.write_all(&out).await;
+            });
+        }
+    });
+    (url, seen)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_make_voices_music_and_sounds_routed_by_the_brain() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = tmp_repo();
+    std::fs::create_dir_all(std::path::Path::new(&ws).join("audio")).unwrap();
+    std::fs::write(std::path::Path::new(&ws).join("audio/.keep"), "").unwrap();
+    let media = std::env::temp_dir().join(format!("lobe-audio-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(&media).unwrap();
+    // A stand-in for the voice model's Python: notes what it was asked and writes a WAV.
+    let py = media.join("python");
+    let asked = media.join("asked.json");
+    std::fs::write(&py, format!("#!/bin/sh\ncp \"$2\" {}\npython3 -c 'import json,sys; a=json.load(open(sys.argv[1])); open(a[\"out\"],\"wb\").write(b\"RIFFvoice\")' \"$2\"\n", asked.display())).unwrap();
+    std::fs::set_permissions(&py, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (ace, seen) = fake_ace_step().await;
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "look": {"enabled": false}, "media": {"dir": media}, "audio": {"python": py, "music_url": ace}})), true);
+    e.start();
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_opts("add a greeting module", lobe_core::engine::RunOpts { scope: Some(vec!["audio".into()]), ..Default::default() }).unwrap();
+    wait_done(&run).await;
+    let root = std::path::PathBuf::from(run.sandbox.root());
+    let call = |tool: &'static str, args: Value| {
+        let (e, run) = (&e, &run);
+        async move { lobe_core::tools::call(e, run, &[], tool, args.as_object().unwrap(), Some("coder-24b")).await }
+    };
+
+    // A sound effect: a real WAV, the same each time for a seed.
+    let (ok, msg) = call("make_sound", json!({"kind": "coin", "path": "audio/coin.wav", "seed": 5})).await;
+    assert!(ok, "{msg}");
+    let wav = std::fs::read(root.join("audio/coin.wav")).unwrap();
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(wav, lobe_core::sfx::make("coin", 5).unwrap().0);
+    let (ok, msg) = call("make_sound", json!({"kind": "coin", "path": "coin.wav"})).await;
+    assert!(!ok && msg.contains("outside this task's folder"), "{msg}");
+
+    // A voice described in words: the brain picks the voice-design engine.
+    let (ok, msg) = call("speak", json!({"text": "Mind the dark.", "voice": "gruff old dwarf", "path": "audio/dwarf.wav"})).await;
+    assert!(ok, "{msg}");
+    assert_eq!(std::fs::read(root.join("audio/dwarf.wav")).unwrap(), b"RIFFvoice");
+    let a: Value = serde_json::from_str(&std::fs::read_to_string(&asked).unwrap()).unwrap();
+    assert_eq!((a["mode"].as_str(), a["voice"].as_str(), a["language"].as_str()), (Some("design"), Some("gruff old dwarf"), Some("English")));
+    // With a clip to sound like: cloning.
+    std::fs::write(root.join("audio/me.wav"), "clip").unwrap();
+    let (ok, msg) = call("speak", json!({"text": "Hello.", "like": "audio/me.wav", "path": "audio/hello.wav"})).await;
+    assert!(ok, "{msg}");
+    let a: Value = serde_json::from_str(&std::fs::read_to_string(&asked).unwrap()).unwrap();
+    assert_eq!(a["mode"], "clone");
+    assert_eq!(e.history.get("qwen3-tts-clone", "voice"), (1, 0));
+
+    // Music from the ACE-Step server, an instrumental when there are no lyrics.
+    let (ok, msg) = call("make_music", json!({"prompt": "calm village theme, harp", "path": "audio/village.mp3", "seconds": 30})).await;
+    assert!(ok, "{msg}");
+    assert_eq!(std::fs::read(root.join("audio/village.mp3")).unwrap(), b"ID3song");
+    let reqs = seen.lock().unwrap().join("\n");
+    assert!(reqs.contains("[Instrumental]") && reqs.contains("\"audio_duration\":30") && reqs.contains("path=%2Ftmp%2Fsong.mp3"), "{reqs}");
+
+    // Each pick was announced with its reason.
+    let mut picks = vec![];
+    while let Ok(ev) = rx.try_recv() {
+        if ev["type"] == "route" && ["voice", "music", "sound"].contains(&ev["kind"].as_str().unwrap_or("")) {
+            picks.push(ev["model"].as_str().unwrap_or("").to_string());
+        }
+    }
+    assert!(picks.starts_with(&["synth".into(), "qwen3-tts-design".into(), "qwen3-tts-clone".into(), "ace-step".into()]), "{picks:?}");
+
+    // Music on a video.
+    if lobe_core::audio::ffmpeg_ready() {
+        let v = root.join("audio/clip.mp4");
+        let made = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=64x64:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"]).arg(&v).status().unwrap();
+        assert!(made.success());
+        let (ok, msg) = call("mix_audio", json!({"video": "audio/clip.mp4", "audio": "audio/coin.wav", "path": "audio/clip-sound.mp4"})).await;
+        assert!(ok, "{msg}");
+        let probe = std::process::Command::new("ffprobe").args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"]).arg(root.join("audio/clip-sound.mp4")).output().unwrap();
+        let kinds = String::from_utf8_lossy(&probe.stdout).to_string();
+        assert!(kinds.contains("video") && kinds.contains("audio"), "{kinds}");
+    }
+    let _ = std::fs::remove_dir_all(media);
+}

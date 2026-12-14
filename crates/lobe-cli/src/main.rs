@@ -161,6 +161,7 @@ async fn real_main() -> Result<()> {
             }
         }
         "media" => media(&a).await?,
+        "audio" => audio(&a).await?,
         "book" => book(&a).await?,
         "copy" => {
             let cfg = load_cfg(&a)?;
@@ -701,6 +702,11 @@ async fn real_main() -> Result<()> {
   lobe media [setup|image|video]  local images and video: what's set up, download models, make one
   lobe media paint out.png        paint with your own art engine (art.app), no AI; paint-video records it
   lobe media promo out.png --title=..  a painting laid out as a thumbnail, post, story, banner or poster
+  lobe audio [setup voice,music]  local voices, music and sound effects: what's set up, download them
+  lobe audio speak \"line\" out.wav --voice=\"gruff old dwarf\"   a voice line (--like=clip.wav to copy a voice)
+  lobe audio music \"lo-fi piano, rain\" out.mp3 [--seconds=90] [--lyrics=song.txt]
+  lobe audio sound coin out.wav [--seed=N]   a game sound effect: coin, jump, laser, explosion, hit, powerup, blip, click
+  lobe audio mix video.mp4 music.mp3 out.mp4 [--keep] [--volume=0.8]   put sound on a video
   lobe chat [--scope=dir] [--quiet] keep working in the terminal: each message continues the last task
                                   (/diff, /merge, /discard, /new, /ask, /help, /quit)
   lobe ask \"question\"             answer a question about the project, change nothing
@@ -1219,6 +1225,93 @@ async fn media(a: &Args) -> Result<()> {
         other => bail!("No `lobe media {other}`. Try: lobe media, lobe media setup, lobe media image, lobe media video, lobe media paint, lobe media paint-video, lobe media promo."),
     }
     Ok(())
+}
+
+/// Local voices, music and sound effects.
+async fn audio(a: &Args) -> Result<()> {
+    let cfg = load_cfg(a)?;
+    let engine = Engine::new(cfg, false);
+    let here = std::env::current_dir()?;
+    let sub = a.pos.first().map(String::as_str).unwrap_or("");
+    // The brain says which engine it picked and why.
+    let mut rx = engine.bus.subscribe();
+    let show = tokio::spawn(async move {
+        while let Ok(e) = rx.recv().await {
+            if e["type"] == "route" {
+                println!("{}", color("2", &format!("Using {}", e["reason"].as_str().unwrap_or(""))));
+            } else if e["type"] == "media" && e["state"] == "setup" && e["text"].as_str().map(|t| !t.is_empty()) == Some(true) {
+                println!("  {}", e["text"].as_str().unwrap_or(""));
+            }
+        }
+    });
+    let r: Result<()> = async {
+        match sub {
+            "" | "status" => {
+                let st = lobe_core::audio::status(&engine);
+                println!("Voices, music and sound effects, in {}", st["dir"].as_str().unwrap_or(""));
+                for e in st["engines"].as_array().into_iter().flatten() {
+                    let ready = e["ready"] == true;
+                    println!("  {} {:<6} {}", if ready { color("32", "✓") } else { color("2", "·") }, e["kind"].as_str().unwrap_or(""), e["label"].as_str().unwrap_or(""));
+                }
+                if st["mix"] != true {
+                    println!("{}", color("2", "  Putting sound on video needs ffmpeg (Windows: winget install Gyan.FFmpeg)."));
+                }
+                println!("{}", color("2", "Set up: lobe audio setup voice,music (several GB; sound effects need nothing)."));
+            }
+            "setup" => {
+                let which = a.pos.get(1).cloned().unwrap_or_else(|| "voice,music".into());
+                let ids: Vec<String> = which.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                lobe_core::audio::setup(&engine, &ids).await?;
+                println!("{}", color("32", "Ready. Agents can now make this audio during tasks."));
+            }
+            "speak" => {
+                let (Some(text), Some(out)) = (a.pos.get(1), a.pos.get(2)) else {
+                    bail!("Usage: lobe audio speak \"what is said\" out.wav [--voice=\"how it sounds\"] [--like=clip.wav --like-text=\"what the clip says\"] [--language=English]");
+                };
+                let s = lobe_core::audio::Speak {
+                    text: text.clone(),
+                    voice: a.flags.get("voice").cloned().unwrap_or_default(),
+                    like: a.flags.get("like").map(|f| here.join(f)),
+                    like_text: a.flags.get("like-text").cloned().unwrap_or_default(),
+                    language: a.flags.get("language").cloned().unwrap_or_default(),
+                    speaker: a.flags.get("speaker").cloned().unwrap_or_default(),
+                };
+                println!("{}", lobe_core::audio::speak(&engine, "cli", None, &s, &here.join(out)).await?);
+            }
+            "music" => {
+                let (Some(prompt), Some(out)) = (a.pos.get(1), a.pos.get(2)) else {
+                    bail!("Usage: lobe audio music \"style, mood, instruments, tempo\" out.mp3 [--seconds=60] [--lyrics=song.txt] [--seed=N]");
+                };
+                let lyrics = match a.flags.get("lyrics") {
+                    Some(f) if here.join(f).is_file() => std::fs::read_to_string(here.join(f))?,
+                    Some(text) => text.clone(),
+                    None => String::new(),
+                };
+                let m = lobe_core::audio::Music { prompt: prompt.clone(), lyrics, seconds: a.flags.get("seconds").and_then(|s| s.parse().ok()).unwrap_or(60), seed: a.flags.get("seed").and_then(|s| s.parse().ok()) };
+                println!("{}", color("2", "Making the music. The language models are unloaded while it runs."));
+                println!("{}", lobe_core::audio::music(&engine, "cli", None, &m, &here.join(out)).await?);
+            }
+            "sound" => {
+                let (Some(kind), Some(out)) = (a.pos.get(1), a.pos.get(2)) else {
+                    bail!("Usage: lobe audio sound <{}> out.wav [--seed=N]", lobe_core::sfx::KINDS.join("|"));
+                };
+                println!("{}", lobe_core::audio::sound(&engine, "cli", kind, a.flags.get("seed").and_then(|s| s.parse().ok()), &here.join(out))?);
+            }
+            "mix" => {
+                let (Some(v), Some(au), Some(out)) = (a.pos.get(1), a.pos.get(2), a.pos.get(3)) else {
+                    bail!("Usage: lobe audio mix video.mp4 sound.mp3 out.mp4 [--keep] [--volume=1]");
+                };
+                println!("{}", lobe_core::audio::mix(&here.join(v), &here.join(au), &here.join(out), a.flags.get("volume").and_then(|s| s.parse().ok()).unwrap_or(1.0), a.flags.contains_key("keep")).await?);
+            }
+            other => bail!("No `lobe audio {other}`. Try: lobe audio, lobe audio setup, lobe audio speak, lobe audio music, lobe audio sound, lobe audio mix."),
+        }
+        Ok(())
+    }
+    .await;
+    // Let the last messages print.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    show.abort();
+    r
 }
 
 /// Download enabled Ollama models that aren't on disk yet, through Ollama's /api/pull.

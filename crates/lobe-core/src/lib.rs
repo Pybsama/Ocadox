@@ -14,6 +14,7 @@ pub mod board;
 pub mod book;
 pub mod arch;
 pub mod art;
+pub mod audio;
 pub mod checks;
 pub mod folders;
 pub mod browser;
@@ -57,6 +58,7 @@ pub mod router;
 pub mod sandbox;
 pub mod schedules;
 pub mod scheduler;
+pub mod sfx;
 pub mod search;
 #[cfg(feature = "server")]
 pub mod server;
