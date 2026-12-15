@@ -79,6 +79,9 @@ async fn lobe_call(state: State<'_, Lobe>, method: String, args: Vec<Value>) -> 
     state.0.call(&method, args).await.map_err(|e| e.to_string())
 }
 
+/// Set when the tray icon couldn't be made.
+static NO_TRAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The corner chat's two sizes: the bubble, and the open chat.
 const BUBBLE: (f64, f64) = (76.0, 76.0);
 const PANEL: (f64, f64) = (400.0, 560.0);
@@ -289,8 +292,16 @@ pub fn run() {
             let corner = engine.cfg.read().unwrap().corner_chat;
             app.manage(Lobe(engine));
             // The tray icon is how you quit while the window is hidden.
-            if let Err(e) = tray(app.handle()) {
-                eprintln!("Lobe couldn't add its tray icon: {e}");
+            // On Linux the tray needs libayatana-appindicator; without it the
+            // tray library panics, so carry on without a tray instead.
+            let h = app.handle().clone();
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tray(&h))) {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("Lobe couldn't add its tray icon: {e}"),
+                Err(_) => {
+                    eprintln!("Lobe couldn't add its tray icon (on Linux, install libayatana-appindicator3). Closing the window quits Lobe.");
+                    NO_TRAY.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
             }
             if corner {
                 match make_mini(app.handle()) {
@@ -307,7 +318,8 @@ pub fn run() {
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                 let corner = w.app_handle().state::<Lobe>().0.cfg.read().unwrap().corner_chat;
-                if w.label() == "main" && corner {
+                // Without a tray there'd be no way to quit, so closing quits.
+                if w.label() == "main" && corner && !NO_TRAY.load(std::sync::atomic::Ordering::SeqCst) {
                     api.prevent_close();
                     let _ = w.hide();
                 }
