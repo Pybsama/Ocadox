@@ -286,6 +286,13 @@ The desktop app now listens on a private local port (in `.lobe/serve.json`), so 
 - **y / n / a** answers a command that needs approval; when a plan is ready, Enter starts it or you type what to change.
 - **Esc** stops a running task, and typing while it runs tells it something. PgUp/PgDn scroll, Up/Down bring back earlier messages, Alt+Enter or Ctrl+J adds a line, Ctrl+C quits.
 
+It borrows OpenCode's keys, so they'll feel familiar, and it all runs on your own models:
+
+- **Ctrl+P** lists everything you can do. **Ctrl+X** is the leader key: then **m** picks a model for the session (or the brain, the default), **a** an agent or worker (also Shift+Tab), **l** an earlier task to continue, **n** a new task, **u** undo the last step, **e** writes the message in your editor (`VISUAL` or `EDITOR`), **y** copies the last answer, **b** shows or hides the panel, **Enter** queues the message to run after the current task, and **q** quits.
+- **!** at the start runs a shell command in the project, with its output in the conversation. **@path#20-45** sends those lines along. **/btw** asks a side question without touching the task.
+
+**The brain panel** on the right (Ctrl+B) shows, live: which model the brain picks for each kind of work and its score (or that you pinned one), what's loaded with a VRAM bar, the governor's limits and whether it has paused work and why, and every model's state. A second bar at the top shows the GPU's load, VRAM, temperature and power, CPU and RAM. From the chat: `/governor`, `/limit temp 80` (or vram, power, cpu, ram, runs; `off` clears), `/pause` and `/resume`, `/routing learned`, `/pin code qwen-27b`, `/models`, `/keep` and `/offline on`. When the governor pauses work (a game starts, the GPU runs hot), the conversation says so and why.
+
 `lobe chat --plain` (or piping it) gives the old line-by-line chat.
 
 ## Builds and releases

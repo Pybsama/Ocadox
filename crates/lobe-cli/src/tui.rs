@@ -3,6 +3,12 @@
 //! what the brain is doing. Each step shows which of your models took it and
 //! why; tool calls, checks and answers stream in as they happen. Ask or Do
 //! (Tab), / for commands, @ for files, y/n for commands that need approval.
+//!
+//! The brain panel on the right (Ctrl+B) shows, live, which model the brain
+//! picks for each kind of work, what's loaded and how much VRAM it takes, the
+//! governor's limits and whether it has paused work, and every model's state.
+//! A second bar shows the GPU, CPU and RAM. /limit, /pause, /resume, /routing,
+//! /pin and /offline change them from here.
 
 use lobe_core::engine::Engine;
 use lobe_core::run::Run;
@@ -31,18 +37,90 @@ const LOCAL: &[(&str, &str)] = &[
     ("/stop", "stop the task that's running"),
     ("/brain", "which model the brain picks for each kind of work, and why"),
     ("/keep", "keep the best set of models loaded on the GPU"),
+    ("/models", "every model: ready or not, loaded, VRAM, best skills"),
+    ("/governor", "the hardware limits and whether work is paused"),
+    ("/limit", "set a limit: vram 20, power 300, temp 80, cpu 50, ram 32, runs 1 (off to clear)"),
+    ("/pause", "pause model work (running steps wait)"),
+    ("/resume", "let work go on"),
+    ("/routing", "how the brain picks: learned, scores or rules"),
+    ("/pin", "always use a model for a kind of work: /pin code qwen-27b (no model: unpin)"),
+    ("/offline", "keep everything on your network: on or off"),
+    ("/panel", "show or hide the brain panel (Ctrl+B)"),
+    ("/model", "pick a model for this session, or let the brain pick (Ctrl+X m)"),
+    ("/agent", "pick an agent or worker for this session (Ctrl+X a, Shift+Tab)"),
+    ("/tasks", "earlier tasks: pick one to continue (Ctrl+X l)"),
+    ("/undo", "take back the last step's changes (Ctrl+X u)"),
+    ("/btw", "a side question that doesn't touch the task"),
+    ("/editor", "write the message in your editor (Ctrl+X e)"),
+    ("/copy", "copy the last answer (Ctrl+X y)"),
     ("/clear", "clear the screen"),
     ("/help", "keys and commands"),
     ("/quit", "leave (changes not merged stay on their branch)"),
 ];
 
-const HELP: &str = "Enter sends. Alt+Enter or Ctrl+J for a new line. Tab switches Ask and Do. \
-Esc stops a running task. PgUp/PgDn scroll. Up/Down for earlier messages. Ctrl+C quits.\n\
-In Do, each message continues the last task until you /merge or /discard it. \
-/ opens commands (/image, /music, your own), @ adds a file, @ada gives the job to a worker.";
+const HELP: &str = "Enter sends, Alt+Enter or Ctrl+J adds a line. Tab switches Ask and Do; Shift+Tab picks an agent or worker. \
+Ctrl+P lists everything you can do. Ctrl+X then: m model, a agent, l earlier tasks, n new task, u undo, e editor, y copy the last answer, b panel, Enter queue the message.\n\
+/ for commands (/image, /music, your own), @ for a file (@src/main.rs#10-40 for lines), ! to run a shell command. \
+In Do, each message continues the last task until you /merge or /discard it. Esc stops a running task; typing while it works tells it something.";
 
 fn dim() -> Style {
     Style::default().fg(Color::DarkGray)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PickKind {
+    Palette,
+    Model,
+    Agent,
+    Task,
+}
+
+struct Picker {
+    kind: PickKind,
+    title: String,
+    items: Vec<(String, String, String)>,
+    filter: String,
+    sel: usize,
+}
+
+impl Picker {
+    fn shown(&self) -> Vec<&(String, String, String)> {
+        let f = self.filter.to_lowercase();
+        self.items.iter().filter(|i| f.is_empty() || i.0.to_lowercase().contains(&f) || i.1.to_lowercase().contains(&f)).collect()
+    }
+}
+
+/// Copy text to the clipboard through the terminal (OSC 52), which works
+/// over SSH too and in most terminals, Windows Terminal included.
+fn copy(text: &str) {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let b = text.as_bytes();
+    let mut out = String::new();
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    use std::io::Write;
+    let _ = write!(std::io::stdout(), "\x1b]52;c;{out}\x07");
+    let _ = std::io::stdout().flush();
+}
+
+/// "@path#20-45" mentions: the lines themselves go along with the message.
+fn line_ranges(ws: &str, text: &str) -> String {
+    let mut extra = String::new();
+    for w in text.split_whitespace() {
+        let Some(m) = w.strip_prefix('@') else { continue };
+        let Some((path, range)) = m.split_once('#') else { continue };
+        let (a, b) = range.split_once('-').unwrap_or((range, range));
+        let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) else { continue };
+        if let Ok(src) = std::fs::read_to_string(std::path::Path::new(ws).join(path)) {
+            let lines: Vec<&str> = src.lines().skip(a.saturating_sub(1)).take(b.saturating_sub(a) + 1).collect();
+            extra += &format!("\n\nLines {a}-{b} of {path}:\n```\n{}\n```", lines.join("\n"));
+        }
+    }
+    extra
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -73,6 +151,25 @@ struct App {
     doing: String,
     asking: bool,
     spin: usize,
+    /// The latest hardware reading, governor state and engine snapshot.
+    hw: Value,
+    gov: Value,
+    snap: Value,
+    panel: bool,
+    ticks: usize,
+    /// Ctrl+X was pressed: the next key is a shortcut.
+    leader: bool,
+    /// A list to pick from (Ctrl+P, models, agents, tasks).
+    picker: Option<Picker>,
+    /// This session's choices: one model for everything, an agent or worker.
+    model: Option<String>,
+    agent: Option<String>,
+    /// Messages waiting for the running task to finish.
+    queue: Vec<String>,
+    last_answer: String,
+    want_editor: bool,
+    /// A task just ended: start the next queued message.
+    queue_due: bool,
     quit: bool,
 }
 
@@ -279,6 +376,7 @@ impl App {
                 self.push(Line::from(Span::styled(format!("Answer ({})", s("model")), Style::default().add_modifier(Modifier::BOLD))));
                 let t = s("text");
                 self.rich(&t);
+                self.last_answer = t;
             }
             "receipt" if mine => {
                 let r = &e["receipt"];
@@ -309,6 +407,18 @@ impl App {
                     self.finished(&id, &st, &s("detail"));
                 }
             }
+            "hw" => self.hw = e["sample"].clone(),
+            "governor" => {
+                let paused = e["paused"].as_bool().unwrap_or(false);
+                let reasons: Vec<String> = e["reasons"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(String::from)).collect();
+                if paused {
+                    self.push(Line::from(vec![Span::styled("⏸ The governor paused work: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)), Span::raw(reasons.join(", "))]));
+                } else {
+                    self.push(Line::from(Span::styled("▶ The governor let work go on.", Style::default().fg(Color::Green))));
+                }
+                self.gov["paused"] = json!(paused);
+                self.gov["reasons"] = json!(reasons);
+            }
             "log" if s("level") == "warn" || s("level") == "error" => self.say(Style::default().fg(Color::Yellow), &format!("  {}", s("text"))),
             _ => {}
         }
@@ -328,6 +438,7 @@ impl App {
         if let Some(r) = run.filter(|r| r.mode == "build") {
             self.current = Some(r);
         }
+        self.queue_due = true;
     }
 
     async fn submit(&mut self) {
@@ -344,6 +455,12 @@ impl App {
             return;
         }
         if text.is_empty() {
+            return;
+        }
+        // ! runs a shell command here, like OpenCode's shell mode.
+        if let Some(cmd) = text.strip_prefix('!') {
+            self.history.push(text.clone());
+            self.shell(cmd.trim()).await;
             return;
         }
         self.history.push(text.clone());
@@ -371,6 +488,72 @@ impl App {
                 let ids: Vec<String> = p["keep"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(String::from)).collect();
                 match lobe_core::keep::apply(&self.engine, &ids).await {
                     Ok(r) => self.say(Style::default().fg(Color::Green), &format!("Keeping loaded: {} ({} of {} GB).", ids.join(", "), r["gb"], r["budget"])),
+                    Err(e) => self.say(Style::default().fg(Color::Red), &e.to_string()),
+                }
+            }
+            "/panel" => self.panel = !self.panel,
+            "/model" => self.open_picker(PickKind::Model).await,
+            "/agent" => self.open_picker(PickKind::Agent).await,
+            "/tasks" => self.open_picker(PickKind::Task).await,
+            "/editor" => self.want_editor = true,
+            "/copy" => {
+                if self.last_answer.is_empty() {
+                    self.say(dim(), "No answer to copy yet.");
+                } else {
+                    copy(&self.last_answer);
+                    self.say(dim(), "Copied the last answer.");
+                }
+            }
+            "/undo" => match &self.current {
+                Some(r) => match self.engine.call("undo", vec![json!(r.id)]).await {
+                    Ok(v) if v["ok"] == false || v == json!(false) => self.say(dim(), "Nothing to undo."),
+                    Ok(_) => self.say(Style::default().fg(Color::Green), "Took back the last step's changes."),
+                    Err(e) => self.say(Style::default().fg(Color::Red), &e.to_string()),
+                },
+                None => self.say(dim(), "Nothing to undo."),
+            },
+            "/btw" if rest.is_empty() => self.say(dim(), "Ask what? For example: /btw what does save_world return?"),
+            "/btw" => {
+                self.blank();
+                self.push(Line::from(vec![Span::styled("› btw ", Style::default().fg(Color::Cyan)), Span::raw(rest.to_string())]));
+                match self.engine.start_run_opts(rest, lobe_core::engine::RunOpts { mode: Some("ask".into()), quiet: Some(true), pins: self.pins(), ..Default::default() }) {
+                    Ok(r) => {
+                        self.asking = true;
+                        self.running = Some(r.id.clone());
+                    }
+                    Err(e) => self.say(Style::default().fg(Color::Red), &e.to_string()),
+                }
+            }
+            "/models" => self.models(),
+            "/governor" => self.governor(),
+            "/pause" | "/resume" => {
+                let on = cmd == "/pause";
+                match self.engine.call("setGovernor", vec![json!({"paused": on})]).await {
+                    Ok(g) => {
+                        self.gov = g;
+                        self.say(Style::default().fg(if on { Color::Yellow } else { Color::Green }), if on { "Paused. Running steps wait until /resume." } else { "Work goes on." });
+                    }
+                    Err(e) => self.say(Style::default().fg(Color::Red), &e.to_string()),
+                }
+            }
+            "/limit" => self.limit(rest).await,
+            "/routing" => match self.engine.call("setRouting", vec![json!(rest)]).await {
+                Ok(_) => self.say(Style::default().fg(Color::Green), &format!("The brain now picks by {rest}.")),
+                Err(_) => self.say(dim(), "Use /routing learned (scores corrected by real results), /routing scores, or /routing rules."),
+            },
+            "/pin" => {
+                let (skill, model) = rest.split_once(' ').map(|(a, b)| (a.trim(), b.trim())).unwrap_or((rest, ""));
+                let skill = WHAT.iter().find(|w| w.1 == skill).map(|w| w.0).unwrap_or(skill);
+                match self.engine.call("pin", vec![json!(skill), if model.is_empty() { Value::Null } else { json!(model) }]).await {
+                    Ok(_) if model.is_empty() => self.say(Style::default().fg(Color::Green), &format!("The brain picks for {} again.", what(skill))),
+                    Ok(_) => self.say(Style::default().fg(Color::Green), &format!("{} always goes to {model} now. /pin {skill} to undo.", what(skill))),
+                    Err(e) => self.say(Style::default().fg(Color::Red), &format!("{e} Kinds: plan, code, reason, write, fast, vision.")),
+                }
+            }
+            "/offline" => {
+                let on = !matches!(rest, "off" | "no" | "false");
+                match self.engine.call("setOffline", vec![json!(on)]).await {
+                    Ok(_) => self.say(Style::default().fg(Color::Green), if on { "Offline: nothing leaves your network." } else { "Offline mode is off." }),
                     Err(e) => self.say(Style::default().fg(Color::Red), &e.to_string()),
                 }
             }
@@ -418,16 +601,18 @@ impl App {
                 self.blank();
                 self.push(Line::from(vec![Span::styled("› ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)), Span::styled(text.clone(), Style::default().add_modifier(Modifier::BOLD))]));
                 let ask = self.mode == Mode::Ask && !text.starts_with('/');
+                let task = format!("{text}{}", line_ranges(&self.ws, &text));
                 let follow = (!ask).then(|| self.current.clone()).flatten().filter(|r| r.state() == "done");
                 let started = match follow {
-                    Some(prev) => self.engine.follow_up(&prev, &text).await,
+                    Some(prev) => self.engine.follow_up(&prev, &task).await,
                     None => self.engine.start_run_opts(
-                        &text,
+                        &task,
                         lobe_core::engine::RunOpts {
                             mode: ask.then(|| "ask".to_string()),
-                            agent: self.opts.agent.clone(),
+                            agent: self.agent.clone(),
                             scope: self.opts.scope.clone().map(|s| vec![s]),
                             quiet: Some(self.opts.quiet),
+                            pins: self.pins(),
                             ..Default::default()
                         },
                     ),
@@ -444,14 +629,207 @@ impl App {
         }
     }
 
+    /// One model for every kind of work this session, if you picked one.
+    fn pins(&self) -> std::collections::BTreeMap<String, String> {
+        self.model.iter().flat_map(|m| ["plan", "code", "reason", "write", "fast", "vision"].map(|k| (k.to_string(), m.clone()))).collect()
+    }
+
+    async fn run_cmd(&mut self, cmd: &str) {
+        let keep = self.text();
+        self.set_text(cmd);
+        self.submit().await;
+        self.set_text(&keep);
+    }
+
+    async fn next_queued(&mut self) {
+        if self.queue.is_empty() || self.running.is_some() {
+            return;
+        }
+        let t = self.queue.remove(0);
+        let keep = self.text();
+        self.set_text(&t);
+        self.submit().await;
+        self.set_text(&keep);
+    }
+
+    async fn shell(&mut self, cmd: &str) {
+        if cmd.is_empty() {
+            return;
+        }
+        self.blank();
+        self.push(Line::from(vec![Span::styled("$ ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)), Span::styled(cmd.to_string(), Style::default().add_modifier(Modifier::BOLD))]));
+        let argv = lobe_core::proc::shell(cmd);
+        let mut c = tokio::process::Command::new(&argv[0]);
+        c.args(&argv[1..]).current_dir(&self.ws);
+        match tokio::time::timeout(Duration::from_secs(120), c.output()).await {
+            Ok(Ok(o)) => {
+                let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                let lines: Vec<&str> = text.lines().collect();
+                let skip = lines.len().saturating_sub(300);
+                if skip > 0 {
+                    self.say(dim(), &format!("({skip} earlier lines not shown)"));
+                }
+                for l in &lines[skip..] {
+                    self.push(Line::from(l.to_string()));
+                }
+                if !o.status.success() {
+                    self.say(Style::default().fg(Color::Red), &format!("exit {}", o.status.code().unwrap_or(-1)));
+                }
+            }
+            Ok(Err(e)) => self.say(Style::default().fg(Color::Red), &e.to_string()),
+            Err(_) => self.say(Style::default().fg(Color::Red), "Stopped after two minutes."),
+        }
+    }
+
+    async fn open_picker(&mut self, kind: PickKind) {
+        let items: Vec<(String, String, String)> = match kind {
+            PickKind::Palette => {
+                let mut v: Vec<(String, String, String)> = LOCAL.iter().map(|(n, d)| (n.to_string(), d.to_string(), n.to_string())).collect();
+                v.extend(self.commands.iter().map(|(n, d)| (n.clone(), d.clone(), format!("{n} "))));
+                v
+            }
+            PickKind::Model => {
+                let mut v = vec![("Brain (automatic)".to_string(), "the best model for each part, learned from results".to_string(), String::new())];
+                for m in self.snap["models"].as_array().into_iter().flatten().filter(|m| m["enabled"] == true) {
+                    let id = m["id"].as_str().unwrap_or("").to_string();
+                    v.push((id.clone(), format!("{}{:.1} GB", if m["loaded"] == true { "loaded · " } else { "" }, m["vram"]["total"].as_f64().unwrap_or(0.0)), id));
+                }
+                v
+            }
+            PickKind::Agent => {
+                let mut v = vec![("Lobe".to_string(), "no agent: the brain plans and routes the work".to_string(), String::new())];
+                if let Ok(a) = self.engine.call("agents", vec![]).await {
+                    for x in a.as_array().into_iter().flatten() {
+                        let n = x["name"].as_str().unwrap_or("").to_string();
+                        v.push((format!("@{n}"), x["description"].as_str().unwrap_or("").to_string(), n));
+                    }
+                }
+                v
+            }
+            PickKind::Task => {
+                let runs = self.engine.runs.lock().unwrap().clone();
+                runs.iter().rev().filter(|r| r.mode == "build").take(30).map(|r| (short(&r.task, 60), r.state(), r.id.clone())).collect()
+            }
+        };
+        let title = match kind {
+            PickKind::Palette => "Everything you can do",
+            PickKind::Model => "Model for this session",
+            PickKind::Agent => "Agent or worker for this session",
+            PickKind::Task => "Continue an earlier task",
+        };
+        self.picker = Some(Picker { kind, title: title.into(), items, filter: String::new(), sel: 0 });
+    }
+
+    async fn picker_key(&mut self, k: KeyEvent) {
+        let Some(p) = self.picker.as_mut() else { return };
+        let n = p.shown().len();
+        match k.code {
+            KeyCode::Esc => self.picker = None,
+            KeyCode::Up if n > 0 => p.sel = (p.sel + n - 1) % n,
+            KeyCode::Down if n > 0 => p.sel = (p.sel + 1) % n,
+            KeyCode::Backspace => {
+                p.filter.pop();
+                p.sel = 0;
+            }
+            KeyCode::Char(c) => {
+                p.filter.push(c);
+                p.sel = 0;
+            }
+            KeyCode::Enter => {
+                let kind = p.kind;
+                let pick = p.shown().get(p.sel).map(|i| (i.0.clone(), i.2.clone()));
+                self.picker = None;
+                let Some((label, value)) = pick else { return };
+                match kind {
+                    PickKind::Palette => {
+                        if value.ends_with(' ') {
+                            self.set_text(&value);
+                            if !LOCAL.iter().any(|(n, _)| *n == value.trim()) {
+                                self.mode = Mode::Do;
+                            }
+                        } else if ["/limit", "/pin", "/routing", "/offline", "/btw"].contains(&value.as_str()) {
+                            self.set_text(&format!("{value} "));
+                        } else {
+                            self.run_cmd(&value).await;
+                        }
+                    }
+                    PickKind::Model => {
+                        self.model = (!value.is_empty()).then_some(value.clone());
+                        self.say(Style::default().fg(Color::Green), &if value.is_empty() { "The brain picks the model for each part again.".to_string() } else { format!("Everything in this session goes to {value}. Ctrl+X m to change.") });
+                    }
+                    PickKind::Agent => {
+                        self.agent = (!value.is_empty()).then_some(value.clone());
+                        if !value.is_empty() {
+                            self.mode = Mode::Do;
+                            self.current = None;
+                        }
+                        self.say(Style::default().fg(Color::Green), &if value.is_empty() { "Back to Lobe itself.".to_string() } else { format!("New tasks go to {label}.") });
+                    }
+                    PickKind::Task => {
+                        let run = self.engine.runs.lock().unwrap().iter().find(|r| r.id == value).cloned();
+                        if let Some(r) = run {
+                            self.say(Style::default().fg(Color::Green), &format!("Continuing: {}", short(&r.task, 80)));
+                            self.mode = Mode::Do;
+                            self.current = Some(r);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     async fn key(&mut self, k: KeyEvent) {
         if k.kind != KeyEventKind::Press {
             return;
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
-        if ctrl && k.code == KeyCode::Char('c') {
+        if ctrl && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('d')) {
             self.quit = true;
+            return;
+        }
+        if self.picker.is_some() {
+            self.picker_key(k).await;
+            return;
+        }
+        if self.leader {
+            self.leader = false;
+            match k.code {
+                KeyCode::Char('m') => self.open_picker(PickKind::Model).await,
+                KeyCode::Char('a') => self.open_picker(PickKind::Agent).await,
+                KeyCode::Char('l') => self.open_picker(PickKind::Task).await,
+                KeyCode::Char('n') => self.run_cmd("/new").await,
+                KeyCode::Char('u') => self.run_cmd("/undo").await,
+                KeyCode::Char('e') => self.want_editor = true,
+                KeyCode::Char('y') => self.run_cmd("/copy").await,
+                KeyCode::Char('b') => self.panel = !self.panel,
+                KeyCode::Char('q') => self.quit = true,
+                KeyCode::Enter => {
+                    let t = self.text().trim().to_string();
+                    if !t.is_empty() {
+                        self.set_text("");
+                        self.say(dim(), &format!("Queued: {}", short(&t, 80)));
+                        self.queue.push(t);
+                        if self.running.is_none() {
+                            self.next_queued().await;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if ctrl && k.code == KeyCode::Char('x') {
+            self.leader = true;
+            return;
+        }
+        if ctrl && k.code == KeyCode::Char('p') {
+            self.open_picker(PickKind::Palette).await;
+            return;
+        }
+        if k.code == KeyCode::BackTab {
+            self.open_picker(PickKind::Agent).await;
             return;
         }
         // A command is waiting for an answer.
@@ -480,8 +858,12 @@ impl App {
                     return;
                 }
                 KeyCode::Tab | KeyCode::Enter => {
-                    self.choose();
-                    return;
+                    let exact = self.token().is_some_and(|(_, w)| self.pop.get(self.pop_sel).is_some_and(|p| p.0 == w));
+                    if !(exact && k.code == KeyCode::Enter) {
+                        self.choose();
+                        return;
+                    }
+                    self.pop.clear();
                 }
                 KeyCode::Esc => {
                     self.pop.clear();
@@ -514,6 +896,8 @@ impl App {
             KeyCode::End => self.cursor = self.input.len(),
             KeyCode::PageUp => self.scroll += 10,
             KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
+            KeyCode::Char('g') if ctrl && alt => self.scroll = 0,
+            KeyCode::Char('g') if ctrl => self.scroll = usize::MAX / 2,
             KeyCode::Up if ctrl => self.scroll += 1,
             KeyCode::Down if ctrl => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Up if !self.input.contains(&'\n') && !self.history.is_empty() => {
@@ -534,6 +918,7 @@ impl App {
                     }
                 }
             }
+            KeyCode::Char('b') if ctrl => self.panel = !self.panel,
             KeyCode::Char('u') if ctrl => {
                 self.input.drain(..self.cursor);
                 self.cursor = 0;
@@ -555,6 +940,176 @@ impl App {
         self.update_pop();
     }
 
+    fn models(&mut self) {
+        self.blank();
+        self.push(Line::from(Span::styled("Models", Style::default().add_modifier(Modifier::BOLD))));
+        for m in self.snap["models"].as_array().cloned().unwrap_or_default() {
+            let (mark, c) = match m["availability"].as_str().unwrap_or("") {
+                "ready" => ("✓", Color::Green),
+                "no_tools" => ("✗", Color::Red),
+                "disabled" => ("–", Color::DarkGray),
+                _ => ("·", Color::Yellow),
+            };
+            let mut best: Vec<(String, f64)> = m["scores"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_f64().unwrap_or(0.0))).collect()).unwrap_or_default();
+            best.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let best: Vec<String> = best.iter().take(3).map(|(k, v)| format!("{} {v:.0}", what(k))).collect();
+            self.push(Line::from(vec![
+                Span::styled(format!("  {mark} "), Style::default().fg(c)),
+                Span::styled(format!("{:<16}", m["id"].as_str().unwrap_or("")), Style::default().add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{:<9}", if m["loaded"] == true { "loaded" } else { m["availability"].as_str().unwrap_or("") }), Style::default().fg(if m["loaded"] == true { Color::Magenta } else { Color::DarkGray })),
+                Span::styled(format!("{:>5.1} GB  {}k ctx  ", m["vram"]["total"].as_f64().unwrap_or(0.0), m["ctx"].as_u64().unwrap_or(0) / 1024), dim()),
+                Span::raw(best.join(", ")),
+            ]));
+        }
+    }
+
+    fn governor(&mut self) {
+        let g = if self.gov.is_null() { self.snap["governor"].clone() } else { self.gov.clone() };
+        let l = &g["limits"];
+        self.blank();
+        self.push(Line::from(Span::styled("The governor", Style::default().add_modifier(Modifier::BOLD))));
+        let paused = g["paused"].as_bool().unwrap_or(false);
+        self.push(Line::from(if paused { Span::styled(format!("  Paused: {}", g["reasons"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).collect::<Vec<_>>().join(", ")), Style::default().fg(Color::Yellow)) } else { Span::styled("  Work can run.", Style::default().fg(Color::Green)) }));
+        let opt = |v: &Value, unit: &str| v.as_f64().map(|x| format!("{x:.0} {unit}")).unwrap_or_else(|| "no limit".into());
+        for (name, val) in [("VRAM for models", format!("{:.1} GB", l["vram_budget_gb"].as_f64().unwrap_or(0.0))), ("GPU power", opt(&l["gpu_power_limit_w"], "W")), ("GPU temperature", opt(&l["temp_limit_c"], "°C")), ("CPU", opt(&l["cpu_quota_pct"], "%")), ("RAM", opt(&l["ram_max_gb"], "GB")), ("Tasks at once", l["max_concurrency"].to_string())] {
+            self.push(Line::from(vec![Span::styled(format!("  {name:<18}"), dim()), Span::raw(val)]));
+        }
+        let apps: Vec<&str> = l["pause_when_running"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
+        if !apps.is_empty() {
+            self.push(Line::from(vec![Span::styled("  Pauses for        ".to_string(), dim()), Span::raw(apps.join(", "))]));
+        }
+        self.say(dim(), "  Change one: /limit vram 20, /limit power 300, /limit temp 80, /limit cpu 50, /limit ram 32, /limit runs 1, /limit power off");
+    }
+
+    async fn limit(&mut self, rest: &str) {
+        let (what, val) = rest.split_once(' ').map(|(a, b)| (a.trim(), b.trim())).unwrap_or((rest, ""));
+        let key = match what {
+            "vram" => "vram_budget_gb",
+            "power" => "gpu_power_limit_w",
+            "temp" => "temp_limit_c",
+            "cpu" => "cpu_quota_pct",
+            "ram" => "ram_max_gb",
+            "runs" => "max_concurrency",
+            _ => {
+                self.say(dim(), "Set one of: vram (GB), power (W), temp (°C), cpu (%), ram (GB), runs. For example /limit temp 80, or /limit temp off.");
+                return;
+            }
+        };
+        let v = if val == "off" && !["vram_budget_gb", "max_concurrency"].contains(&key) {
+            Value::Null
+        } else {
+            match val.trim_end_matches(['W', 'w', '%', 'C', 'c', '°']).trim_end_matches("GB").trim().parse::<f64>() {
+                Ok(n) if n > 0.0 => if key == "max_concurrency" { json!(n as u64) } else { json!(n) },
+                _ => {
+                    self.say(dim(), &format!("Give a number, like /limit {what} {}.", match what { "vram" => "20", "power" => "300", "temp" => "80", "cpu" => "50", "ram" => "32", _ => "1" }));
+                    return;
+                }
+            }
+        };
+        match self.engine.call("setGovernor", vec![json!({ key: v })]).await {
+            Ok(g) => {
+                self.gov = g;
+                self.say(Style::default().fg(Color::Green), &format!("Limit set: {what} {}. It's saved for next time.", if v.is_null() { "off".to_string() } else { val.to_string() }));
+            }
+            Err(e) => self.say(Style::default().fg(Color::Red), &e.to_string()),
+        }
+    }
+
+    /// The brain panel: picks, what's loaded, the governor, the models.
+    fn panel_lines(&self) -> Vec<Line<'static>> {
+        let h = |t: &str| Line::from(Span::styled(t.to_string(), Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)));
+        let mut out = vec![h(&format!("Brain · {}", self.snap["routing"].as_str().unwrap_or("learned")))];
+        if let Some(m) = &self.model {
+            out.push(Line::from(Span::styled(format!("This session: all on {m}"), Style::default().fg(Color::Cyan))));
+        }
+        if let Some(a) = &self.agent {
+            out.push(Line::from(Span::styled(format!("Agent: @{a}"), Style::default().fg(Color::Cyan))));
+        }
+        let pins = self.snap["pins"].clone();
+        for skill in ["plan", "code", "reason", "write", "fast", "vision"] {
+            let (model, score) = match self.engine.router.route(skill) {
+                Ok(r) => {
+                    let score = r.candidates.iter().find(|c| c.model == r.model).map(|c| format!("{:.0}", c.score)).unwrap_or_default();
+                    (r.model, score)
+                }
+                Err(_) => ("none".into(), String::new()),
+            };
+            let pinned = pins[skill].is_string();
+            out.push(Line::from(vec![Span::styled(format!("{:<11}", what(skill)), dim()), Span::styled(model, Style::default().fg(if pinned { Color::Cyan } else { Color::Reset })), Span::styled(if pinned { " pinned".into() } else if score.is_empty() { String::new() } else { format!(" {score}") }, dim())]));
+        }
+        out.push(Line::default());
+        let used = self.snap["vram"]["used"].as_f64().unwrap_or(0.0);
+        let budget = self.snap["vram"]["budget"].as_f64().unwrap_or(0.0);
+        out.push(h("Loaded"));
+        let width = 24usize;
+        let fill = if budget > 0.0 { ((used / budget).min(1.0) * width as f64).round() as usize } else { 0 };
+        out.push(Line::from(vec![Span::styled("█".repeat(fill), Style::default().fg(Color::Magenta)), Span::styled("░".repeat(width - fill), dim()), Span::styled(format!(" {used:.1}/{budget:.0} GB"), dim())]));
+        for m in self.snap["models"].as_array().into_iter().flatten().filter(|m| m["loaded"] == true) {
+            out.push(Line::from(vec![Span::styled("● ", Style::default().fg(Color::Magenta)), Span::raw(m["id"].as_str().unwrap_or("").to_string()), Span::styled(format!(" {:.1} GB{}", m["vram"]["total"].as_f64().unwrap_or(0.0), if m["resident_pref"] == true { " kept" } else { "" }), dim())]));
+        }
+        out.push(Line::default());
+        let g = if self.gov.is_null() { self.snap["governor"].clone() } else { self.gov.clone() };
+        out.push(h("Governor"));
+        if g["paused"].as_bool().unwrap_or(false) {
+            out.push(Line::from(Span::styled("⏸ paused", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))));
+            for r in g["reasons"].as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
+                out.push(Line::from(Span::styled(format!("  {r}"), Style::default().fg(Color::Yellow))));
+            }
+        } else {
+            out.push(Line::from(Span::styled("▶ running freely", Style::default().fg(Color::Green))));
+        }
+        let l = &g["limits"];
+        let lim = |v: &Value, u: &str| v.as_f64().map(|x| format!("{x:.0}{u}")).unwrap_or_else(|| "—".into());
+        out.push(Line::from(Span::styled(format!("VRAM {}  power {}  temp {}", lim(&l["vram_budget_gb"], " GB"), lim(&l["gpu_power_limit_w"], " W"), lim(&l["temp_limit_c"], "°C")), dim())));
+        out.push(Line::from(Span::styled(format!("CPU {}  RAM {}  tasks {}", lim(&l["cpu_quota_pct"], "%"), lim(&l["ram_max_gb"], " GB"), l["max_concurrency"]), dim())));
+        out.push(Line::default());
+        out.push(h("Models"));
+        for m in self.snap["models"].as_array().into_iter().flatten().filter(|m| m["enabled"] == true) {
+            let (mark, c) = match m["availability"].as_str().unwrap_or("") {
+                "ready" => ("✓", Color::Green),
+                "no_tools" => ("✗", Color::Red),
+                _ => ("·", Color::Yellow),
+            };
+            out.push(Line::from(vec![Span::styled(format!("{mark} "), Style::default().fg(c)), Span::raw(m["id"].as_str().unwrap_or("").to_string()), Span::styled(if m["loaded"] == true { " ●".to_string() } else { String::new() }, Style::default().fg(Color::Magenta))]));
+        }
+        if self.snap["offline"] == true {
+            out.push(Line::default());
+            out.push(Line::from(Span::styled("Offline: nothing leaves your network", Style::default().fg(Color::Cyan))));
+        }
+        out
+    }
+
+    /// The hardware bar: GPU, CPU, RAM and the governor in one line.
+    fn hw_line(&self) -> Line<'static> {
+        let g = &self.hw["gpu"];
+        let mut spans = vec![];
+        if g.is_object() {
+            spans.push(Span::styled(" GPU ", dim()));
+            spans.push(Span::raw(format!("{:.0}%", g["util_pct"].as_f64().unwrap_or(0.0))));
+            spans.push(Span::styled(format!(" {:.1}/{:.0} GB", g["vram_used_gb"].as_f64().unwrap_or(0.0), g["vram_total_gb"].as_f64().unwrap_or(0.0)), dim()));
+            if let Some(t) = g["temp_c"].as_f64() {
+                let hot = self.snap["governor"]["limits"]["temp_limit_c"].as_f64().is_some_and(|l| t >= l - 5.0);
+                spans.push(Span::styled(format!(" {t:.0}°C"), Style::default().fg(if hot { Color::Yellow } else { Color::Reset })));
+            }
+            if let Some(w) = g["power_w"].as_f64() {
+                spans.push(Span::styled(format!(" {w:.0} W"), dim()));
+            }
+        }
+        if let Some(c) = self.hw["cpu_load"].as_f64() {
+            spans.push(Span::styled("  CPU ", dim()));
+            spans.push(Span::raw(format!("{c:.0}%")));
+        }
+        if let (Some(u), Some(t)) = (self.hw["ram_used_gb"].as_f64(), self.hw["ram_total_gb"].as_f64()) {
+            spans.push(Span::styled("  RAM ", dim()));
+            spans.push(Span::raw(format!("{u:.0}/{t:.0} GB")));
+        }
+        let gov = if self.gov.is_null() { &self.snap["governor"] } else { &self.gov };
+        if gov["paused"].as_bool().unwrap_or(false) {
+            spans.push(Span::styled("  ⏸ paused by the governor", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
+        }
+        Line::from(spans)
+    }
+
     fn insert(&mut self, c: char) {
         self.input.insert(self.cursor, c);
         self.cursor += 1;
@@ -563,7 +1118,17 @@ impl App {
     fn draw(&mut self, f: &mut ratatui::Frame) {
         let area = f.area();
         let input_lines = (self.text().lines().count().max(1) + if self.text().ends_with('\n') { 1 } else { 0 }).min(8) as u16;
-        let [top, body, input, foot] = Layout::vertical([Constraint::Length(1), Constraint::Min(3), Constraint::Length(input_lines + 2), Constraint::Length(1)]).areas(area);
+        let [top, hwbar, main, input, foot] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(3), Constraint::Length(input_lines + 2), Constraint::Length(1)]).areas(area);
+        let show_panel = self.panel && area.width >= 90;
+        let [body, side] = if show_panel { Layout::horizontal([Constraint::Min(40), Constraint::Length(38)]).areas(main) } else { [main, Rect::default()] };
+        f.render_widget(Paragraph::new(self.hw_line()), hwbar);
+        if show_panel {
+            let block = Block::default().borders(Borders::LEFT).border_style(dim());
+            let inner = block.inner(side);
+            f.render_widget(block, side);
+            let lines: Vec<Line> = self.panel_lines().into_iter().flat_map(|l| wrap(&l, inner.width as usize)).collect();
+            f.render_widget(Paragraph::new(lines), Rect { x: inner.x + 1, width: inner.width.saturating_sub(1), ..inner });
+        }
 
         // Top bar: where, what's loaded, what the brain is doing.
         let loaded: Vec<String> = self.engine.scheduler.resident().keys().cloned().collect();
@@ -572,7 +1137,9 @@ impl App {
         if self.running.is_some() {
             bar.push(Span::styled(format!(" {spin} {} ", self.doing), Style::default().fg(Color::Yellow)));
         }
-        bar.push(Span::styled(format!(" loaded: {} ", if loaded.is_empty() { "nothing".into() } else { loaded.join(", ") }), dim()));
+        if !show_panel {
+            bar.push(Span::styled(format!(" loaded: {} ", if loaded.is_empty() { "nothing".into() } else { loaded.join(", ") }), dim()));
+        }
         f.render_widget(Paragraph::new(Line::from(bar)), top);
 
         // The conversation, newest at the bottom.
@@ -592,6 +1159,7 @@ impl App {
             (_, _, Mode::Ask) => (" Ask ".to_string(), Color::Cyan),
             (_, _, Mode::Do) => (if self.current.as_ref().is_some_and(|r| r.state() == "done") { " Do (continues the last task) ".to_string() } else { " Do ".to_string() }, Color::Green),
         };
+        let title = format!("{title}{}{}{} ", self.agent.as_ref().map(|a| format!("· @{a} ")).unwrap_or_default(), self.model.as_ref().map(|m| format!("· {m} only ")).unwrap_or_else(|| "· brain ".into()), if self.queue.is_empty() { String::new() } else { format!("· {} queued ", self.queue.len()) });
         let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(color)).title(Span::styled(title, Style::default().fg(color).add_modifier(Modifier::BOLD)));
         let inner = block.inner(input);
         let text = self.text();
@@ -619,7 +1187,24 @@ impl App {
             f.render_stateful_widget(List::new(items).block(Block::default().borders(Borders::ALL)).highlight_style(Style::default().bg(Color::DarkGray)), r, &mut st);
         }
 
-        let hints = if self.running.is_some() { "Esc stop · type to tell the task something · PgUp/PgDn scroll · Ctrl+C quit" } else { "Enter send · Tab Ask/Do · Alt+Enter new line · / commands · @ files · PgUp/PgDn scroll · Ctrl+C quit" };
+        if let Some(p) = &self.picker {
+            let shown = p.shown();
+            let w = area.width.clamp(30, 90);
+            let hgt = (shown.len().min(16) as u16 + 4).min(area.height.saturating_sub(2));
+            let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height.saturating_sub(hgt) / 3, width: w, height: hgt };
+            f.render_widget(Clear, r);
+            let block = Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::Magenta)).title(Span::styled(format!(" {} ", p.title), Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)));
+            let inner = block.inner(r);
+            f.render_widget(block, r);
+            f.render_widget(Paragraph::new(Line::from(vec![Span::styled("› ", Style::default().fg(Color::Magenta)), Span::raw(p.filter.clone()), Span::styled(if p.filter.is_empty() { "type to filter" } else { "" }, dim())])), Rect { height: 1, ..inner });
+            let items: Vec<ListItem> = shown.iter().map(|(l, d, _)| ListItem::new(Line::from(vec![Span::styled(format!("{l:<22}"), Style::default().add_modifier(Modifier::BOLD)), Span::styled(short(d, (w as usize).saturating_sub(28)), dim())]))).collect();
+            let mut st = ListState::default();
+            st.select(Some(p.sel));
+            f.render_stateful_widget(List::new(items).highlight_style(Style::default().bg(Color::DarkGray)), Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner }, &mut st);
+        }
+        let hints = if self.leader {
+            "Ctrl+X then: m model · a agent · l earlier tasks · n new · u undo · e editor · y copy · b panel · Enter queue · q quit"
+        } else if self.running.is_some() { "Esc stop · type to tell the task something · Ctrl+X Enter queue · PgUp/PgDn scroll · Ctrl+C quit" } else { "Enter send · Tab Ask/Do · Ctrl+P everything · Ctrl+X shortcuts · / commands · @ files · ! shell · Ctrl+C quit" };
         f.render_widget(Paragraph::new(Line::from(Span::styled(format!(" {hints}"), dim()))), foot);
     }
 }
@@ -657,12 +1242,39 @@ pub async fn run(engine: Arc<Engine>, opts: Opts) -> anyhow::Result<()> {
         }
     });
 
-    let mut app = App { engine: engine.clone(), opts, ws: ws.clone(), lines: vec![], input: vec![], cursor: 0, mode: Mode::Ask, current: None, running: None, approval: None, plan: None, scroll: 0, history: vec![], hist_at: None, pop: vec![], pop_sel: 0, files: None, commands, doing: String::new(), asking: false, spin: 0, quit: false };
+    let mut app = App { engine: engine.clone(), opts, ws: ws.clone(), lines: vec![], input: vec![], cursor: 0, mode: Mode::Ask, current: None, running: None, approval: None, plan: None, scroll: 0, history: vec![], hist_at: None, pop: vec![], pop_sel: 0, files: None, commands, doing: String::new(), asking: false, spin: 0, hw: Value::Null, gov: Value::Null, snap: Value::Null, panel: true, ticks: 0, leader: false, picker: None, model: None, agent: None, queue: vec![], last_answer: String::new(), want_editor: false, queue_due: false, quit: false };
+    app.agent = app.opts.agent.clone();
     app.push(Line::from(vec![Span::styled("Lobe ", Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)), Span::styled(format!("in {ws}. Your own models, picked by the brain for each part."), dim())]));
     app.say(dim(), HELP);
     let mut tick = tokio::time::interval(Duration::from_millis(120));
     let result: anyhow::Result<()> = async {
         loop {
+            if app.queue_due {
+                app.queue_due = false;
+                app.next_queued().await;
+            }
+            if app.want_editor {
+                app.want_editor = false;
+                // Write the message in $VISUAL / $EDITOR, then come back to it.
+                let f = std::env::temp_dir().join(format!("lobe-message-{}.md", std::process::id()));
+                let _ = std::fs::write(&f, app.text());
+                restore();
+                let ed = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| if cfg!(windows) { "notepad".into() } else { "nano".into() });
+                let mut parts = ed.split_whitespace();
+                let prog = parts.next().unwrap_or("nano").to_string();
+                let ok = std::process::Command::new(&prog).args(parts).arg(&f).status().map(|s| s.success()).unwrap_or(false);
+                terminal::enable_raw_mode()?;
+                execute!(std::io::stdout(), terminal::EnterAlternateScreen)?;
+                let _ = execute!(std::io::stdout(), event::EnableBracketedPaste);
+                term.clear()?;
+                if ok {
+                    let t = std::fs::read_to_string(&f).unwrap_or_default();
+                    app.set_text(t.trim_end());
+                } else {
+                    app.say(Style::default().fg(Color::Red), &format!("Couldn't open {prog}. Set VISUAL or EDITOR to your editor."));
+                }
+                let _ = std::fs::remove_file(&f);
+            }
             term.draw(|f| app.draw(f))?;
             if app.quit {
                 break;
@@ -692,6 +1304,15 @@ pub async fn run(engine: Arc<Engine>, opts: Opts) -> anyhow::Result<()> {
                     if app.running.is_some() {
                         app.spin += 1;
                     }
+                    app.ticks += 1;
+                    if app.ticks % 16 == 1 {
+                        if let Ok(s) = app.engine.call("state", vec![]).await {
+                            if app.gov.is_null() || !s["governor"].is_null() {
+                                app.gov = s["governor"].clone();
+                            }
+                            app.snap = s;
+                        }
+                    }
                 }
             }
         }
@@ -708,6 +1329,17 @@ pub async fn run(engine: Arc<Engine>, opts: Opts) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_ranges_go_along() {
+        let d = std::env::temp_dir().join(format!("lobe-tui-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.rs"), "one\ntwo\nthree\nfour\n").unwrap();
+        let x = line_ranges(&d.to_string_lossy(), "fix @a.rs#2-3 please");
+        assert!(x.contains("Lines 2-3 of a.rs") && x.contains("two\nthree") && !x.contains("four"), "{x}");
+        assert_eq!(line_ranges(&d.to_string_lossy(), "fix @a.rs please"), "");
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn wraps_at_spaces_and_keeps_styles() {
