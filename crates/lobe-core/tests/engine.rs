@@ -2173,3 +2173,26 @@ async fn hosted_servers_that_need_a_browser_sign_in() {
     std::env::remove_var("LOBE_OAUTH_FOLLOW");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_then_redo_brings_the_step_back() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}})), true);
+    e.start();
+    let run = e.start_run_opts("add a greeting module", Default::default()).unwrap();
+    wait_done(&run).await;
+    let before = e.call("diff", vec![json!(run.id)]).await.unwrap()["diff"].as_str().unwrap().to_string();
+    let u = e.call("undo", vec![json!(run.id)]).await.unwrap();
+    assert_eq!(u["ok"], true);
+    assert_ne!(u["diff"].as_str().unwrap(), before);
+    let r = e.call("redo", vec![json!(run.id)]).await.unwrap();
+    assert_eq!(r["ok"], true);
+    assert_eq!(r["diff"].as_str().unwrap(), before);
+    // Nothing more to bring back.
+    assert_eq!(e.call("redo", vec![json!(run.id)]).await.unwrap()["ok"], false);
+    // New work after an undo drops the redo.
+    e.call("undo", vec![json!(run.id)]).await.unwrap();
+    std::fs::write(std::path::Path::new(&run.sandbox.root()).join("new.txt"), "x").unwrap();
+    run.sandbox.checkpoint("new work").await;
+    assert_eq!(e.call("redo", vec![json!(run.id)]).await.unwrap()["ok"], false);
+}

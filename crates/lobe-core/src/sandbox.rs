@@ -78,6 +78,8 @@ struct State {
 }
 
 pub struct Sandbox {
+    /// Commits taken back by undo, newest last, for redo.
+    redo: Mutex<Vec<String>>,
     cfg: SharedCfg,
     gov: Arc<Governor>,
     approvals: Arc<Approvals>,
@@ -103,7 +105,7 @@ pub struct Sandbox {
 impl Sandbox {
     pub fn new(cfg: SharedCfg, gov: Arc<Governor>, approvals: Arc<Approvals>, bus: Bus, run_id: String) -> Self {
         let root = cfg.read().unwrap().workspace.clone();
-        Self { cfg, gov, approvals, bus, run_id, start_at: None, unattended: false, refused: Default::default(), keep_base: None, checks: vec![], state: Mutex::new(State { root, ..Default::default() }) }
+        Self { redo: Default::default(), cfg, gov, approvals, bus, run_id, start_at: None, unattended: false, refused: Default::default(), keep_base: None, checks: vec![], state: Mutex::new(State { root, ..Default::default() }) }
     }
 
     pub fn root(&self) -> String {
@@ -199,6 +201,7 @@ impl Sandbox {
             bail!("Could not create a contestant worktree: {}", r.err.trim());
         }
         Ok(Sandbox {
+            redo: Default::default(),
             cfg: self.cfg.clone(),
             gov: self.gov.clone(),
             approvals: self.approvals.clone(),
@@ -264,6 +267,8 @@ impl Sandbox {
             return None;
         }
         git(&["-c", "user.name=Lobe", "-c", "user.email=lobe@localhost", "commit", "-q", "-m", message], &root).await;
+        // New work: what was undone can't come back on top of it.
+        self.redo.lock().unwrap().clear();
         Some(git(&["rev-parse", "--short", "HEAD"], &root).await.out.trim().to_string())
     }
 
@@ -286,7 +291,29 @@ impl Sandbox {
         if Some(head) == st.base {
             return false;
         }
-        git(&["reset", "-q", "--hard", "HEAD~1"], &st.root).await.code == 0
+        let undone = head_of(&st.root).await;
+        let ok = git(&["reset", "-q", "--hard", "HEAD~1"], &st.root).await.code == 0;
+        if ok {
+            self.redo.lock().unwrap().extend(undone);
+        }
+        ok
+    }
+
+    /// Bring back what the last undo took away (until new work is done).
+    pub async fn redo(&self) -> bool {
+        let st = self.state.lock().unwrap().clone();
+        let Some(sha) = self.redo.lock().unwrap().last().cloned() else { return false };
+        // Only straight back on top of where it came from.
+        let parent = git(&["rev-parse", &format!("{sha}~1")], &st.root).await.out.trim().to_string();
+        if head_of(&st.root).await.as_deref() != Some(parent.as_str()) {
+            self.redo.lock().unwrap().clear();
+            return false;
+        }
+        let ok = git(&["reset", "-q", "--hard", &sha], &st.root).await.code == 0;
+        if ok {
+            self.redo.lock().unwrap().pop();
+        }
+        ok
     }
 
     /// Bring the run's changes into your project as staged, uncommitted changes.
@@ -483,6 +510,11 @@ pub fn seatbelt_profile(writable: &[&str], no_net: bool) -> String {
         p += "(deny network-outbound)(allow network-outbound (remote ip \"localhost:*\") (remote unix-socket))";
     }
     p
+}
+
+async fn head_of(root: &str) -> Option<String> {
+    let r = git(&["rev-parse", "HEAD"], root).await;
+    (r.code == 0).then(|| r.out.trim().to_string())
 }
 
 #[cfg(test)]

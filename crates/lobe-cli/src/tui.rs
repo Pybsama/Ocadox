@@ -50,6 +50,7 @@ const LOCAL: &[(&str, &str)] = &[
     ("/agent", "pick an agent or worker for this session (Ctrl+X a, Shift+Tab)"),
     ("/tasks", "earlier tasks: pick one to continue (Ctrl+X l)"),
     ("/undo", "take back the last step's changes (Ctrl+X u)"),
+    ("/redo", "bring back what undo took (Ctrl+X r)"),
     ("/btw", "a side question that doesn't touch the task"),
     ("/editor", "write the message in your editor (Ctrl+X e)"),
     ("/copy", "copy the last answer (Ctrl+X y)"),
@@ -59,7 +60,7 @@ const LOCAL: &[(&str, &str)] = &[
 ];
 
 const HELP: &str = "Enter sends, Alt+Enter or Ctrl+J adds a line. Tab switches Ask and Do; Shift+Tab picks an agent or worker. \
-Ctrl+P lists everything you can do. Ctrl+X then: m model, a agent, l earlier tasks, n new task, u undo, e editor, y copy the last answer, b panel, Enter queue the message.\n\
+Ctrl+P lists everything you can do. Ctrl+X then: m model, a agent, l earlier tasks, n new task, u undo, r redo, e editor, y copy the last answer, b panel, Enter queue the message. F2 switches between models you've picked.\n\
 / for commands (/image, /music, your own), @ for a file (@src/main.rs#10-40 for lines), ! to run a shell command. \
 In Do, each message continues the last task until you /merge or /discard it. Esc stops a running task; typing while it works tells it something.";
 
@@ -163,6 +164,8 @@ struct App {
     picker: Option<Picker>,
     /// This session's choices: one model for everything, an agent or worker.
     model: Option<String>,
+    /// Models picked this session, newest first (None: the brain), for F2.
+    recent: Vec<Option<String>>,
     agent: Option<String>,
     /// Messages waiting for the running task to finish.
     queue: Vec<String>,
@@ -512,6 +515,14 @@ impl App {
                 },
                 None => self.say(dim(), "Nothing to undo."),
             },
+            "/redo" => match &self.current {
+                Some(r) => match self.engine.call("redo", vec![json!(r.id)]).await {
+                    Ok(v) if v["ok"] == true => self.say(Style::default().fg(Color::Green), "Brought back what undo took."),
+                    Ok(_) => self.say(dim(), "Nothing to redo. (New work since the undo replaces it.)"),
+                    Err(e) => self.say(Style::default().fg(Color::Red), &e.to_string()),
+                },
+                None => self.say(dim(), "Nothing to redo."),
+            },
             "/btw" if rest.is_empty() => self.say(dim(), "Ask what? For example: /btw what does save_world return?"),
             "/btw" => {
                 self.blank();
@@ -755,6 +766,8 @@ impl App {
                     }
                     PickKind::Model => {
                         self.model = (!value.is_empty()).then_some(value.clone());
+                        self.recent.retain(|m| *m != self.model);
+                        self.recent.insert(0, self.model.clone());
                         self.say(Style::default().fg(Color::Green), &if value.is_empty() { "The brain picks the model for each part again.".to_string() } else { format!("Everything in this session goes to {value}. Ctrl+X m to change.") });
                     }
                     PickKind::Agent => {
@@ -801,6 +814,7 @@ impl App {
                 KeyCode::Char('l') => self.open_picker(PickKind::Task).await,
                 KeyCode::Char('n') => self.run_cmd("/new").await,
                 KeyCode::Char('u') => self.run_cmd("/undo").await,
+                KeyCode::Char('r') => self.run_cmd("/redo").await,
                 KeyCode::Char('e') => self.want_editor = true,
                 KeyCode::Char('y') => self.run_cmd("/copy").await,
                 KeyCode::Char('b') => self.panel = !self.panel,
@@ -826,6 +840,19 @@ impl App {
         }
         if ctrl && k.code == KeyCode::Char('p') {
             self.open_picker(PickKind::Palette).await;
+            return;
+        }
+        // F2 / Shift+F2: the models picked this session, like OpenCode's recent models.
+        if let KeyCode::F(2) = k.code {
+            if self.recent.len() < 2 {
+                self.say(dim(), "Pick a model with Ctrl+X m first; F2 then switches between the ones you've used (and the brain).");
+                return;
+            }
+            let i = self.recent.iter().position(|m| *m == self.model).unwrap_or(0);
+            let n = self.recent.len();
+            let j = if k.modifiers.contains(KeyModifiers::SHIFT) { (i + n - 1) % n } else { (i + 1) % n };
+            self.model = self.recent[j].clone();
+            self.say(Style::default().fg(Color::Green), &match &self.model { Some(m) => format!("Everything in this session goes to {m}."), None => "The brain picks the model for each part again.".into() });
             return;
         }
         if k.code == KeyCode::BackTab {
@@ -1203,7 +1230,7 @@ impl App {
             f.render_stateful_widget(List::new(items).highlight_style(Style::default().bg(Color::DarkGray)), Rect { y: inner.y + 1, height: inner.height.saturating_sub(1), ..inner }, &mut st);
         }
         let hints = if self.leader {
-            "Ctrl+X then: m model · a agent · l earlier tasks · n new · u undo · e editor · y copy · b panel · Enter queue · q quit"
+            "Ctrl+X then: m model · a agent · l earlier tasks · n new · u undo · r redo · e editor · y copy · b panel · Enter queue · q quit"
         } else if self.running.is_some() { "Esc stop · type to tell the task something · Ctrl+X Enter queue · PgUp/PgDn scroll · Ctrl+C quit" } else { "Enter send · Tab Ask/Do · Ctrl+P everything · Ctrl+X shortcuts · / commands · @ files · ! shell · Ctrl+C quit" };
         f.render_widget(Paragraph::new(Line::from(Span::styled(format!(" {hints}"), dim()))), foot);
     }
@@ -1242,7 +1269,7 @@ pub async fn run(engine: Arc<Engine>, opts: Opts) -> anyhow::Result<()> {
         }
     });
 
-    let mut app = App { engine: engine.clone(), opts, ws: ws.clone(), lines: vec![], input: vec![], cursor: 0, mode: Mode::Ask, current: None, running: None, approval: None, plan: None, scroll: 0, history: vec![], hist_at: None, pop: vec![], pop_sel: 0, files: None, commands, doing: String::new(), asking: false, spin: 0, hw: Value::Null, gov: Value::Null, snap: Value::Null, panel: true, ticks: 0, leader: false, picker: None, model: None, agent: None, queue: vec![], last_answer: String::new(), want_editor: false, queue_due: false, quit: false };
+    let mut app = App { engine: engine.clone(), opts, ws: ws.clone(), lines: vec![], input: vec![], cursor: 0, mode: Mode::Ask, current: None, running: None, approval: None, plan: None, scroll: 0, history: vec![], hist_at: None, pop: vec![], pop_sel: 0, files: None, commands, doing: String::new(), asking: false, spin: 0, hw: Value::Null, gov: Value::Null, snap: Value::Null, panel: true, ticks: 0, leader: false, picker: None, model: None, recent: vec![None], agent: None, queue: vec![], last_answer: String::new(), want_editor: false, queue_due: false, quit: false };
     app.agent = app.opts.agent.clone();
     app.push(Line::from(vec![Span::styled("Lobe ", Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)), Span::styled(format!("in {ws}. Your own models, picked by the brain for each part."), dim())]));
     app.say(dim(), HELP);
