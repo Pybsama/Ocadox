@@ -185,6 +185,12 @@
       <p class="hint">A small Lobe bubble in the bottom-right corner of your screen, over other windows. Click it to ask about the project or have Lobe do something, without opening this window. While it's on, closing this window hides it instead of quitting; quit from Lobe's tray icon.</p>
       <label class="check"><input type="checkbox" id="cornerOn"> Show the corner chat</label>
     </section>
+    <section class="imp" id="termBox" hidden>
+      <h3 class="sub-title">Terminal app</h3>
+      <p class="hint">Lobe also runs full-screen in a terminal (<code>lobe chat</code>), with the brain panel, the governor and OpenCode's keys. Open it here on this project, or put a shortcut on your desktop that opens it on this project. It needs the lobe command installed.</p>
+      <button class="btn" type="button" id="termOpen">Open in a terminal</button> <button class="btn" type="button" id="termShortcut">Add a desktop shortcut</button>
+      <p class="hint" id="termNote" aria-live="polite"></p>
+    </section>
     <section class="imp">
       <h3 class="sub-title">Keep models loaded</h3>
       <p class="hint">Switching models takes seconds each time. Keep a set that fits in your GPU together and Lobe loads them once and never swaps them. The brain then uses a loaded model unless another is clearly better. Images, video and audio still borrow the GPU, and the models come back afterwards.</p>

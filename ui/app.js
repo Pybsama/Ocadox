@@ -1823,6 +1823,9 @@
     }
   });
   if (Lobe.isDesktop) {
+    $('termBox').hidden = false;
+    $('termOpen').addEventListener('click', () => Lobe.openTerminal().then(() => { $('termNote').textContent = ''; }).catch(e => { $('termNote').textContent = String(e.message || e); }));
+    $('termShortcut').addEventListener('click', () => Lobe.terminalShortcut().then(p => { $('termNote').textContent = `Made ${p}. Double-click it to open the terminal app on this project.`; }).catch(e => { $('termNote').textContent = String(e.message || e); }));
     $('cornerBox').hidden = false;
     api('state').then(st => { $('cornerOn').checked = st.corner_chat !== false; }).catch(() => {});
     $('cornerOn').addEventListener('change', () => Lobe.setCornerChat($('cornerOn').checked).catch(e => toast(String(e.message || e))));

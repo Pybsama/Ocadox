@@ -296,6 +296,8 @@ It borrows OpenCode's keys, so they'll feel familiar, and it all runs on your ow
 
 `lobe chat --plain` (or piping it) gives the old line-by-line chat.
 
+**On your desktop.** `lobe shortcut` (in a project folder, or `--folder=D:\Games\Block-Worlds`) puts a shortcut on your desktop that opens the terminal app on that project: in Windows Terminal if you have it, a Terminal window on macOS, or your terminal on Linux. The desktop app can do the same: Limits > Terminal app has **Open in a terminal** and **Add a desktop shortcut** for the open project, and the tray icon has **Open Lobe in a terminal**. They need the `lobe` command installed.
+
 ## Builds and releases
 
 - **Every push** runs CI on Linux, Windows and macOS: the engine tests and clippy, the desktop app built and then opened with the demo models to answer a question and finish a task through its local port (`scripts/app-smoke.py`), the `lobe` command's demo run, the VS Code extension packaged, and a check that the version matches everywhere.

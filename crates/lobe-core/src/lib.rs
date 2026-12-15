@@ -39,6 +39,7 @@ pub mod history;
 pub mod hooks;
 pub mod hw;
 pub mod keep;
+pub mod launch;
 pub mod leaderboard;
 pub mod ledger;
 pub mod lsp;

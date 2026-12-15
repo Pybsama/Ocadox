@@ -137,6 +137,21 @@ fn mini_open(app: tauri::AppHandle, open: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Open the terminal app (`lobe chat`) on the open project in a new terminal window.
+#[tauri::command]
+fn open_terminal(state: State<'_, Lobe>) -> Result<(), String> {
+    let ws = state.0.cfg.read().unwrap().workspace.clone();
+    lobe_core::launch::open_terminal(std::path::Path::new(&ws)).map_err(|e| e.to_string())
+}
+
+/// A desktop shortcut that opens the terminal app on the open project.
+#[tauri::command]
+fn terminal_shortcut(state: State<'_, Lobe>) -> Result<String, String> {
+    let ws = std::path::PathBuf::from(state.0.cfg.read().unwrap().workspace.clone());
+    let name = format!("Lobe - {}", ws.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into()));
+    lobe_core::launch::make_shortcut(&ws, &name, None).map(|p| p.display().to_string()).map_err(|e| e.to_string())
+}
+
 /// Bring the full Lobe window back (from the corner chat).
 #[tauri::command]
 fn show_main(app: tauri::AppHandle) {
@@ -164,8 +179,9 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     let open = MenuItem::with_id(app, "open", "Open Lobe", true, None::<&str>)?;
     let chat = MenuItem::with_id(app, "chat", "Show or hide the corner chat", true, None::<&str>)?;
+    let term = MenuItem::with_id(app, "terminal", "Open Lobe in a terminal", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Lobe", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &chat, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &term, &chat, &quit])?;
     let mut b = TrayIconBuilder::with_id("lobe").tooltip("Lobe").menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
         b = b.icon(icon.clone());
@@ -175,6 +191,11 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         "chat" => {
             let on = !app.state::<Lobe>().0.cfg.read().unwrap().corner_chat;
             let _ = set_corner_chat(app.clone(), app.state::<Lobe>(), on);
+        }
+        "terminal" => {
+            if let Err(e) = open_terminal(app.state::<Lobe>()) {
+                let _ = app.emit("lobe-event", serde_json::json!({"type": "log", "level": "warn", "text": e}));
+            }
         }
         "quit" => app.exit(0),
         _ => {}
@@ -325,7 +346,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![lobe_call, app_update_install, open_folder, mini_open, show_main, set_corner_chat])
+        .invoke_handler(tauri::generate_handler![lobe_call, app_update_install, open_folder, mini_open, show_main, set_corner_chat, open_terminal, terminal_shortcut])
         .run(tauri::generate_context!())
         .expect("error while running Lobe");
 }

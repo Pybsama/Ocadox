@@ -170,6 +170,14 @@ async fn real_main() -> Result<()> {
         "web" => web(&a).await?,
         "connect" | "connections" => connect(&a).await?,
         "mcp" => mcp(&a).await?,
+        "shortcut" => {
+            // A desktop shortcut that opens the terminal app on this folder (or --folder).
+            let folder = std::path::PathBuf::from(a.flags.get("folder").cloned().unwrap_or(std::env::current_dir()?.to_string_lossy().into_owned()));
+            let folder = folder.canonicalize().unwrap_or(folder);
+            let name = a.flags.get("name").cloned().unwrap_or_else(|| format!("Lobe - {}", folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into())));
+            let p = lobe_core::launch::make_shortcut(&folder, &name, None)?;
+            println!("Made {}. Double-click it to open the terminal app on {}.", p.display(), folder.display());
+        }
         "book" => book(&a).await?,
         "copy" => {
             let cfg = load_cfg(&a)?;
@@ -717,6 +725,7 @@ async fn real_main() -> Result<()> {
   lobe audio music \"lo-fi piano, rain\" out.mp3 [--seconds=90] [--lyrics=song.txt]
   lobe audio sound coin out.wav [--seed=N]   a game sound effect: coin, jump, laser, explosion, hit, powerup, blip, click
   lobe audio mix video.mp4 music.mp3 out.mp4 [--keep] [--volume=0.8]   put sound on a video
+  lobe shortcut [--folder=dir] [--name=..]  a desktop shortcut that opens the terminal app on a project
   lobe chat [--scope=dir] [--quiet] the full-screen terminal app: chat with Lobe, see each step and the model the brain picked (--plain for plain lines)
                                   (/diff, /merge, /discard, /new, /ask, /help, /quit)
   lobe ask \"question\"             answer a question about the project, change nothing

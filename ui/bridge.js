@@ -79,5 +79,7 @@
     miniOpen: (open) => tauri.core.invoke('mini_open', { open }),
     showMain: () => tauri.core.invoke('show_main'),
     setCornerChat: (on) => tauri.core.invoke('set_corner_chat', { on }),
+    openTerminal: () => tauri.core.invoke('open_terminal'),
+    terminalShortcut: () => tauri.core.invoke('terminal_shortcut'),
   };
 })();
