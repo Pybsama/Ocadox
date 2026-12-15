@@ -89,7 +89,7 @@ pub fn secrets_file() -> std::path::PathBuf {
     h.join(".lobe").join("secrets.json")
 }
 
-fn save_secret(key: &str, value: &str) -> Result<()> {
+pub(crate) fn save_secret(key: &str, value: &str) -> Result<()> {
     let f = secrets_file();
     let mut all: serde_json::Map<String, Value> = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     all.insert(key.into(), json!(value));
@@ -387,7 +387,8 @@ pub async fn install(engine: &std::sync::Arc<Engine>, name: &str, how: &str, val
                 Some(v) => {
                     headers.insert(k.to_string(), v);
                 }
-                None if h["isRequired"].as_bool().unwrap_or(false) => bail!("{name} needs {k}."),
+                // No token for Authorization: sign in through the browser instead.
+                None if h["isRequired"].as_bool().unwrap_or(false) && !k.eq_ignore_ascii_case("authorization") => bail!("{name} needs {k}."),
                 None => {}
             }
         }
@@ -447,6 +448,9 @@ pub async fn install(engine: &std::sync::Arc<Engine>, name: &str, how: &str, val
     let mut when: Vec<String> = short.split('-').filter(|w| w.len() > 2).map(String::from).collect();
     when.push(format!("#{short}"));
     let spec = McpServerSpec { name: short.clone(), command, url: hosted_url, headers, args, env, when, max_tools: 15 };
+    if how == "hosted" {
+        return connect_hosted(engine, spec).await;
+    }
     let ws = engine.cfg.read().unwrap().workspace.clone();
     let offline = engine.offline.load(std::sync::atomic::Ordering::SeqCst);
     let client = crate::mcp::McpClient::start_with(&spec, &ws, offline).await.map_err(|e| anyhow::anyhow!("{name} didn't start: {e}"))?;
@@ -473,11 +477,40 @@ pub async fn add_url(engine: &std::sync::Arc<Engine>, name: &str, url: &str, tok
         headers.insert("Authorization".to_string(), format!("secret:{key}"));
     }
     let spec = McpServerSpec { name: short.clone(), command: String::new(), url: url.trim().to_string(), headers, args: vec![], env: Default::default(), when: vec![short.clone(), format!("#{short}")], max_tools: 15 };
+    connect_hosted(engine, spec).await
+}
+
+/// Start a hosted server; if it wants a browser sign-in and has no token,
+/// sign in (opens the browser) and try again.
+async fn connect_hosted(engine: &std::sync::Arc<Engine>, mut spec: McpServerSpec) -> Result<Value> {
     let ws = engine.cfg.read().unwrap().workspace.clone();
-    let client = crate::mcp::McpClient::start_with(&spec, &ws, engine.offline.load(std::sync::atomic::Ordering::SeqCst)).await.map_err(|e| anyhow::anyhow!("{short} didn't connect: {e}"))?;
+    let offline = engine.offline.load(std::sync::atomic::Ordering::SeqCst);
+    let client = match crate::mcp::McpClient::start_with(&spec, &ws, offline).await {
+        Ok(c) => c,
+        Err(e) if e.to_string().contains("(401)") => {
+            crate::oauth::login(engine, &spec.name, &spec.url).await?;
+            spec.headers.insert("Authorization".into(), format!("oauth:{}", spec.name));
+            crate::mcp::McpClient::start_with(&spec, &ws, offline).await.map_err(|e| anyhow::anyhow!("{} didn't connect after signing in: {e}", spec.name))?
+        }
+        Err(e) => bail!("{} didn't connect: {e}", spec.name),
+    };
     let tools = client.tools().len();
+    let signed = spec.headers.values().any(|v| v.starts_with("oauth:"));
     save_spec(engine, &spec, std::sync::Arc::new(client));
-    Ok(json!({"name": short, "tools": tools, "hosted": true}))
+    Ok(json!({"name": spec.name, "tools": tools, "hosted": true, "signed_in": signed}))
+}
+
+/// Sign in again to a hosted connection (when its sign-in ran out).
+pub async fn login(engine: &std::sync::Arc<Engine>, name: &str) -> Result<Value> {
+    let spec = engine.cfg.read().unwrap().mcp.iter().find(|m| m.name == name).cloned().ok_or_else(|| anyhow::anyhow!("There's no connection called {name}."))?;
+    if spec.url.is_empty() {
+        bail!("{name} runs on this computer; it has no sign-in.");
+    }
+    crate::oauth::login(engine, name, &spec.url).await?;
+    let mut spec = spec;
+    spec.headers.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
+    spec.headers.insert("Authorization".into(), format!("oauth:{name}"));
+    connect_hosted(engine, spec).await
 }
 
 fn how_of(p: &Value) -> Option<&'static str> {

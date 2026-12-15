@@ -661,6 +661,10 @@
         renderSteps();
         break;
       }
+      case 'oauth':
+        // A browser sign-in started: a link in case the browser didn't open.
+        $('oauthNote').innerHTML = `Sign in to ${esc(e.name)} in your browser. If it didn't open, <a href="${esc(e.url)}" target="_blank" rel="noopener">open the sign-in page</a>.`;
+        break;
       case 'route':
         if (e.runId !== S.runId) break;
         // Voices, music and sounds: the engine the brain picked, and why.
@@ -1230,7 +1234,7 @@
       <div class="hint">${esc(p.note)}</div>
       ${p.added ? '<button class="btn" type="button" data-conn-remove>Disconnect</button>'
         : p.ready ? `<form class="media-q" data-conn-form>${p.secrets.map(s => `<label>${esc(s.label)} <input name="${esc(s.key)}" size="24" ${s.key === 'FOLDERS' ? '' : 'type="password"'} autocomplete="off" spellcheck="false" required placeholder="${esc(s.where)}"></label>`).join('')}<button class="btn">Connect</button></form>` : ''}</li>`).join('')
-      + r.others.map(o => `<li data-conn="${esc(o.name)}"><b>${esc(o.name)}</b><span class="hint"> ${o.hosted ? 'Hosted' : 'MCP server'}${o.tools != null ? `, ${o.tools} tools` : ', not running'}.</span> <button class="btn" type="button" data-conn-remove>Disconnect</button></li>`).join('');
+      + r.others.map(o => `<li data-conn="${esc(o.name)}"><b>${esc(o.name)}</b><span class="hint"> ${o.hosted ? 'Hosted' : 'MCP server'}${o.tools != null ? `, ${o.tools} tools` : ', not running'}.</span> ${o.hosted ? '<button class="btn" type="button" data-conn-login>Sign in again</button> ' : ''}<button class="btn" type="button" data-conn-remove>Disconnect</button></li>`).join('');
   }
 
   async function loadMessages() {
@@ -1737,7 +1741,9 @@
   $('urlForm').addEventListener('submit', async ev => {
     ev.preventDefault();
     const d = Object.fromEntries(new FormData(ev.target).entries());
+    if (!d.token) $('oauthNote').textContent = 'Connecting… if it needs you to sign in, your browser opens.';
     const r = await tryApi('connectionUrl', d.name, d.url, d.token);
+    $('oauthNote').textContent = '';
     if (r) { toast(`Connected ${r.name}, ${r.tools} tools.`); ev.target.reset(); loadConnections(); }
   });
   $('connList').addEventListener('submit', async ev => {
@@ -1752,6 +1758,14 @@
     if (r) { toast(`Connected, ${r.tools} tools.`); loadConnections(); }
   });
   $('connList').addEventListener('click', async ev => {
+    if (ev.target.closest('[data-conn-login]')) {
+      const id = ev.target.closest('[data-conn]').dataset.conn;
+      $('oauthNote').textContent = `Signing in to ${id}: your browser opens.`;
+      const r = await tryApi('connectionLogin', id);
+      $('oauthNote').textContent = '';
+      if (r) { toast(`Signed in to ${id}.`); loadConnections(); }
+      return;
+    }
     if (!ev.target.closest('[data-conn-remove]')) return;
     const id = ev.target.closest('[data-conn]').dataset.conn;
     if (await tryApi('connectionRemove', id)) loadConnections();

@@ -1878,6 +1878,7 @@ async fn the_corner_chat_is_on_by_default_and_the_server_has_its_page() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connections_offer_only_the_tools_a_task_needs_and_keep_tokens_out_of_the_config() {
+    let _turn = SECRETS.lock().await;
     let dir = std::env::temp_dir().join(format!("lobe-conn-{:08x}", rand::random::<u32>()));
     std::fs::create_dir_all(&dir).unwrap();
     // A stand-in MCP server with 30 tools; it says which token it was given.
@@ -1959,6 +1960,7 @@ async fn making_commands_go_straight_to_quick_work_without_a_plan_or_tests() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn install_from_the_mcp_registry_and_use_hosted_servers_with_a_token() {
+    let _turn = SECRETS.lock().await;
     // A hosted MCP server: JSON for most replies, server-sent events for the tool list.
     let auth = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let (mcp_url, seen) = fake_http(std::sync::Arc::new(|_: &str, body: &str| {
@@ -1996,7 +1998,6 @@ async fn install_from_the_mcp_registry_and_use_hosted_servers_with_a_token() {
     assert_eq!(r[0]["ways"][0]["ask"][0]["key"], "TICKETS_KEY");
 
     // Hosted: needs its key; then connects with it as a bearer token, kept out of the config.
-    assert!(e.call("mcpInstall", vec![json!("com.example/tickets-mcp"), json!("hosted"), json!({})]).await.unwrap_err().to_string().contains("Authorization"));
     let r = e.call("mcpInstall", vec![json!("com.example/tickets-mcp"), json!("hosted"), json!({"Authorization": "abc123"})]).await.unwrap();
     assert_eq!((r["name"].as_str(), r["tools"].as_u64()), (Some("tickets"), Some(1)));
     let reqs = seen.lock().unwrap().join("\n");
@@ -2043,4 +2044,132 @@ async fn other_apps_can_hand_lobe_tasks_over_mcp() {
     assert_eq!(m["result"]["content"][0]["text"], "Merged into the project.");
     let bad = handle(&b, &call(6, "lobe_nope", json!({}))).await.unwrap();
     assert_eq!(bad["result"]["isError"], true);
+}
+
+/// Tests that use the secrets file take turns (it's set by an environment variable).
+static SECRETS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+type FullHandler = std::sync::Arc<dyn Fn(&str, &str, &str) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync>;
+
+/// A test web server that can set the status and headers: the handler gets
+/// (request line, headers, body).
+#[cfg(unix)]
+async fn fake_http_full(handler: FullHandler) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut c, _)) = l.accept().await else { return };
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head, mut body) = loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break (String::from_utf8_lossy(&buf[..i]).to_string(), buf[i + 4..].to_vec());
+                    }
+                };
+                let len = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                while body.len() < len {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                let line = head.lines().next().unwrap_or("").to_string();
+                let (status, headers, out) = handler(&line, &head, &String::from_utf8_lossy(&body));
+                let mut resp = format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n", out.len());
+                for (k, v) in headers {
+                    resp += &format!("{k}: {v}\r\n");
+                }
+                resp += "\r\n";
+                let _ = c.write_all(resp.as_bytes()).await;
+                let _ = c.write_all(&out).await;
+            });
+        }
+    });
+    url
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_servers_that_need_a_browser_sign_in() {
+    let _turn = SECRETS.lock().await;
+    let base = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let b2 = base.clone();
+    let url = fake_http_full(std::sync::Arc::new(move |line: &str, head: &str, body: &str| {
+        let base = b2.lock().unwrap().clone();
+        let j = |v: Value| (200, vec![("content-type".to_string(), "application/json".to_string())], v.to_string().into_bytes());
+        let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+        let lower = head.to_lowercase();
+        if path.starts_with("/mcp") {
+            if !lower.contains("authorization: bearer tok1") && !lower.contains("authorization: bearer tok2") {
+                return (401, vec![("www-authenticate".into(), format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\""))], vec![]);
+            }
+            let m: Value = serde_json::from_str(body).unwrap_or_default();
+            return match m["method"].as_str().unwrap_or("") {
+                "tools/list" => j(json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "list_issues", "description": "Issues", "inputSchema": {"type": "object"}}]}})),
+                "initialize" => j(json!({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {}}})),
+                _ => (202, vec![], vec![]),
+            };
+        }
+        if path == "/.well-known/oauth-protected-resource/mcp" {
+            return j(json!({"resource": format!("{base}/mcp"), "authorization_servers": [base], "scopes_supported": ["read"]}));
+        }
+        if path == "/.well-known/oauth-authorization-server" {
+            return j(json!({"issuer": base, "authorization_endpoint": format!("{base}/authorize"), "token_endpoint": format!("{base}/token"), "registration_endpoint": format!("{base}/register")}));
+        }
+        if path == "/register" {
+            return j(json!({"client_id": "lobe-client"}));
+        }
+        if path.starts_with("/authorize") {
+            // Signed in: back to Lobe with a code.
+            let u = reqwest::Url::parse(&format!("http://x{path}")).unwrap();
+            let q = |k: &str| u.query_pairs().find(|(a, _)| a == k).map(|(_, v)| v.to_string()).unwrap_or_default();
+            assert_eq!((q("code_challenge_method"), q("client_id"), q("scope")), ("S256".into(), "lobe-client".into(), "read".into()));
+            assert!(q("resource").ends_with("/mcp"));
+            return (302, vec![("location".into(), format!("{}?code=abc&state={}", q("redirect_uri"), q("state")))], vec![]);
+        }
+        if path == "/token" {
+            if body.contains("grant_type=authorization_code") && body.contains("code=abc") && body.contains("code_verifier=") {
+                return j(json!({"access_token": "tok1", "refresh_token": "r1", "expires_in": 3600}));
+            }
+            if body.contains("grant_type=refresh_token") && body.contains("refresh_token=r1") {
+                return j(json!({"access_token": "tok2", "expires_in": 3600}));
+            }
+            return (400, vec![], vec![]);
+        }
+        (404, vec![], vec![])
+    }))
+    .await;
+    *base.lock().unwrap() = url.clone();
+    let dir = std::env::temp_dir().join(format!("lobe-oauth-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("LOBE_SECRETS_FILE", dir.join("secrets.json"));
+    std::env::set_var("LOBE_OAUTH_FOLLOW", "1");
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+
+    // No token: Lobe finds the sign-in, the browser signs in, and it connects.
+    let r = e.call("connectionUrl", vec![json!("tracker"), json!(format!("{url}/mcp")), json!("")]).await.unwrap();
+    assert_eq!((r["tools"].as_u64(), r["signed_in"].as_bool()), (Some(1), Some(true)), "{r}");
+    assert!(lobe_core::oauth::signed_in("tracker"));
+    let cfg = e.cfg.read().unwrap().mcp.iter().find(|m| m.name == "tracker").cloned().unwrap();
+    assert_eq!(cfg.headers.get("Authorization").map(String::as_str), Some("oauth:tracker"));
+    // Tokens live in the secrets file, never the config.
+    assert!(std::fs::read_to_string(dir.join("secrets.json")).unwrap().contains("tok1"));
+    // Renewal keeps the refresh token.
+    assert_eq!(lobe_core::oauth::token("tracker", true).await.unwrap(), "tok2");
+    assert_eq!(lobe_core::oauth::token("tracker", false).await.unwrap(), "tok2");
+    let c = e.mcp_clients().into_iter().find(|c| c.name == "tracker").unwrap();
+    assert_eq!(c.tools().len(), 1);
+    std::env::remove_var("LOBE_OAUTH_FOLLOW");
+    let _ = std::fs::remove_dir_all(dir);
 }

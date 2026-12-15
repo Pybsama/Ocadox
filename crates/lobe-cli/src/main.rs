@@ -729,6 +729,7 @@ async fn real_main() -> Result<()> {
   lobe web read <url> [--question=..]  read a page with your local models; lobe web search \"query\"
   lobe connect [add <name>|remove <name>]  ready-made connections: github, browser, blender, folders, notion
   lobe connect search <words> | install <name> | url <name> <address>   any MCP server: from the registry, or hosted
+  lobe connect login <name>       sign in again (in your browser) to a hosted server
   lobe mcp [setup]                 Lobe as an MCP server (stdio) for VS Code, Claude Desktop or Cursor; setup shows the config
   lobe keep [on|off|a,b]          keep models loaded together so the GPU never swaps (shows the plan; on keeps it)
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
@@ -1501,7 +1502,21 @@ async fn web(a: &Args) -> Result<()> {
 async fn connect(a: &Args) -> Result<()> {
     let cfg = load_cfg(a)?;
     let engine = std::sync::Arc::new(Engine::new(cfg, a.flags.contains_key("demo")));
+    // A browser sign-in: say so, with the address in case the browser didn't open.
+    let mut rx = engine.bus.subscribe();
+    tokio::spawn(async move {
+        while let Ok(e) = rx.recv().await {
+            if e["type"] == "oauth" {
+                println!("Sign in to {} in your browser. If it didn't open, go to:\n{}", e["name"].as_str().unwrap_or(""), e["url"].as_str().unwrap_or(""));
+            }
+        }
+    });
     match a.pos.first().map(String::as_str).unwrap_or("") {
+        "login" => {
+            let name = a.pos.get(1).cloned().unwrap_or_default();
+            let r = lobe_core::connections::login(&engine, &name).await?;
+            println!("Signed in to {name} ({} tools).", r["tools"]);
+        }
         "" | "list" => {
             let l = lobe_core::connections::list(&engine);
             for p in l["presets"].as_array().into_iter().flatten() {
@@ -1581,7 +1596,7 @@ async fn connect(a: &Args) -> Result<()> {
             println!("Connected {} ({} tools). Agents get them when a task is about it, or when you write #{}.", r["name"].as_str().unwrap_or(""), r["tools"], r["name"].as_str().unwrap_or(""));
         }
         "url" => {
-            let (Some(name), Some(url)) = (a.pos.get(1), a.pos.get(2)) else { bail!("Usage: lobe connect url <name> <https://address> [--token=<token>]") };
+            let (Some(name), Some(url)) = (a.pos.get(1), a.pos.get(2)) else { bail!("Usage: lobe connect url <name> <https://address> [--token=<token>] (no token: sign in in your browser)") };
             let r = lobe_core::connections::add_url(&engine, name, url, a.flags.get("token").map(String::as_str).unwrap_or("")).await?;
             println!("Connected {} ({} tools). Its data goes to that service; your models stay local.", r["name"].as_str().unwrap_or(""), r["tools"]);
         }

@@ -22,6 +22,8 @@ struct Io {
 struct Http {
     url: String,
     headers: Vec<(String, String)>,
+    /// Signed in through the browser (oauth.rs): the connection's name.
+    oauth: Option<String>,
     session: Option<String>,
     client: reqwest::Client,
     next_id: u64,
@@ -69,8 +71,9 @@ impl McpClient {
     pub async fn start_with(spec: &McpServerSpec, cwd: &str, offline: bool) -> Result<Self> {
         if !spec.url.is_empty() {
             crate::net::check(offline, &spec.url, "hosted MCP servers")?;
-            let headers = spec.headers.iter().map(|(k, v)| (k.clone(), crate::connections::resolve(v))).collect();
-            let http = Http { url: spec.url.clone(), headers, session: None, client: reqwest::Client::builder().timeout(Duration::from_secs(90)).build()?, next_id: 0 };
+            let oauth = spec.headers.values().find_map(|v| v.strip_prefix("oauth:").map(String::from));
+            let headers = spec.headers.iter().filter(|(_, v)| !v.starts_with("oauth:")).map(|(k, v)| (k.clone(), crate::connections::resolve(v))).collect();
+            let http = Http { url: spec.url.clone(), headers, oauth, session: None, client: reqwest::Client::builder().timeout(Duration::from_secs(90)).build()?, next_id: 0 };
             let me = Self { name: spec.name.clone(), when: spec.when.clone(), max_tools: spec.max_tools, hosted: true, tools: Mutex::new(vec![]), io: tokio::sync::Mutex::new(None), http: tokio::sync::Mutex::new(Some(http)) };
             return me.init().await;
         }
@@ -123,6 +126,9 @@ impl McpClient {
             if let Some(sid) = &h.session {
                 req = req.header("Mcp-Session-Id", sid);
             }
+            if let Some(n) = &h.oauth {
+                req = req.bearer_auth(crate::oauth::token(n, false).await?);
+            }
             req.json(&json!({"jsonrpc": "2.0", "method": method})).send().await?;
             return Ok(());
         }
@@ -136,21 +142,37 @@ impl McpClient {
         if let Some(h) = self.http.lock().await.as_mut() {
             h.next_id += 1;
             let id = h.next_id;
-            let mut req = h.client.post(&h.url).header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", "2025-06-18");
-            for (k, v) in &h.headers {
-                req = req.header(k, v);
-            }
-            if let Some(sid) = &h.session {
-                req = req.header("Mcp-Session-Id", sid);
-            }
-            let r = req.json(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).send().await.map_err(|e| anyhow!("Couldn't reach {}: {e}", self.name))?;
+            let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            let mut renewed = false;
+            let r = loop {
+                let mut req = h.client.post(&h.url).header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", "2025-06-18");
+                for (k, v) in &h.headers {
+                    req = req.header(k, v);
+                }
+                if let Some(sid) = &h.session {
+                    req = req.header("Mcp-Session-Id", sid);
+                }
+                if let Some(n) = &h.oauth {
+                    req = req.bearer_auth(crate::oauth::token(n, renewed).await?);
+                }
+                let r = req.json(&body).send().await.map_err(|e| anyhow!("Couldn't reach {}: {e}", self.name))?;
+                // A turned-down sign-in token: renew it once.
+                if r.status().as_u16() == 401 && h.oauth.is_some() && !renewed {
+                    renewed = true;
+                    continue;
+                }
+                break r;
+            };
             if let Some(sid) = r.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
                 h.session = Some(sid.to_string());
             }
             let status = r.status();
             let body = r.text().await?;
+            if status.as_u16() == 401 && h.oauth.is_none() && !h.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")) {
+                bail!("{} needs you to sign in (401).", self.name);
+            }
             if status.as_u16() == 401 || status.as_u16() == 403 {
-                bail!("{} turned the token down ({status}). Check it, or that it has the access this needs.", self.name);
+                bail!("{} turned the sign-in down ({status}). Check the token or sign in again, and that it has the access this needs.", self.name);
             }
             if !status.is_success() {
                 bail!("{} answered {status}: {}", self.name, body.chars().take(200).collect::<String>());

@@ -432,8 +432,9 @@
       <h4>Any MCP server</h4>
       <form id="regForm" class="media-q"><label>Search the MCP Registry <input id="regQ" size="24" placeholder="slack, linear, postgres…" spellcheck="false"></label><button class="btn">Search</button></form>
       <ul class="agent-list" id="regList" aria-live="polite"></ul>
-      <form id="urlForm" class="media-q"><label>Hosted server <input name="name" size="10" placeholder="name" required spellcheck="false"></label><input name="url" size="26" placeholder="https://…/mcp" required spellcheck="false"><input name="token" size="16" type="password" placeholder="token (if it needs one)" autocomplete="off"><button class="btn">Connect</button></form>
-      <p class="hint">Hosted servers run online, so that app's data goes to the service; your models stay local, and offline mode turns them off.</p>
+      <form id="urlForm" class="media-q"><label>Hosted server <input name="name" size="10" placeholder="name" required spellcheck="false"></label><input name="url" size="26" placeholder="https://…/mcp" required spellcheck="false"><input name="token" size="16" type="password" placeholder="token, or leave empty to sign in" autocomplete="off"><button class="btn">Connect</button></form>
+      <p class="hint">Hosted servers run online, so that app's data goes to the service; your models stay local, and offline mode turns them off. With no token, Lobe opens your browser to sign in to the service and keeps the sign-in in your user folder.</p>
+      <p class="hint" id="oauthNote" aria-live="polite"></p>
 
     <section class="imp">
       <h3 class="sub-title">Workers</h3>
