@@ -167,6 +167,7 @@ async fn real_main() -> Result<()> {
         "worker" | "workers" => worker(&a).await?,
         "message" | "messages" => message(&a).await?,
         "web" => web(&a).await?,
+        "connect" | "connections" => connect(&a).await?,
         "book" => book(&a).await?,
         "copy" => {
             let cfg = load_cfg(&a)?;
@@ -725,6 +726,7 @@ async fn real_main() -> Result<()> {
   lobe worker desk <name>         what's on a worker's own desk (its files between jobs)
   lobe message [token <t>|pair]   message your workers from your phone with a Telegram bot of your own
   lobe web read <url> [--question=..]  read a page with your local models; lobe web search \"query\"
+  lobe connect [add <name>|remove <name>]  ready-made connections: github, browser, blender, folders, notion
   lobe keep [on|off|a,b]          keep models loaded together so the GPU never swaps (shows the plan; on keeps it)
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
@@ -1488,6 +1490,55 @@ async fn web(a: &Args) -> Result<()> {
         }
         (Some("search"), Some(_)) => println!("{}", lobe_core::web::search(&engine, &a.pos[1..].join(" ")).await?),
         _ => bail!("Usage: lobe web read <url> [--question=\"what you need\"], or lobe web search \"query\""),
+    }
+    Ok(())
+}
+
+/// Ready-made connections (MCP servers) for apps you use.
+async fn connect(a: &Args) -> Result<()> {
+    let cfg = load_cfg(a)?;
+    let engine = std::sync::Arc::new(Engine::new(cfg, a.flags.contains_key("demo")));
+    match a.pos.first().map(String::as_str).unwrap_or("") {
+        "" | "list" => {
+            let l = lobe_core::connections::list(&engine);
+            for p in l["presets"].as_array().into_iter().flatten() {
+                let mark = if p["added"] == true { color("32", "✓") } else if p["ready"] == true { color("2", "·") } else { color("33", "!") };
+                println!("{mark} {:<8} {}", p["id"].as_str().unwrap_or(""), p["what"].as_str().unwrap_or(""));
+                if p["ready"] != true {
+                    println!("           {}", color("33", p["fix"].as_str().unwrap_or("")));
+                }
+            }
+            for o in l["others"].as_array().into_iter().flatten() {
+                println!("{} {:<8} (your own)", color("32", "✓"), o["name"].as_str().unwrap_or(""));
+            }
+            println!("{}", color("2", "Add one: lobe connect add github --token=<token>. Folders: lobe connect add folders --folders=\"D:\\Art;D:\\Music\"."));
+        }
+        "add" => {
+            let id = a.pos.get(1).cloned().unwrap_or_default();
+            let p = lobe_core::connections::PRESETS.iter().find(|p| p.id == id).ok_or_else(|| anyhow::anyhow!("There's no ready-made connection called {id}. Try: lobe connect"))?;
+            let mut secrets = serde_json::Map::new();
+            for (k, label, where_) in p.secrets {
+                let v = if *k == "FOLDERS" { a.flags.get("folders") } else { a.flags.get("token") };
+                match v {
+                    Some(v) => {
+                        secrets.insert(k.to_string(), serde_json::json!(v));
+                    }
+                    None => bail!("{} needs its {} (from {where_}): add --{}=...", p.name, label.to_lowercase(), if *k == "FOLDERS" { "folders" } else { "token" }),
+                }
+            }
+            println!("{}", color("2", &format!("Starting {}…", p.name)));
+            let r = lobe_core::connections::add(&engine, &id, &secrets).await?;
+            println!("Connected {} ({} tools). Agents get them when a task is about it, or when you write #{id}.", p.name, r["tools"]);
+            if !p.note.is_empty() {
+                println!("{}", color("2", p.note));
+            }
+        }
+        "remove" => {
+            let id = a.pos.get(1).cloned().unwrap_or_default();
+            lobe_core::connections::remove(&engine, &id)?;
+            println!("Removed {id}.");
+        }
+        other => bail!("No `lobe connect {other}`. Try: lobe connect, lobe connect add <name>, lobe connect remove <name>."),
     }
     Ok(())
 }

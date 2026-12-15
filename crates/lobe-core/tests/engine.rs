@@ -1874,3 +1874,84 @@ async fn the_corner_chat_is_on_by_default_and_the_server_has_its_page() {
     let page = include_str!("../../../ui/mini.html");
     assert!(page.contains("mini.js") && page.contains("Open Lobe"));
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connections_offer_only_the_tools_a_task_needs_and_keep_tokens_out_of_the_config() {
+    let dir = std::env::temp_dir().join(format!("lobe-conn-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A stand-in MCP server with 30 tools; it says which token it was given.
+    let server = dir.join("server.py");
+    std::fs::write(&server, r#"import json, os, sys
+names = ["list_issues", "create_issue", "get_issue"] + ["tool_%d" % i for i in range(27)]
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m:
+        continue
+    if m["method"] == "tools/list":
+        r = {"tools": [{"name": n, "description": "does " + n.replace("_", " "), "inputSchema": {"type": "object", "properties": {}}} for n in names]}
+    elif m["method"] == "tools/call":
+        r = {"content": [{"type": "text", "text": "token=" + os.environ.get("TOKEN", "")}]}
+    else:
+        r = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"#).unwrap();
+    let secrets = dir.join("secrets.json");
+    std::fs::write(&secrets, r#"{"FAKE_TOKEN": "s3cret"}"#).unwrap();
+    std::env::set_var("LOBE_SECRETS_FILE", &secrets);
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"mcp": [{"name": "hub", "command": "python3", "args": [server], "env": {"TOKEN": "secret:FAKE_TOKEN"}, "when": ["issue", "pull request"], "max_tools": 5}]})), true);
+    e.start();
+    for _ in 0..50 {
+        if !e.mcp_clients().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let mcp = e.mcp_clients();
+    assert_eq!(mcp[0].tools().len(), 30);
+    let names = |task: &str| lobe_core::tools::specs(&mcp, task).into_iter().filter(|s| s.name.starts_with("hub.")).map(|s| s.name).collect::<Vec<_>>();
+    // Not about it: none of its tools.
+    assert!(names("add a pause menu").is_empty());
+    // About it: at most 5, the issue ones first.
+    let n = names("close the issue about saves");
+    assert_eq!(n.len(), 5, "{n:?}");
+    assert!(n.contains(&"hub.create_issue".to_string()) && n.contains(&"hub.list_issues".to_string()), "{n:?}");
+    assert_eq!(names("#hub do it").len(), 5);
+    // The token came from the secrets file, not the config.
+    assert_eq!(mcp[0].call("get_issue", &serde_json::Map::new()).await.unwrap(), "token=s3cret");
+
+    // Ready-made connections: listed, and refused without what they need.
+    let l = e.call("connections", vec![]).await.unwrap();
+    assert!(l["presets"].as_array().unwrap().iter().any(|p| p["id"] == "github"));
+    assert_eq!(l["others"][0]["name"], "hub");
+    let err = e.call("connectionAdd", vec![json!("github"), json!({})]).await.unwrap_err().to_string();
+    assert!(err.contains("token") || err.contains("Docker"), "{err}");
+    assert!(e.call("connectionAdd", vec![json!("gmail"), json!({})]).await.unwrap_err().to_string().contains("github"));
+    e.call("connectionRemove", vec![json!("hub")]).await.unwrap();
+    assert!(e.mcp_clients().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn making_commands_go_straight_to_quick_work_without_a_plan_or_tests() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}})), true);
+    e.start();
+    let run = e.start_run_opts("/sound coin, three of them", Default::default()).unwrap();
+    assert!(run.task.contains("make_sound tool: coin, three of them") && run.task.contains("isn't set up yet"), "{}", run.task);
+    assert_eq!((run.kind_hint.as_deref(), run.style.as_str(), run.mode.as_str()), (Some("fast"), "agent", "build"));
+    assert_eq!(run.checks, Some(vec![]));
+    wait_done(&run).await;
+    let kinds: Vec<String> = run.board.lock().unwrap().steps.iter().map(|s| s.kind.clone()).collect();
+    assert_eq!(kinds.first().map(String::as_str), Some("fast"), "{kinds:?}");
+    // /book goes to the writer.
+    let book = e.start_run_opts("/book make it tense", Default::default()).unwrap();
+    assert_eq!(book.kind_hint.as_deref(), Some("write"));
+    wait_done(&book).await;
+    // They're listed with the others.
+    let list = e.call("commands", vec![]).await.unwrap();
+    for n in ["image", "video", "paint", "promo", "voice", "music", "sound", "book", "review"] {
+        assert!(list.as_array().unwrap().iter().any(|c| c["name"] == n), "{n}");
+    }
+}

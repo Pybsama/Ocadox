@@ -249,6 +249,22 @@ If you make art with Kenneth York's Art, point Lobe at it (Improve > Images and 
 
 Lobe reads the painting page out of your app and runs it in its headless browser on your computer. Nothing of the app is copied into Lobe, and nothing is sent to your server. From the terminal: `lobe media paint out.png --style=mine --seed=314`, `lobe media paint-video out.mp4 --seconds=70 --shape=vt`, `lobe media promo thumb.png --kind=thumbnail --title="Block Worlds is out" --cta="Play free" --photo=screenshot.png`.
 
+## Ready-made connections
+
+Connect apps in Improve > Connections or with `lobe connect`:
+
+- **github**: issues, pull requests, repos, releases and Actions runs, through GitHub's own MCP server (in Docker, or the `github-mcp-server` program). `lobe connect add github --token=<personal access token>`
+- **browser**: a real headless browser (Microsoft's Playwright MCP) to play-test web games and check sites. Needs Node.js.
+- **blender**: build and change 3D scenes and assets in Blender (the community mcp-for-blender server; install its Blender add-on and click Start MCP Server). Needs uv, which Lobe downloads when you set up audio.
+- **folders**: read and write folders outside the project, like your art or music folders. `lobe connect add folders --folders="D:\Art;D:\Music"`
+- **notion**: your Notion pages and databases. Notion no longer maintains this local server, but it works.
+
+Each one runs on your computer and talks to the app directly; your models stay local. Tokens go in `~/.lobe/secrets.json`, not in `lobe.config.json`, which may end up in a repo.
+
+Connections are kept small for local models. A connection's tools are offered only when a task is about it (its words, like "issue" or "pull request" for GitHub, or `#github` anywhere in the task), and a connection with many tools offers only the ones that fit the task best (GitHub: 18 of its tools). Your own MCP servers can do the same with `"when": [...]` and `"max_tools": N` in their config entry.
+
+There's no ready-made Gmail or Discord connection: neither has a maintained local MCP server. You can still add any MCP server yourself under `"mcp"` in `lobe.config.json`.
+
 ## The corner chat
 
 The desktop app puts a small Lobe bubble in the bottom-right corner of your screen, over your other windows. Click it to ask about the open project, or switch to Do and tell Lobe what to change: it works quietly in its own copy, shows which of your models the brain picked for each part, and ends with Merge, Drop it or See the changes. Each new message in Do continues the last job until you merge or drop it, and `@ada ...` gives the job to a worker. Open Lobe brings the full window back.
@@ -418,7 +434,22 @@ Under a finished run, **Teach Lobe something for next time** adds a lesson ("tes
 
 ### Slash commands
 
-Type `/` for a list. Built in: `/review` (reviews the branch), `/explain`, `/tests`, `/fix`, `/docs`. Add your own as Markdown files in `.lobe/commands/` (or `.claude/commands/`), with `$ARGUMENTS` where the rest of the line goes and an optional first line `mode: ask`. With GitHub set up, `/issue 12` and `/pr 7` also work.
+Type `/` for a list. Built in: `/review` (reviews the branch), `/explain`, `/tests`, `/fix`, `/docs`. Add your own as Markdown files in `.lobe/commands/` or the project's `.claude/commands/`, or for every project in `~/.lobe/commands/` or `~/.claude/commands/` (so your Claude Code commands work as they are), with `$ARGUMENTS` where the rest of the line goes and an optional first line `mode: ask`. With GitHub set up, `/issue 12` and `/pr 7` also work.
+
+Making commands go straight to the tool, with no plan and no tests, as one step of quick work that the brain gives to a fast model (usually one that's already loaded):
+
+| Command | Makes | Example |
+|---|---|---|
+| `/image` | an image (add `--quality` for the slow, better preset) | `/image a castle at sunset, pixel art` |
+| `/video` | a short clip | `/video waves on a pixel beach, slow pan` |
+| `/paint` | a painting from your art engine | `/paint a stormy harbour` |
+| `/promo` | a thumbnail, square, portrait, story, banner or poster | `/promo story Block Worlds update: boats` |
+| `/voice` | a spoken line | `/voice gruff old dwarf: Mind the dark.` |
+| `/music` | a song or instrumental | `/music calm village theme, harp, 90 seconds` |
+| `/sound` | game sound effects | `/sound coin, three of them` |
+| `/book` | the next chapter of the book in this project (by the writer) | `/book make it tense` |
+
+They work wherever Lobe takes a task: the app, the corner chat, `lobe run`, and from your phone (`@ada /image ...`). What they make lands in the task's copy, so you keep it with Merge or drop it.
 
 ### Pick what to merge
 

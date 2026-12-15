@@ -439,6 +439,17 @@ pub struct McpServerSpec {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Offer its tools only when a task is about it (any of these words, or
+    /// "#name"). Empty: always.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<String>,
+    /// At most this many of its tools per task, the ones that fit best (0: all).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_tools: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

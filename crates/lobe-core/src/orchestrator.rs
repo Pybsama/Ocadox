@@ -117,7 +117,9 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
         // Agent mode: no plan. One agent takes the whole task, works in a
         // loop, runs the checks itself and calls other models as helpers.
         let mut first = agent_step("s1", &run.task);
-        if is_writing(&run.task) {
+        if let Some(k) = &run.kind_hint {
+            first.kind = k.clone();
+        } else if is_writing(&run.task) {
             first.kind = "write".into();
         }
         add_steps(engine, run, vec![first], None);

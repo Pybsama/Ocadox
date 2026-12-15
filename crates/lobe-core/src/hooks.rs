@@ -97,7 +97,18 @@ pub async fn after_run(engine: &Engine, run: &Run, state: &str) {
 
 // ---- slash commands -----------------------------------------------------------
 
-const BUILTIN: [(&str, &str, &str); 5] = [
+/// Making commands: one step of quick work (or writing), straight to the tool.
+const MAKE: &str = "If the tool for this isn't in your tool list, it isn't set up yet: say so and say where to set it up (Improve > Images, video and audio in the app, or the lobe media / lobe audio commands), and make nothing. Otherwise make it in one go, don't change any other file, and finish by saying where you saved it.";
+
+const BUILTIN: [(&str, &str, &str); 13] = [
+    ("image", "make:fast", "Make an image with the make_image tool: $ARGUMENTS\n\nTurn that into a detailed image prompt (subject, style, lighting, composition, colours). Use the quality preset only if I asked for quality or wrote --quality. Save it as a .png under media/, named after the subject in a few words."),
+    ("video", "make:fast", "Make a short video with the make_video tool: $ARGUMENTS\n\nTurn that into a detailed video prompt (subject, motion, camera, style). Use the quality preset only if I asked for quality or wrote --quality. Save it as a .webm under media/, named after the subject in a few words."),
+    ("paint", "make:fast", "Paint a picture with the paint tool (my own art engine, no AI): $ARGUMENTS\n\nIf I named a style, a seed or a photo, use it. Save it as a .png under media/, named after what it is."),
+    ("promo", "make:fast", "Make promotional art with the promo tool: $ARGUMENTS\n\nThe first word may be the layout (thumbnail, square, portrait, story, banner or poster; thumbnail if not given). Use a short bold headline from what I wrote, and a subtitle or call to action if I gave one. Save it as a .png under marketing/, named after the headline."),
+    ("voice", "make:fast", "Make a spoken voice line with the speak tool: $ARGUMENTS\n\nIf it's written as \"who or what voice: the line\", the part before the colon describes the voice and the part after is what is said. If I named a clip to sound like, use it as like. Save it as a .wav under audio/voice/, named after the line in a few words."),
+    ("music", "make:fast", "Make music with the make_music tool: $ARGUMENTS\n\nTurn that into a music prompt (genre, mood, instruments, tempo). Use the length I gave, 60 seconds if none. Only add lyrics if I asked for a song or gave words, with [verse] and [chorus] tags. Save it as an .mp3 under audio/music/, named after it in a few words."),
+    ("sound", "make:fast", "Make a game sound effect with the make_sound tool: $ARGUMENTS\n\nPick the kind that matches (coin, jump, laser, explosion, hit, powerup, blip or click). If I asked for several, make that many with different seeds. Save them as .wav under audio/sfx/, named after the kind (and seed when there are several)."),
+    ("book", "make:write", "Write the next chapter of the book in this project. Read outline.md and the last chapter first (chapters/), follow the outline and keep the voice, characters and facts consistent. $ARGUMENTS\n\nSave it as the next numbered file in chapters/, and finish with one line on what happens in it."),
     ("review", "ask", "Review the changes on this branch that aren't on the main branch yet (use git log and git diff to find them). Point out bugs, risky changes, missing tests and anything that doesn't match the project's conventions, most serious first, with file and line. $ARGUMENTS"),
     ("explain", "ask", "Explain $ARGUMENTS: what it does, how it fits into the rest of the project, and anything surprising about it."),
     ("tests", "build", "Write tests for $ARGUMENTS, following the project's existing test style and location, and make sure they pass."),
@@ -115,7 +126,14 @@ pub struct Command {
 fn dirs(engine: &Engine) -> Vec<PathBuf> {
     let cfg = engine.cfg.read().unwrap();
     let ws = PathBuf::from(&cfg.workspace);
-    vec![cfg.state_dir().join("commands"), ws.join(".claude").join("commands")]
+    // Yours in the project first, then your personal ones (also Claude Code's).
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let mut d = vec![cfg.state_dir().join("commands"), ws.join(".claude").join("commands")];
+    if let Some(h) = home {
+        d.push(h.join(".lobe").join("commands"));
+        d.push(h.join(".claude").join("commands"));
+    }
+    d
 }
 
 /// All commands: yours first (they override built-ins with the same name).
@@ -178,6 +196,12 @@ pub fn expand(engine: &Engine, task: &str) -> Option<(String, String)> {
     let args = args.trim();
     let mut out = if c.template.contains("$ARGUMENTS") { c.template.replace("$ARGUMENTS", args) } else if args.is_empty() { c.template.clone() } else { format!("{}\n\n{args}", c.template) };
     out = out.trim().to_string();
+    if c.mode.starts_with("make:") {
+        if args.is_empty() {
+            out = format!("{out}\n\n(Nothing was described, so make something fitting for this project.)");
+        }
+        out = format!("{out}\n\n{MAKE}");
+    }
     Some((out, c.mode))
 }
 

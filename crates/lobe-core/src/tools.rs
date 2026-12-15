@@ -227,7 +227,10 @@ pub struct ToolInfo {
     pub params: Value,
 }
 
-pub fn specs(mcp: &[Arc<McpClient>]) -> Vec<ToolInfo> {
+/// Every tool for a task: the built-in ones, and each connection's that fit
+/// it (see connections.rs: only connections the task is about, and only
+/// their best-fitting tools when they have many).
+pub fn specs(mcp: &[Arc<McpClient>], task: &str) -> Vec<ToolInfo> {
     let mut v: Vec<ToolInfo> = BUILTIN
         .iter()
         .map(|d| {
@@ -237,7 +240,10 @@ pub fn specs(mcp: &[Arc<McpClient>]) -> Vec<ToolInfo> {
         })
         .collect();
     for c in mcp {
-        for t in c.tools() {
+        if !crate::connections::relevant(&c.when, &c.name, task) {
+            continue;
+        }
+        for t in crate::connections::best_tools(c.tools(), c.max_tools, task) {
             let mut params = t["inputSchema"].clone();
             if !params.is_object() {
                 params = obj(json!({}), &[]);
@@ -266,7 +272,7 @@ pub fn definitions(specs: &[ToolInfo]) -> Value {
 
 /// The definitions for just these tools (read-only helpers, for subagents).
 pub fn definitions_for(names: &[&str]) -> Value {
-    let specs: Vec<ToolInfo> = specs(&[]).into_iter().filter(|s| names.contains(&s.name.as_str())).collect();
+    let specs: Vec<ToolInfo> = specs(&[], "").into_iter().filter(|s| names.contains(&s.name.as_str())).collect();
     definitions(&specs)
 }
 

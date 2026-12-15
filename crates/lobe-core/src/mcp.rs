@@ -19,6 +19,8 @@ struct Io {
 
 pub struct McpClient {
     pub name: String,
+    pub when: Vec<String>,
+    pub max_tools: usize,
     tools: Mutex<Vec<Value>>,
     io: tokio::sync::Mutex<Option<Io>>,
 }
@@ -27,11 +29,12 @@ impl McpClient {
     pub async fn start(spec: &McpServerSpec, cwd: &str) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(&spec.command);
         crate::proc::no_window(&mut cmd);
-        cmd.args(&spec.args).envs(&spec.env).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        let env: Vec<(String, String)> = spec.env.iter().map(|(k, v)| (k.clone(), crate::connections::resolve(v))).collect();
+        cmd.args(&spec.args).envs(env).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
         let mut child = cmd.spawn().map_err(|e| anyhow!("couldn't start {}: {e}", spec.command))?;
         let stdin = child.stdin.take().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let me = Self { name: spec.name.clone(), tools: Mutex::new(vec![]), io: tokio::sync::Mutex::new(Some(Io { stdin, lines, _child: child, next_id: 0 })) };
+        let me = Self { name: spec.name.clone(), when: spec.when.clone(), max_tools: spec.max_tools, tools: Mutex::new(vec![]), io: tokio::sync::Mutex::new(Some(Io { stdin, lines, _child: child, next_id: 0 })) };
         me.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "lobe", "version": env!("CARGO_PKG_VERSION")}})).await?;
         me.notify("notifications/initialized").await?;
         let list = me.request("tools/list", json!({})).await?;

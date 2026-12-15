@@ -43,6 +43,9 @@ pub struct Run {
     pub style: String,
     /// A custom agent doing this run (see agents.rs).
     pub agent: Option<String>,
+    /// A making command (/image, /music...) sets the kind of work, so the
+    /// brain routes it straight to a fitting model: "fast", or "write".
+    pub kind_hint: Option<String>,
     /// Best-of-N: how many attempts at the whole task (agent mode).
     pub attempts: u32,
     /// Folders this task may change (project-relative); empty: the whole
@@ -98,6 +101,7 @@ impl Run {
             doubts: Mutex::new(vec![]),
             is_replay,
             pins: Default::default(),
+            kind_hint: None,
             checks: None,
             look_scores: Mutex::new(Default::default()),
             pick: Mutex::new(None),

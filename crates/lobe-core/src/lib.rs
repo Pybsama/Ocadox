@@ -22,6 +22,7 @@ pub mod budget;
 pub mod cluster;
 pub mod compare;
 pub mod config;
+pub mod connections;
 pub mod copy;
 pub mod context;
 pub mod design;

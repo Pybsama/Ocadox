@@ -37,7 +37,7 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     let mcp = engine.mcp_clients();
     // A custom agent gets only the tools it allows, and its own instructions.
     let agent = run.agent.as_deref().and_then(|n| crate::agents::get(engine, n));
-    let mut specs = tools::specs(&mcp);
+    let mut specs = tools::specs(&mcp, &format!("{}\n{}", run.task, step.goal));
     if let Some(a) = &agent {
         specs.retain(|s| a.allows(&tools::canonical(&s.name, &serde_json::Map::new()).0));
     }

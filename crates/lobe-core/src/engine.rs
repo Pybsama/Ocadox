@@ -25,7 +25,7 @@ pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
 pub const API: &[&str] = &[
-    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
+    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "connections", "connectionAdd", "connectionRemove", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
     "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
@@ -119,7 +119,7 @@ pub struct Engine {
     /// Offline mode, shared with the backends.
     pub offline: crate::net::Switch,
     pub runs: Mutex<Vec<Arc<Run>>>,
-    mcp: Mutex<Vec<Arc<McpClient>>>,
+    pub(crate) mcp: Mutex<Vec<Arc<McpClient>>>,
 }
 
 impl Engine {
@@ -545,6 +545,16 @@ impl Engine {
             "audioStatus" => Ok(crate::audio::status(self)),
             "keepPlan" => Ok(crate::keep::plan(self)),
             "messagesStatus" => Ok(crate::messages::status(self)),
+            "connections" => Ok(crate::connections::list(self)),
+            // connectionAdd(id, {SECRET: value, ...})
+            "connectionAdd" => {
+                let secrets = args.get(1).and_then(Value::as_object).cloned().unwrap_or_default();
+                crate::connections::add(self, &s(0), &secrets).await
+            }
+            "connectionRemove" => {
+                crate::connections::remove(self, &s(0))?;
+                Ok(json!({"removed": s(0)}))
+            }
             "messagesToken" => crate::messages::set_token(self, &s(0)),
             "messagesPair" => Ok(json!({"code": crate::messages::pair_code(self)})),
             "webRead" => {
@@ -1164,6 +1174,7 @@ impl Engine {
             }
         }
         // Slash commands expand into their template.
+        let mut make_kind: Option<String> = None;
         let expanded;
         let mut task = task.trim();
         if task.starts_with('/') && !task.starts_with("//") {
@@ -1171,7 +1182,11 @@ impl Engine {
                 Some((t, m)) => {
                     expanded = t;
                     task = &expanded;
-                    if mode.is_none() {
+                    // A making command: one agent step of that kind, no plan, no tests.
+                    if let Some(k) = m.strip_prefix("make:") {
+                        make_kind = Some(k.to_string());
+                        mode = Some("build".into());
+                    } else if mode.is_none() {
                         mode = Some(m);
                     }
                 }
@@ -1203,6 +1218,7 @@ impl Engine {
             );
             task = &with_images;
         }
+        let checks = if make_kind.is_some() { Some(vec![]) } else { checks };
         // No checks given or configured: use the project's own tests.
         let checks = checks.or_else(|| {
             let c = self.cfg.read().unwrap();
@@ -1223,7 +1239,8 @@ impl Engine {
         run.review = review && !replay && !unattended && !quiet && run.mode == "build";
         run.quiet = quiet;
         // Checking the plan first only makes sense when there is a plan.
-        run.style = if run.review { "steps".into() } else { style.filter(|s| s == "agent" || s == "steps").unwrap_or_else(|| self.cfg.read().unwrap().default_style.clone()) };
+        run.kind_hint = make_kind.clone();
+        run.style = if make_kind.is_some() { "agent".into() } else if run.review { "steps".into() } else { style.filter(|s| s == "agent" || s == "steps").unwrap_or_else(|| self.cfg.read().unwrap().default_style.clone()) };
         run.source = source;
         run.attachments = attachments;
         run.agent = agent.as_ref().map(|a| a.name.clone());

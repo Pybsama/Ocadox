@@ -1222,6 +1222,17 @@
       </div><div class="hint" data-w-out></div></li>`).join('') || '<li class="hint">No workers yet. Hire one below.</li>';
   }
 
+  async function loadConnections() {
+    const r = await api('connections').catch(() => null);
+    if (!r) return;
+    $('connList').innerHTML = r.presets.map(p => `<li data-conn="${esc(p.id)}"><b>${esc(p.name)}</b> ${esc(p.what)}
+      <span class="hint">${p.added ? ` Connected${p.tools != null ? `, ${p.tools} tools` : ''}.` : p.ready ? '' : ` ${esc(p.fix)}`}</span>
+      <div class="hint">${esc(p.note)}</div>
+      ${p.added ? '<button class="btn" type="button" data-conn-remove>Disconnect</button>'
+        : p.ready ? `<form class="media-q" data-conn-form>${p.secrets.map(s => `<label>${esc(s.label)} <input name="${esc(s.key)}" size="24" ${s.key === 'FOLDERS' ? '' : 'type="password"'} autocomplete="off" spellcheck="false" required placeholder="${esc(s.where)}"></label>`).join('')}<button class="btn">Connect</button></form>` : ''}</li>`).join('')
+      + r.others.map(o => `<li><b>${esc(o.name)}</b><span class="hint"> Your own MCP server${o.tools != null ? `, ${o.tools} tools` : ''}.</span></li>`).join('');
+  }
+
   async function loadMessages() {
     const st = await api('messagesStatus').catch(() => null);
     if (!st) return;
@@ -1689,7 +1700,7 @@
   }
   Lobe.on(onEvent);
   Lobe.connect(ok => { if (!ok) toast('Lost connection to Lobe. Reconnecting…'); });
-  refresh().then(loadAgents).then(loadKeep).then(loadWorkers).then(loadMessages);
+  refresh().then(loadAgents).then(loadKeep).then(loadWorkers).then(loadMessages).then(loadConnections);
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
   tryApi('github').then(g => { S.github = g; });
@@ -1703,6 +1714,22 @@
   for (const [id, kind] of [['mediaImageQ', 'image'], ['mediaVideoQ', 'video']]) {
     $(id).addEventListener('change', () => tryApi('mediaQuality', kind, $(id).value));
   }
+  $('connList').addEventListener('submit', async ev => {
+    const f = ev.target.closest('[data-conn-form]');
+    if (!f) return;
+    ev.preventDefault();
+    const id = f.closest('[data-conn]').dataset.conn;
+    const secrets = Object.fromEntries(new FormData(f).entries());
+    const b = f.querySelector('button'); b.disabled = true; b.textContent = 'Connecting…';
+    const r = await tryApi('connectionAdd', id, secrets);
+    b.disabled = false; b.textContent = 'Connect';
+    if (r) { toast(`Connected, ${r.tools} tools.`); loadConnections(); }
+  });
+  $('connList').addEventListener('click', async ev => {
+    if (!ev.target.closest('[data-conn-remove]')) return;
+    const id = ev.target.closest('[data-conn]').dataset.conn;
+    if (await tryApi('connectionRemove', id)) loadConnections();
+  });
   $('msgForm').addEventListener('submit', async ev => {
     ev.preventDefault();
     if (await tryApi('messagesToken', $('msgToken').value)) { $('msgToken').value = ''; toast('Saved. Now pair your phone.'); loadMessages(); }
