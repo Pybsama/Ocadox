@@ -526,3 +526,5 @@ table.cmp td.bad { color: var(--bone-dim); }
 /* Work in a copy */
 .copy-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; font-size: .85rem; margin: 0 0 .5rem; }
 .copy-bar:empty { display: none; }
+
+.worker-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }

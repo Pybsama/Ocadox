@@ -51,6 +51,9 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     if !crate::art::available(engine) {
         specs.retain(|s| s.name != "paint" && s.name != "paint_video" && s.name != "promo");
     }
+    if !run.agent.as_deref().is_some_and(|a| crate::workers::is_worker(engine, a)) {
+        specs.retain(|s| s.name != "remember");
+    }
     if !crate::audio::voice_ready(engine) {
         specs.retain(|s| s.name != "speak");
     }

@@ -249,6 +249,17 @@ If you make art with Kenneth York's Art, point Lobe at it (Improve > Images and 
 
 Lobe reads the painting page out of your app and runs it in its headless browser on your computer. Nothing of the app is copied into Lobe, and nothing is sent to your server. From the terminal: `lobe media paint out.png --style=mine --seed=314`, `lobe media paint-video out.mp4 --seconds=70 --shape=vt`, `lobe media promo thumb.png --kind=thumbnail --title="Block Worlds is out" --cta="Play free" --photo=screenshot.png`.
 
+## Workers (AI coworkers)
+
+Workers are coworkers that run on your own models, like Skydive's cloud agents but local. Hire one from a template (engineer, tester, writer, marketer, support) or write your own job description, then give it work: start a task with `@ada ...`, use Improve > Workers in the app, or `lobe worker ask ada "add a pause menu"`.
+
+- **Memory.** Each worker keeps what it learns in `~/.lobe/workers/<name>/memory.md`, and reads it at the start of every job. Teach it directly (`lobe worker teach ada "Use tabs, never spaces"`), and it saves its own notes with the `remember` tool. Your corrections win over its own notes. See them with `lobe worker memory ada`, remove one with `lobe worker forget ada 3`.
+- **Routines.** `lobe worker routine ada 09:00 --days=mon,fri "Run the tests and fix what fails"`. Routines run while Lobe is open (the app or `lobe serve`), in the project it has open.
+- **Teamwork.** Each worker knows its teammates and hands them parts of a job with the subagent tool. An engineer can ask the marketer for a launch thumbnail, for example.
+- **A log.** Every job is logged with when, where and how it went (`lobe worker log ada`).
+
+Workers work inside the open project's sandbox like any task, so you review and merge what they change. They take their memory from project to project.
+
 ## Keep models loaded
 
 On one GPU, switching models takes seconds each time. `lobe keep` shows the best set of your models that fits in VRAM together: the strongest coder first, then whatever adds the most for its size. `lobe keep on` keeps that set loaded (or name your own: `lobe keep qwen-27b,granite-3b`), and `lobe keep off` stops. The same is in the app under Limits.

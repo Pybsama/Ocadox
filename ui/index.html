@@ -421,6 +421,17 @@
     </section>
 
     <section class="imp">
+      <h3 class="sub-title">Workers</h3>
+      <p class="hint">AI coworkers on your own models. Each has a job, a memory that keeps what it learns and what you teach it, routines it runs on a schedule, and teammates it can hand work to. They work in whichever project is open, and take their memory from project to project.</p>
+      <ul class="agent-list" id="workerList"></ul>
+      <form id="workerForm" class="media-q">
+        <label>Hire <input id="wName" size="10" placeholder="ada" required spellcheck="false"></label>
+        <label>as <select id="wTemplate"></select></label>
+        <button class="btn">Hire worker</button>
+      </form>
+    </section>
+
+    <section class="imp">
       <h3 class="sub-title">Brain packs</h3>
       <p class="hint">Share your setup as one file: the model lineup, the scores your own leaderboard measured, lessons, commands, the design brief, and adapters the night shift trained. Importing never replaces what you have.</p>
       <form id="packForm" class="sched-form">

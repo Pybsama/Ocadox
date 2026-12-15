@@ -71,6 +71,7 @@ pub mod terminal;
 pub mod tools;
 pub mod tournament;
 pub mod tune;
+pub mod workers;
 
 pub use config::Config;
 pub use engine::Engine;

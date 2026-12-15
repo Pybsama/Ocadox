@@ -34,6 +34,7 @@ pub const DEMO_CONFIG: &str = include_str!("../../../config/demo.config.json");
 const EXAMPLE_CONFIG: &str = include_str!("../../../config/lobe.config.example.json");
 const MODELS_3090: &str = include_str!("../../../config/models.3090.json");
 
+#[derive(Clone)]
 struct Args {
     cmd: String,
     pos: Vec<String>,
@@ -163,6 +164,7 @@ async fn real_main() -> Result<()> {
         "media" => media(&a).await?,
         "audio" => audio(&a).await?,
         "keep" => keep(&a).await?,
+        "worker" | "workers" => worker(&a).await?,
         "book" => book(&a).await?,
         "copy" => {
             let cfg = load_cfg(&a)?;
@@ -714,6 +716,8 @@ async fn real_main() -> Result<()> {
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
   lobe issue <n> [--pr]           work on a GitHub issue; --pr opens a pull request when it's done
   lobe review-pr <n> [--post]     review a pull request; --post adds the review to it
+  lobe worker                     your AI coworkers: hire one (new name --template=engineer), give it a job (ask),
+                                  teach it (teach), see its memory, add a routine, or let it go (remove)
   lobe keep [on|off|a,b]          keep models loaded together so the GPU never swaps (shows the plan; on keeps it)
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
@@ -1357,6 +1361,74 @@ async fn keep(a: &Args) -> Result<()> {
             }
             println!("{}", color("2", "Saved. Lobe loads these when it starts and won't unload them, except while it makes images, video or audio."));
         }
+    }
+    Ok(())
+}
+
+/// Workers: AI coworkers on your own models.
+async fn worker(a: &Args) -> Result<()> {
+    let cfg = load_cfg(a)?;
+    let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+    let p = |i: usize| a.pos.get(i).cloned().unwrap_or_default();
+    match p(0).as_str() {
+        "" | "list" => {
+            let l = lobe_core::workers::list(&engine);
+            let list = l.as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("No workers yet. Hire one: lobe worker new ada --template=engineer");
+            }
+            for w in &list {
+                println!("{} {}  {}", color("1", w["name"].as_str().unwrap_or("")), color("2", w["role"].as_str().unwrap_or("")), color("2", &format!("({} notes, {} routines)", w["memory"], w["routines"].as_array().map(|r| r.len()).unwrap_or(0))));
+                for j in w["recent"].as_array().into_iter().flatten().take(2) {
+                    println!("    {} {} {}", j["at"].as_str().unwrap_or(""), j["state"].as_str().unwrap_or(""), j["task"].as_str().unwrap_or("").chars().take(70).collect::<String>());
+                }
+            }
+            println!("{}", color("2", &format!("Templates: {}.", lobe_core::workers::TEMPLATES.iter().map(|t| t.0).collect::<Vec<_>>().join(", "))));
+        }
+        "new" | "hire" => {
+            let r = lobe_core::workers::create(&engine, &p(1), a.flags.get("template").map(String::as_str).unwrap_or(""), a.flags.get("role").map(String::as_str).unwrap_or(""), a.flags.get("instructions").map(String::as_str).unwrap_or(""))?;
+            println!("Hired {}. Give it a job: lobe worker ask {} \"...\" (or start a task with @{}).", r["name"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""));
+            println!("{}", color("2", &format!("Its files: {}", r["dir"].as_str().unwrap_or(""))));
+        }
+        "ask" => {
+            let (name, task) = (p(1), a.pos[2.min(a.pos.len())..].join(" "));
+            if name.is_empty() || task.trim().is_empty() {
+                bail!("Usage: lobe worker ask <name> \"what to do\"");
+            }
+            let agent = lobe_core::workers::is_worker(&engine, &name).then(|| name.clone()).ok_or_else(|| anyhow::anyhow!("There's no worker called {name}."))?;
+            // The same as `lobe run --agent=name`.
+            let mut args = a.clone();
+            args.cmd = "run".into();
+            args.pos = vec![task];
+            args.flags.insert("agent".into(), agent);
+            return run(&args).await;
+        }
+        "teach" | "correct" => {
+            println!("{}", lobe_core::workers::remember(&engine, &p(1), &a.pos[2.min(a.pos.len())..].join(" "), "owner")?);
+        }
+        "memory" => {
+            let m = lobe_core::workers::memory_json(&engine, &p(1))?;
+            for (i, n) in m["notes"].as_array().into_iter().flatten().enumerate() {
+                println!("  {}. {}", i + 1, n.as_str().unwrap_or(""));
+            }
+            println!("{}", color("2", &format!("Forget one: lobe worker forget {} <number>. The file: {}", p(1), m["file"].as_str().unwrap_or(""))));
+        }
+        "forget" => println!("{}", lobe_core::workers::forget(&engine, &p(1), p(2).parse().unwrap_or(0))?),
+        "routine" => {
+            let task = a.pos[3.min(a.pos.len())..].join(" ");
+            lobe_core::workers::add_routine(&engine, &p(1), a.flags.get("days").map(String::as_str).unwrap_or(""), &p(2), &task)?;
+            println!("Added. {} will do it at {} when Lobe is running (lobe serve or the app).", p(1), p(2));
+        }
+        "log" => {
+            for j in lobe_core::workers::log(&engine, &p(1), 30) {
+                println!("  {} {:<8} {}", j["at"].as_str().unwrap_or(""), j["state"].as_str().unwrap_or(""), j["task"].as_str().unwrap_or(""));
+            }
+        }
+        "remove" | "fire" => {
+            lobe_core::workers::remove(&engine, &p(1))?;
+            println!("Removed {} and its memory.", p(1));
+        }
+        other => bail!("No `lobe worker {other}`. Try: list, new, ask, teach, memory, forget, routine, log, remove."),
     }
     Ok(())
 }

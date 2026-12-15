@@ -138,6 +138,12 @@ const BUILTIN: &[Def] = &[
         example: r#"{"kind": "thumbnail", "title": "Block Worlds is out", "cta": "Play free", "photo": "screenshots/world.png", "path": "marketing/launch-thumb.png"}"#,
     },
     Def {
+        name: "remember",
+        description: "Save a note to your own memory as a worker, to see in every future job: how the owner likes things, facts about their projects, what worked or didn't. One short sentence.",
+        params: || obj(json!({"note": {"type": "string"}}), &["note"]),
+        example: r#"{"note": "The owner wants game sound effects saved under audio/sfx/ as .wav"}"#,
+    },
+    Def {
         name: "speak",
         description: "Make a spoken voice line with a local voice model and save it as a .wav: game dialogue, narration for trailers and art videos, announcer lines. voice describes how it should sound (\"gruff old dwarf, slow, amused\", \"warm female narrator, calm\"); like is a short clip of a voice to sound like. Takes seconds to a minute.",
         params: || obj(json!({"text": {"type": "string", "description": "What is said"}, "path": {"type": "string", "description": "Where to save it (.wav)"}, "voice": {"type": "string", "description": "How the voice sounds: age, gender, accent, mood, pace"}, "like": {"type": "string", "description": "Optional: a project audio clip (3 to 15 seconds) of the voice to copy"}, "like_text": {"type": "string", "description": "Optional: what is said in that clip"}, "language": {"type": "string", "description": "Default English"}}), &["text", "path"]),
@@ -353,6 +359,10 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
                 let kind = if tool == "make_image" { "image" } else { "video" };
                 crate::media::make(engine, &run.id, caller, kind, &ask, &out).await.map_err(|e| e.to_string())
             }
+        },
+        "remember" => match run.agent.as_deref().filter(|a| crate::workers::is_worker(engine, a)) {
+            Some(w) => crate::workers::remember(engine, w, &s("note"), "self").map_err(|e| e.to_string()),
+            None => Err("Only workers have a memory. Say it in your answer instead.".into()),
         },
         "speak" | "make_music" | "make_sound" | "mix_audio" => match resolve(&root, &s("path")) {
             Err(e) => Err(e),

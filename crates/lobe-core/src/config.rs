@@ -461,6 +461,8 @@ pub struct Config {
     pub art: crate::art::ArtSpec,
     /// Voices, music and sound effects made locally (see audio.rs).
     pub audio: crate::audio::AudioSpec,
+    /// Where your workers (AI coworkers) live; empty: ~/.lobe/workers.
+    pub workers_dir: String,
     pub energy: EnergySpec,
     pub tournament: TournamentSpec,
     pub doubt: DoubtSpec,
@@ -526,6 +528,7 @@ impl Default for Config {
             look: LookSpec::default(),
             media: Default::default(),
             audio: Default::default(),
+            workers_dir: String::new(),
             art: Default::default(),
             energy: EnergySpec::default(),
             tournament: TournamentSpec::default(),

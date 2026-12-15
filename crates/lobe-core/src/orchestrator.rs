@@ -849,6 +849,9 @@ fn finish(engine: &Engine, run: &Run, ok: bool) {
 fn set_state(engine: &Engine, run: &Run, state: &str, detail: Option<String>) {
     *run.state.lock().unwrap() = state.into();
     crate::runstore::save(engine, run);
+    if let Some(w) = run.agent.as_deref().filter(|a| ["done", "failed", "stopped"].contains(&state) && crate::workers::is_worker(engine, a)) {
+        crate::workers::log_job(engine, w, &run.id, &run.task, state);
+    }
     engine.bus.emit(json!({"type": "run", "runId": run.id, "state": state, "task": run.task, "detail": detail, "replay": run.is_replay}));
 }
 

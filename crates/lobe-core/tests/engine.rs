@@ -1652,3 +1652,67 @@ async fn models_kept_loaded_stay_loaded_and_win_close_routes() {
     lobe_core::keep::apply(&e, &[]).await.unwrap();
     assert!(!e.cfg.read().unwrap().models.iter().any(|m| m.resident));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workers_remember_hand_off_keep_routines_and_log_jobs() {
+    let ws = tmp_repo();
+    let wd = std::env::temp_dir().join(format!("lobe-workers-{:08x}", rand::random::<u32>()));
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "workers_dir": wd})), true);
+    e.start();
+    let call = |m: &'static str, a: Value| {
+        let e = &e;
+        async move { e.call(m, a.as_array().unwrap().clone()).await }
+    };
+    // Hire two from templates; names are checked.
+    call("workerNew", json!(["Ada", "engineer"])).await.unwrap();
+    call("workerNew", json!(["mo", "marketer"])).await.unwrap();
+    assert!(call("workerNew", json!(["ada", "engineer"])).await.unwrap_err().to_string().contains("already"));
+    assert!(call("workerNew", json!(["x", "chef"])).await.unwrap_err().to_string().contains("engineer"));
+    assert!(call("workerNew", json!(["review", "tester"])).await.unwrap_err().to_string().contains("built-in"));
+
+    // What you teach goes into the worker's instructions, and it knows its team.
+    call("workerTeach", json!(["ada", "Use tabs, never spaces"])).await.unwrap();
+    let a = lobe_core::agents::get(&e, "@ada").unwrap();
+    assert!(a.prompt.contains("Use tabs, never spaces") && a.prompt.contains("mo (Makes promos"), "{}", a.prompt);
+    assert_eq!(a.model.as_deref(), Some("code"));
+    let mem = call("workerMemory", json!(["ada"])).await.unwrap();
+    assert_eq!(mem["notes"].as_array().unwrap().len(), 1);
+
+    // Routines become scheduled tasks for that worker.
+    call("workerRoutine", json!(["ada", "mon,fri", "09:30", "Run the tests and fix what fails"])).await.unwrap();
+    assert!(call("workerRoutine", json!(["ada", "", "9am", "x"])).await.is_err());
+    let s = lobe_core::workers::schedules(&e);
+    assert_eq!((s[0].at.as_str(), s[0].task.as_str(), s[0].days.clone()), ("09:30", "@ada Run the tests and fix what fails", vec!["mon".to_string(), "fri".to_string()]));
+
+    // A job: it runs as that worker, and lands in the worker's log.
+    let id = call("workerAsk", json!(["ada", "add a greeting module", true])).await.unwrap()["runId"].as_str().unwrap().to_string();
+    let run = e.runs.lock().unwrap().iter().find(|r| r.id == id).cloned().unwrap();
+    assert_eq!(run.agent.as_deref(), Some("ada"));
+    wait_done(&run).await;
+    let mut log = vec![];
+    for _ in 0..50 {
+        log = lobe_core::workers::log(&e, "ada", 5);
+        if !log.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(log[0]["task"], "add a greeting module", "{log:?}");
+
+    // The worker can save its own notes; other runs can't.
+    let (ok, msg) = lobe_core::tools::call(&e, &run, &[], "remember", json!({"note": "Greetings go in src/greet"}).as_object().unwrap(), None).await;
+    assert!(ok, "{msg}");
+    assert_eq!(call("workerMemory", json!(["ada"])).await.unwrap()["notes"].as_array().unwrap().len(), 2);
+    let plain = e.start_run_opts("add a greeting module", Default::default()).unwrap();
+    wait_done(&plain).await;
+    let (ok, _) = lobe_core::tools::call(&e, &plain, &[], "remember", json!({"note": "x"}).as_object().unwrap(), None).await;
+    assert!(!ok);
+
+    // Forget a note, then let a worker go.
+    call("workerForget", json!(["ada", 1])).await.unwrap();
+    let notes = call("workerMemory", json!(["ada"])).await.unwrap()["notes"].clone();
+    assert!(notes.as_array().unwrap().len() == 1 && !notes.to_string().contains("tabs"));
+    call("workerRemove", json!(["mo"])).await.unwrap();
+    assert_eq!(call("workers", json!([])).await.unwrap()["workers"].as_array().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(wd);
+}

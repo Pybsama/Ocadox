@@ -71,6 +71,9 @@ impl Agent {
     }
 }
 
+/// Names of the built-in agents.
+pub const BUILTIN_NAMES: &[&str] = &["explore", "review"];
+
 /// Built-in agents, like OpenCode's explore: you can override them with a file of the same name.
 const BUILTIN: &[(&str, &str)] = &[
     (
@@ -171,6 +174,14 @@ pub fn list(engine: &Engine) -> Vec<Agent> {
             }
             if let Ok(text) = std::fs::read_to_string(&p) {
                 out.push(parse(&name, &text, &p.to_string_lossy()));
+            }
+        }
+    }
+    // Your workers (AI coworkers) are agents too.
+    for name in crate::workers::names(engine) {
+        if !out.iter().any(|a| a.name == name) {
+            if let Some(a) = crate::workers::as_agent(engine, &name) {
+                out.push(a);
             }
         }
     }

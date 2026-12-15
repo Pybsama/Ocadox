@@ -1207,6 +1207,20 @@
     $('agentWrap').hidden = !prim.length || S.pmode !== 'build';
   }
 
+  async function loadWorkers() {
+    const r = await api('workers').catch(() => null);
+    if (!r) return;
+    $('wTemplate').innerHTML = r.templates.map(t => `<option value="${esc(t.name)}">${esc(t.name)}: ${esc(t.role)}</option>`).join('');
+    $('workerList').innerHTML = r.workers.map(w => `<li data-worker="${esc(w.name)}"><b>@${esc(w.name)}</b> ${esc(w.role)}<span class="hint"> ${w.memory} note${w.memory === 1 ? '' : 's'}${w.routines.length ? `, ${w.routines.map(x => `${x.days.length ? x.days.join(',') + ' ' : 'daily '}${x.at}`).join('; ')}` : ''}${w.recent[0] ? `. Last job: ${esc(w.recent[0].task.slice(0, 60))} (${esc(w.recent[0].state)})` : ''}</span>
+      <div class="worker-actions">
+        <button class="btn" data-w="ask" type="button">Give a job</button>
+        <button class="btn" data-w="teach" type="button">Teach</button>
+        <button class="btn" data-w="memory" type="button">Memory</button>
+        <button class="btn" data-w="routine" type="button">Add routine</button>
+        <button class="btn" data-w="remove" type="button">Let go</button>
+      </div><div class="hint" data-w-out></div></li>`).join('') || '<li class="hint">No workers yet. Hire one below.</li>';
+  }
+
   async function loadCompare() {
     const c = await api('compareLatest');
     $('cmpSection').hidden = !c;
@@ -1667,7 +1681,7 @@
   }
   Lobe.on(onEvent);
   Lobe.connect(ok => { if (!ok) toast('Lost connection to Lobe. Reconnecting…'); });
-  refresh().then(loadAgents).then(loadKeep);
+  refresh().then(loadAgents).then(loadKeep).then(loadWorkers);
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
   tryApi('github').then(g => { S.github = g; });
@@ -1681,6 +1695,46 @@
   for (const [id, kind] of [['mediaImageQ', 'image'], ['mediaVideoQ', 'video']]) {
     $(id).addEventListener('change', () => tryApi('mediaQuality', kind, $(id).value));
   }
+  $('workerForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const r = await tryApi('workerNew', $('wName').value, $('wTemplate').value);
+    if (r) { toast(`Hired ${r.name}. Start a task with @${r.name}.`); $('wName').value = ''; loadWorkers(); loadAgents(); }
+  });
+  $('workerList').addEventListener('click', async ev => {
+    const b = ev.target.closest('[data-w]');
+    if (!b) return;
+    const li = b.closest('[data-worker]'), name = li.dataset.worker, out = li.querySelector('[data-w-out]');
+    const act = b.dataset.w;
+    if (act === 'ask') {
+      const task = prompt(`What should ${name} do in this project?`);
+      if (task && await tryApi('workerAsk', name, task, false)) { toast(`${name} is on it.`); refresh(); }
+    } else if (act === 'teach') {
+      const note = prompt(`What should ${name} remember? (for example: "Save sound effects under audio/sfx/")`);
+      if (note && await tryApi('workerTeach', name, note)) { toast(`${name} will remember that.`); loadWorkers(); }
+    } else if (act === 'memory') {
+      const m = await tryApi('workerMemory', name);
+      if (m) out.innerHTML = m.notes.length ? '<ol>' + m.notes.map((n, i) => `<li>${esc(n)} <button class="btn" data-forget="${i + 1}" type="button">Forget</button></li>`).join('') + '</ol>' : 'Nothing learned yet.';
+    } else if (act === 'routine') {
+      const at = prompt(`What time should ${name} do it? (24-hour, like 09:00)`);
+      if (!at) return;
+      const days = prompt('Which days? (like mon,wed,fri; leave empty for every day)') || '';
+      const task = prompt('What should it do?');
+      if (task && await tryApi('workerRoutine', name, days, at, task)) { toast('Routine added. It runs while Lobe is open.'); loadWorkers(); }
+    } else if (act === 'remove') {
+      if (confirm(`Let ${name} go? Its memory and log are deleted.`) && await tryApi('workerRemove', name)) { loadWorkers(); loadAgents(); }
+    }
+  });
+  $('workerList').addEventListener('click', async ev => {
+    const f = ev.target.closest('[data-forget]');
+    if (!f) return;
+    const li = f.closest('[data-worker]');
+    const name = li.dataset.worker;
+    if (await tryApi('workerForget', name, Number(f.dataset.forget))) {
+      await loadWorkers();
+      const again = [...$('workerList').querySelectorAll('[data-worker]')].find(x => x.dataset.worker === name);
+      again?.querySelector('[data-w="memory"]').click();
+    }
+  });
   $('keepOn').addEventListener('click', async () => {
     const p = await api('keepPlan').catch(() => null);
     if (!p) return;

@@ -25,7 +25,7 @@ pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
 pub const API: &[&str] = &[
-    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
+    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
     "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
@@ -544,6 +544,20 @@ impl Engine {
             "artStatus" => Ok(crate::art::status(self)),
             "audioStatus" => Ok(crate::audio::status(self)),
             "keepPlan" => Ok(crate::keep::plan(self)),
+            "workers" => Ok(json!({"workers": crate::workers::list(self), "templates": crate::workers::TEMPLATES.iter().map(|t| json!({"name": t.0, "role": t.1})).collect::<Vec<_>>()})),
+            // workerNew(name, template, role?, instructions?)
+            "workerNew" => crate::workers::create(self, &s(0), &s(1), &s(2), &s(3)),
+            "workerAsk" => Ok(json!({"runId": crate::workers::ask(self, &s(0), &s(1), b(2))?})),
+            "workerTeach" => Ok(json!({"text": crate::workers::remember(self, &s(0), &s(1), "owner")?})),
+            "workerMemory" => crate::workers::memory_json(self, &s(0)),
+            "workerForget" => Ok(json!({"text": crate::workers::forget(self, &s(0), args.get(1).and_then(Value::as_u64).unwrap_or(0) as usize)?})),
+            // workerRoutine(name, days, "HH:MM", task)
+            "workerRoutine" => crate::workers::add_routine(self, &s(0), &s(1), &s(2), &s(3)),
+            "workerRemove" => {
+                crate::workers::remove(self, &s(0))?;
+                Ok(json!({"removed": s(0)}))
+            }
+            "workerLog" => Ok(json!(crate::workers::log(self, &s(0), 50))),
             // keepModels([ids]): keep exactly these loaded; [] stops keeping any.
             "keepModels" => {
                 let ids: Vec<String> = match args.first() {

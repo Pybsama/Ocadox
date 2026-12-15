@@ -74,7 +74,9 @@ pub fn run(engine: Arc<Engine>) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            let list = engine.cfg.read().unwrap().schedules.clone();
+            let mut list = engine.cfg.read().unwrap().schedules.clone();
+            // Your workers' routines run the same way.
+            list.extend(crate::workers::schedules(&engine));
             if list.iter().all(|s| !s.enabled) {
                 continue;
             }
