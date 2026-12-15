@@ -17,9 +17,9 @@ Drive Lobe from your editor. It talks to the Lobe app open on the same project f
 
 1. Open the Lobe app on your project folder, or run `lobe serve` in it. Either writes `.lobe/serve.json`, which the extension reads to connect.
 2. Install the extension, either way:
-   - Copy this folder to your extensions folder as `kennethyork.lobe-0.3.0`
+   - Copy this folder to your extensions folder as `kennethyork.lobe-0.3.1`
      (Windows: `%USERPROFILE%\.vscode\extensions\`, macOS/Linux: `~/.vscode/extensions/`), then restart VS Code.
-   - Or package it: `npx @vscode/vsce package` in this folder, then `code --install-extension lobe-0.3.0.vsix`.
+   - Or package it: `npx @vscode/vsce package` in this folder, then `code --install-extension lobe-0.3.1.vsix`.
 
 If Lobe runs somewhere else (another machine through an SSH tunnel), set `lobe.url` and `lobe.token` in your settings.
 

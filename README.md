@@ -275,6 +275,13 @@ Other apps can hand work to Lobe: VS Code's own agent, Claude Desktop, Cursor or
 
 The desktop app now listens on a private local port (in `.lobe/serve.json`), so the VS Code extension and `lobe mcp` work with the app open, without `lobe serve`.
 
+
+## Builds and releases
+
+- **Every push** runs CI on Linux, Windows and macOS: the engine tests and clippy, the desktop app built and then opened with the demo models to answer a question and finish a task through its local port (`scripts/app-smoke.py`), the `lobe` command's demo run, the VS Code extension packaged, and a check that the version matches everywhere.
+- **Nightly:** when CI passes on main, the app is built for all three systems, each build is opened and runs a demo task, and the installers and the VS Code extension (`lobe-vscode.vsix`) replace the last ones in the `nightly` pre-release on GitHub. That's the newest working build, without building it yourself.
+- **Releases:** `scripts/bump.sh 0.4.0 --push` sets the version in Cargo.toml, the app and the extension, commits, tags `v0.4.0` and pushes. That builds the installers, the `lobe` command for each system and the extension into a draft release; check it and press Publish. Signing and self-updating installed apps need the keys listed at the top of `.github/workflows/release.yml`; without them the builds are unsigned and don't update themselves.
+
 ## The corner chat
 
 The desktop app puts a small Lobe bubble in the bottom-right corner of your screen, over your other windows. Click it to ask about the open project, or switch to Do and tell Lobe what to change: it works quietly in its own copy, shows which of your models the brain picked for each part, and ends with Merge, Drop it or See the changes. Each new message in Do continues the last job until you merge or drop it, and `@ada ...` gives the job to a worker. Open Lobe brings the full window back.

@@ -1,0 +1,103 @@
+name: Nightly
+# After CI passes on main, build the desktop app for Windows, macOS and Linux
+# and the VS Code extension, and put them in the "nightly" pre-release on
+# GitHub (replacing the last one), so the newest working build is always a
+# download away. Each build is opened and runs a demo task before it's
+# uploaded. Real versions still come from pushing a tag (release.yml).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  start:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - id: sha
+        run: echo "sha=${{ github.event.workflow_run.head_sha || github.sha }}" >> "$GITHUB_OUTPUT"
+      - name: Clear the last nightly
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release delete nightly --cleanup-tag --yes -R ${{ github.repository }} || true
+
+  app:
+    needs: start
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, args: "" }
+          - { os: ubuntu-22.04, args: "" }
+          - { os: macos-latest, args: "--target universal-apple-darwin" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.start.outputs.sha }}" }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Tauri system libraries
+        if: startsWith(matrix.os, 'ubuntu')
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev patchelf xvfb
+      - name: No updater or signing for nightlies
+        shell: bash
+        run: echo '{}' > src-tauri/release.conf.json
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tauriScript: npx --yes @tauri-apps/cli@^2
+          tagName: nightly
+          releaseName: Lobe nightly
+          releaseCommitish: ${{ needs.start.outputs.sha }}
+          releaseBody: |
+            The newest build of main that passed every check (${{ needs.start.outputs.sha }}). It's replaced after each push.
+            For a steady version, use the newest release instead. Nightlies don't update themselves.
+
+            - Windows: the `.msi` or `-setup.exe`
+            - macOS: the `.dmg`
+            - Linux: the `.AppImage`, `.deb` or `.rpm`
+            - VS Code: `lobe-vscode.vsix` (Extensions > ... > Install from VSIX)
+          prerelease: true
+          releaseDraft: false
+          args: ${{ matrix.args }} --config src-tauri/release.conf.json
+      - name: Open the built app and run a task in it (Linux)
+        if: startsWith(matrix.os, 'ubuntu')
+        run: xvfb-run -a python3 scripts/app-smoke.py target/release/lobe-app
+      - name: Open the built app and run a task in it (Windows)
+        if: matrix.os == 'windows-latest'
+        run: python scripts/app-smoke.py target\release\lobe-app.exe
+
+  vscode:
+    needs: start
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.start.outputs.sha }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Package the VS Code extension
+        run: |
+          cd editors/vscode
+          cp ../../LICENSE .
+          npx --yes @vscode/vsce package --no-dependencies -o lobe-vscode.vsix
+      - name: Add it to the nightly
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The app jobs make the release; wait for it.
+          for i in $(seq 1 60); do gh release view nightly -R ${{ github.repository }} >/dev/null 2>&1 && break; sleep 30; done
+          gh release upload nightly editors/vscode/lobe-vscode.vsix --clobber -R ${{ github.repository }}

@@ -129,6 +129,26 @@ jobs:
           name: lobe-${{ matrix.target }}
           path: lobe-${{ matrix.target }}.*
 
+  vscode:
+    needs: app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Package the VS Code extension
+        run: |
+          cd editors/vscode
+          cp ../../LICENSE .
+          npx --yes @vscode/vsce package --no-dependencies -o lobe-vscode.vsix
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
+          if [ -z "$tag" ]; then tag=$(gh release list -R ${{ github.repository }} -L 1 --json tagName -q '.[0].tagName'); fi
+          gh release upload "$tag" editors/vscode/lobe-vscode.vsix --clobber -R ${{ github.repository }}
+
   cli-upload:
     needs: [cli, app]
     runs-on: ubuntu-latest
