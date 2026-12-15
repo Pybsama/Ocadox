@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lobe chat</title>
+  <link rel="stylesheet" href="mini.css">
+</head>
+<body>
+  <button id="bubble" class="bubble" type="button" aria-label="Open the Lobe chat" title="Lobe">
+    <span class="scan" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></span>
+    <span class="badge" id="badge" hidden></span>
+  </button>
+
+  <section id="panel" class="panel" hidden aria-label="Lobe chat">
+    <header data-tauri-drag-region>
+      <span class="dot" id="dot" aria-hidden="true"></span>
+      <b data-tauri-drag-region>Lobe</b>
+      <span class="where" id="where" data-tauri-drag-region></span>
+      <button type="button" id="openMain" class="link">Open Lobe</button>
+      <button type="button" id="close" class="icon" aria-label="Shrink to the bubble" title="Shrink">&#x2013;</button>
+    </header>
+    <ol id="log" class="log" aria-live="polite"></ol>
+    <form id="form">
+      <div class="modes" role="radiogroup" aria-label="What Lobe should do">
+        <label><input type="radio" name="mode" value="ask" checked><span>Ask</span></label>
+        <label><input type="radio" name="mode" value="build"><span>Do</span></label>
+      </div>
+      <textarea id="text" rows="2" placeholder="Ask about this project" aria-label="Message"></textarea>
+      <button class="send" id="send" type="submit">Send</button>
+    </form>
+  </section>
+
+  <script src="bridge.js"></script>
+  <script src="mini.js"></script>
+</body>
+</html>

@@ -1755,6 +1755,11 @@
       again?.querySelector('[data-w="memory"]').click();
     }
   });
+  if (Lobe.isDesktop) {
+    $('cornerBox').hidden = false;
+    api('state').then(st => { $('cornerOn').checked = st.corner_chat !== false; }).catch(() => {});
+    $('cornerOn').addEventListener('change', () => Lobe.setCornerChat($('cornerOn').checked).catch(e => toast(String(e.message || e))));
+  }
   $('keepOn').addEventListener('click', async () => {
     const p = await api('keepPlan').catch(() => null);
     if (!p) return;

@@ -249,6 +249,12 @@ If you make art with Kenneth York's Art, point Lobe at it (Improve > Images and 
 
 Lobe reads the painting page out of your app and runs it in its headless browser on your computer. Nothing of the app is copied into Lobe, and nothing is sent to your server. From the terminal: `lobe media paint out.png --style=mine --seed=314`, `lobe media paint-video out.mp4 --seconds=70 --shape=vt`, `lobe media promo thumb.png --kind=thumbnail --title="Block Worlds is out" --cta="Play free" --photo=screenshot.png`.
 
+## The corner chat
+
+The desktop app puts a small Lobe bubble in the bottom-right corner of your screen, over your other windows. Click it to ask about the open project, or switch to Do and tell Lobe what to change: it works quietly in its own copy, shows which of your models the brain picked for each part, and ends with Merge, Drop it or See the changes. Each new message in Do continues the last job until you merge or drop it, and `@ada ...` gives the job to a worker. Open Lobe brings the full window back.
+
+While the corner chat is on, closing the main window hides it, so the chat, your routines and messages from your phone keep working; quit from Lobe's tray icon. Turn the bubble off under Limits > Corner chat or from the tray menu (`"corner_chat": false` in `lobe.config.json`).
+
 ## Workers (AI coworkers)
 
 Workers are coworkers that run on your own models, like Skydive's cloud agents but local. Hire one from a template (engineer, tester, writer, marketer, support) or write your own job description, then give it work: start a task with `@ada ...`, use Improve > Workers in the app, or `lobe worker ask ada "add a pause menu"`.

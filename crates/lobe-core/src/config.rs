@@ -463,6 +463,8 @@ pub struct Config {
     pub audio: crate::audio::AudioSpec,
     /// Where your workers (AI coworkers) live; empty: ~/.lobe/workers.
     pub workers_dir: String,
+    /// The desktop app's chat bubble in the corner of the screen.
+    pub corner_chat: bool,
     /// Reading and searching the web (see web.rs).
     pub web: crate::web::WebSpec,
     /// Messaging your workers from your phone (see messages.rs).
@@ -533,6 +535,7 @@ impl Default for Config {
             media: Default::default(),
             audio: Default::default(),
             workers_dir: String::new(),
+            corner_chat: true,
             web: Default::default(),
             messages: Default::default(),
             art: Default::default(),

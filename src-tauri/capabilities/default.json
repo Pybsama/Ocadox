@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Lets the Lobe window call the engine and receive its events.",
-  "windows": ["main"],
+  "windows": ["main", "mini"],
   "permissions": ["core:default"]
 }

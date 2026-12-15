@@ -74,5 +74,10 @@
     installUpdate: () => tauri.core.invoke('app_update_install'),
     // Reopen the desktop app on another folder (a copy of the project).
     openFolder: (path) => tauri.core.invoke('open_folder', { path }),
+    // The corner chat (desktop only).
+    isDesktop,
+    miniOpen: (open) => tauri.core.invoke('mini_open', { open }),
+    showMain: () => tauri.core.invoke('show_main'),
+    setCornerChat: (on) => tauri.core.invoke('set_corner_chat', { on }),
   };
 })();

@@ -9,6 +9,11 @@
 //!   lobe-app --demo                  simulated GPU and scripted models
 //!   lobe-app --workspace=PATH --config=FILE
 //!
+//! The corner chat: a small Lobe bubble that stays in the bottom-right corner
+//! of the screen, over other windows. Click it to ask or give a task without
+//! opening the app; "Open Lobe" brings the full window back. While it's on,
+//! closing the window hides it instead of quitting (quit from the tray icon).
+//!
 //! Updates: release builds that were signed for the updater check GitHub
 //! Releases at start and offer the new version in the header. Builds without
 //! an updater key (your own `cargo build`) skip this.
@@ -17,7 +22,7 @@ use lobe_core::{engine::API, Config, Engine};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 struct Lobe(Arc<Engine>);
 
@@ -72,6 +77,112 @@ async fn lobe_call(state: State<'_, Lobe>, method: String, args: Vec<Value>) -> 
         return Err(format!("Unknown method {method}"));
     }
     state.0.call(&method, args).await.map_err(|e| e.to_string())
+}
+
+/// The corner chat's two sizes: the bubble, and the open chat.
+const BUBBLE: (f64, f64) = (76.0, 76.0);
+const PANEL: (f64, f64) = (400.0, 560.0);
+const MARGIN: f64 = 20.0;
+
+/// Put the corner chat in the bottom-right corner of the main screen, above the taskbar.
+fn place_mini(w: &tauri::WebviewWindow, size: (f64, f64)) {
+    let _ = w.set_size(tauri::LogicalSize::new(size.0, size.1));
+    if let Ok(Some(m)) = w.primary_monitor() {
+        let scale = m.scale_factor();
+        let area = m.work_area();
+        let x = area.position.x as f64 / scale + area.size.width as f64 / scale - size.0 - MARGIN;
+        let y = area.position.y as f64 / scale + area.size.height as f64 / scale - size.1 - MARGIN;
+        let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+    }
+}
+
+fn make_mini(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window("mini") {
+        return Ok(w);
+    }
+    let w = WebviewWindowBuilder::new(app, "mini", WebviewUrl::App("mini.html".into()))
+        .title("Lobe chat")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .inner_size(BUBBLE.0, BUBBLE.1)
+        .build()?;
+    place_mini(&w, BUBBLE);
+    Ok(w)
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Open the corner chat, or shrink it back to the bubble.
+#[tauri::command]
+fn mini_open(app: tauri::AppHandle, open: bool) -> Result<(), String> {
+    let w = app.get_webview_window("mini").ok_or("The corner chat isn't running.")?;
+    place_mini(&w, if open { PANEL } else { BUBBLE });
+    if open {
+        let _ = w.set_focus();
+    }
+    Ok(())
+}
+
+/// Bring the full Lobe window back (from the corner chat).
+#[tauri::command]
+fn show_main(app: tauri::AppHandle) {
+    show_main_window(&app);
+}
+
+/// Turn the corner chat on or off, and remember it.
+#[tauri::command]
+fn set_corner_chat(app: tauri::AppHandle, state: State<'_, Lobe>, on: bool) -> Result<(), String> {
+    state.0.cfg.write().unwrap().corner_chat = on;
+    state.0.cfg.read().unwrap().persist(|raw| raw["corner_chat"] = serde_json::json!(on));
+    let w = make_mini(&app).map_err(|e| e.to_string())?;
+    if on {
+        place_mini(&w, BUBBLE);
+        w.show().map_err(|e| e.to_string())?;
+    } else {
+        w.hide().map_err(|e| e.to_string())?;
+        show_main_window(&app);
+    }
+    Ok(())
+}
+
+fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let open = MenuItem::with_id(app, "open", "Open Lobe", true, None::<&str>)?;
+    let chat = MenuItem::with_id(app, "chat", "Show or hide the corner chat", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Lobe", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &chat, &quit])?;
+    let mut b = TrayIconBuilder::with_id("lobe").tooltip("Lobe").menu(&menu).show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    b.on_menu_event(|app, e| match e.id.as_ref() {
+        "open" => show_main_window(app),
+        "chat" => {
+            let on = !app.state::<Lobe>().0.cfg.read().unwrap().corner_chat;
+            let _ = set_corner_chat(app.clone(), app.state::<Lobe>(), on);
+        }
+        "quit" => app.exit(0),
+        _ => {}
+    })
+    .on_tray_icon_event(|t, e| {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            show_main_window(t.app_handle());
+        }
+    })
+    .build(app)?;
+    Ok(())
 }
 
 struct Opts {
@@ -171,10 +282,34 @@ pub fn run() {
                     }
                 }
             });
+            let corner = engine.cfg.read().unwrap().corner_chat;
             app.manage(Lobe(engine));
+            // The tray icon is how you quit while the window is hidden.
+            if let Err(e) = tray(app.handle()) {
+                eprintln!("Lobe couldn't add its tray icon: {e}");
+            }
+            if corner {
+                match make_mini(app.handle()) {
+                    Ok(w) => {
+                        let _ = w.show();
+                    }
+                    Err(e) => eprintln!("Lobe couldn't open the corner chat: {e}"),
+                }
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![lobe_call, app_update_install, open_folder])
+        // With the corner chat on, closing the window hides it; the chat and
+        // your workers keep going. Quit from the tray icon.
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                let corner = w.app_handle().state::<Lobe>().0.cfg.read().unwrap().corner_chat;
+                if w.label() == "main" && corner {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![lobe_call, app_update_install, open_folder, mini_open, show_main, set_corner_chat])
         .run(tauri::generate_context!())
         .expect("error while running Lobe");
 }

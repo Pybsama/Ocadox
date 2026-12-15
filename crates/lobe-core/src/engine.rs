@@ -1317,6 +1317,7 @@ impl Engine {
             .collect();
         json!({
             "workspace": cfg.workspace,
+            "corner_chat": cfg.corner_chat,
             "demo": self.demo,
             "models": models,
             "pins": cfg.pins,

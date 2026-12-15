@@ -1863,3 +1863,14 @@ async fn message_workers_from_your_phone_once_paired() {
     assert!(out.contains("\"chat_id\":42") && out.contains("@ada"), "{out}");
     let _ = std::fs::remove_dir_all(wd);
 }
+
+#[tokio::test]
+async fn the_corner_chat_is_on_by_default_and_the_server_has_its_page() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    assert_eq!(e.call("state", vec![]).await.unwrap()["corner_chat"], true);
+    let off = Engine::new(demo_cfg(&ws, json!({"corner_chat": false})), true);
+    assert_eq!(off.call("state", vec![]).await.unwrap()["corner_chat"], false);
+    let page = include_str!("../../../ui/mini.html");
+    assert!(page.contains("mini.js") && page.contains("Open Lobe"));
+}
