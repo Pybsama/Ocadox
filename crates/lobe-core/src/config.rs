@@ -463,6 +463,10 @@ pub struct Config {
     pub audio: crate::audio::AudioSpec,
     /// Where your workers (AI coworkers) live; empty: ~/.lobe/workers.
     pub workers_dir: String,
+    /// Reading and searching the web (see web.rs).
+    pub web: crate::web::WebSpec,
+    /// Messaging your workers from your phone (see messages.rs).
+    pub messages: crate::messages::MessagesSpec,
     pub energy: EnergySpec,
     pub tournament: TournamentSpec,
     pub doubt: DoubtSpec,
@@ -529,6 +533,8 @@ impl Default for Config {
             media: Default::default(),
             audio: Default::default(),
             workers_dir: String::new(),
+            web: Default::default(),
+            messages: Default::default(),
             art: Default::default(),
             energy: EnergySpec::default(),
             tournament: TournamentSpec::default(),

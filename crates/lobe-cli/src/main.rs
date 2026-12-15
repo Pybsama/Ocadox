@@ -165,6 +165,8 @@ async fn real_main() -> Result<()> {
         "audio" => audio(&a).await?,
         "keep" => keep(&a).await?,
         "worker" | "workers" => worker(&a).await?,
+        "message" | "messages" => message(&a).await?,
+        "web" => web(&a).await?,
         "book" => book(&a).await?,
         "copy" => {
             let cfg = load_cfg(&a)?;
@@ -443,6 +445,8 @@ async fn real_main() -> Result<()> {
             let port: u16 = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7878);
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
             engine.start();
+            // The one that's always on answers your messages.
+            lobe_core::messages::start(engine.clone());
             lobe_core::server::serve(engine, port, a.flags.contains_key("lan")).await?;
         }
         "run" => run(&a).await?,
@@ -718,6 +722,9 @@ async fn real_main() -> Result<()> {
   lobe review-pr <n> [--post]     review a pull request; --post adds the review to it
   lobe worker                     your AI coworkers: hire one (new name --template=engineer), give it a job (ask),
                                   teach it (teach), see its memory, add a routine, or let it go (remove)
+  lobe worker desk <name>         what's on a worker's own desk (its files between jobs)
+  lobe message [token <t>|pair]   message your workers from your phone with a Telegram bot of your own
+  lobe web read <url> [--question=..]  read a page with your local models; lobe web search \"query\"
   lobe keep [on|off|a,b]          keep models loaded together so the GPU never swaps (shows the plan; on keeps it)
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
@@ -1419,6 +1426,10 @@ async fn worker(a: &Args) -> Result<()> {
             lobe_core::workers::add_routine(&engine, &p(1), a.flags.get("days").map(String::as_str).unwrap_or(""), &p(2), &task)?;
             println!("Added. {} will do it at {} when Lobe is running (lobe serve or the app).", p(1), p(2));
         }
+        "desk" => {
+            println!("{}", lobe_core::workers::desk_tool(&engine, &p(1), "list", "", "")?);
+            println!("{}", color("2", &lobe_core::workers::desk(&engine, &p(1)).to_string_lossy()));
+        }
         "log" => {
             for j in lobe_core::workers::log(&engine, &p(1), 30) {
                 println!("  {} {:<8} {}", j["at"].as_str().unwrap_or(""), j["state"].as_str().unwrap_or(""), j["task"].as_str().unwrap_or(""));
@@ -1429,6 +1440,54 @@ async fn worker(a: &Args) -> Result<()> {
             println!("Removed {} and its memory.", p(1));
         }
         other => bail!("No `lobe worker {other}`. Try: list, new, ask, teach, memory, forget, routine, log, remove."),
+    }
+    Ok(())
+}
+
+/// Message your workers from your phone.
+async fn message(a: &Args) -> Result<()> {
+    let cfg = load_cfg(a)?;
+    let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+    match a.pos.first().map(String::as_str).unwrap_or("") {
+        "" | "status" => {
+            let st = lobe_core::messages::status(&engine);
+            if st["telegram"] != true {
+                println!("No bot yet. In Telegram, message @BotFather, send /newbot, and give it a name.");
+                println!("Then: lobe message token <the token it gives you>");
+            } else {
+                println!("Telegram bot set up, {} chat{} paired.", st["paired"], if st["paired"] == 1 { "" } else { "s" });
+                println!("{}", color("2", "Pair your phone: lobe message pair. Lobe answers while the app or `lobe serve` is running."));
+            }
+        }
+        "token" => {
+            lobe_core::messages::set_token(&engine, a.pos.get(1).map(String::as_str).unwrap_or(""))?;
+            println!("Saved. Restart the app or `lobe serve`, then pair your phone: lobe message pair");
+        }
+        "pair" => {
+            if engine.cfg.read().unwrap().messages.telegram_token.is_empty() {
+                bail!("Set up the bot first: lobe message token <token from @BotFather>");
+            }
+            let code = lobe_core::messages::pair_code(&engine);
+            println!("Send this to your bot in Telegram within 10 minutes:\n\n  /pair {code}\n");
+            println!("{}", color("2", "Lobe (the app or `lobe serve`) has to be running to answer."));
+        }
+        other => bail!("No `lobe message {other}`. Try: lobe message, lobe message token <t>, lobe message pair."),
+    }
+    Ok(())
+}
+
+/// Read or search the web with your local models.
+async fn web(a: &Args) -> Result<()> {
+    let cfg = load_cfg(a)?;
+    let engine = std::sync::Arc::new(Engine::new(cfg, a.flags.contains_key("demo")));
+    engine.refresh_availability().await;
+    match (a.pos.first().map(String::as_str), a.pos.get(1)) {
+        (Some("read"), Some(url)) => {
+            let q = a.flags.get("question").cloned().unwrap_or_default();
+            println!("{}", lobe_core::web::read(&engine, "cli", None, url, &q).await?.0);
+        }
+        (Some("search"), Some(_)) => println!("{}", lobe_core::web::search(&engine, &a.pos[1..].join(" ")).await?),
+        _ => bail!("Usage: lobe web read <url> [--question=\"what you need\"], or lobe web search \"query\""),
     }
     Ok(())
 }

@@ -165,6 +165,7 @@ pub fn as_agent(engine: &Engine, name: &str) -> Option<crate::agents::Agent> {
             p += &format!("- {m}\n");
         }
     }
+    p += "\n\nYou have your own desk, kept between jobs and projects: use the desk tool to keep notes, drafts and pages you read (save pages there with web_read's save, as desk/name.md).";
     p += "\n\nWhen you learn something worth keeping for future jobs (how the owner likes things, facts about their projects, what worked or didn't), save it with the remember tool in one short sentence.";
     let team: Vec<String> = names(engine).into_iter().filter(|n| n != name).filter_map(|n| read(engine, &n).map(|t| (n.clone(), crate::agents::parse(&n, &t, "").description)).map(|(n, d)| format!("{n} ({d})"))).collect();
     if !team.is_empty() {
@@ -348,6 +349,66 @@ pub fn log(engine: &Engine, name: &str, last: usize) -> Vec<Value> {
     let text = std::fs::read_to_string(dir(engine, &clean(name)).join("log.jsonl")).unwrap_or_default();
     let all: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     all[all.len().saturating_sub(last)..].iter().rev().cloned().collect()
+}
+
+// ---------------------------------------------------------------- the desk
+
+/// A worker's own folder, kept between jobs and projects: notes, drafts,
+/// pages it read, scripts it wrote for itself.
+pub fn desk(engine: &Engine, name: &str) -> PathBuf {
+    dir(engine, &clean(name)).join("desk")
+}
+
+fn desk_path(engine: &Engine, name: &str, rel: &str) -> Result<PathBuf> {
+    let rel = rel.trim().trim_start_matches("desk/").trim_start_matches(['/', '\\']);
+    if rel.split(['/', '\\']).any(|p| p == "..") || std::path::Path::new(rel).is_absolute() {
+        bail!("Desk paths stay inside the desk: use a name like notes/serde.md.");
+    }
+    Ok(desk(engine, name).join(rel))
+}
+
+/// The desk tool: list, read or write a file on the worker's own desk.
+pub fn desk_tool(engine: &Engine, name: &str, action: &str, path: &str, content: &str) -> Result<String> {
+    let base = desk(engine, name);
+    std::fs::create_dir_all(&base)?;
+    match action {
+        "list" | "" => {
+            let mut files = vec![];
+            let mut stack = vec![base.clone()];
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(&d)?.flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else {
+                        let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                        files.push(format!("{} ({} KB)", p.strip_prefix(&base).unwrap_or(&p).to_string_lossy().replace('\\', "/"), size.div_ceil(1024)));
+                    }
+                }
+            }
+            files.sort();
+            Ok(if files.is_empty() { "Your desk is empty.".into() } else { files.join("\n") })
+        }
+        "read" => {
+            let p = desk_path(engine, name, path)?;
+            let t = std::fs::read_to_string(&p).map_err(|_| anyhow::anyhow!("There's no {path} on your desk."))?;
+            Ok(t.chars().take(20_000).collect())
+        }
+        "write" => {
+            let p = desk_path(engine, name, path)?;
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::write(&p, content)?;
+            Ok(format!("Saved desk/{} ({} bytes).", path.trim_start_matches("desk/"), content.len()))
+        }
+        other => bail!("The desk does list, read or write, not {other}."),
+    }
+}
+
+/// Save text to a worker's desk (web pages it read).
+pub fn desk_save(engine: &Engine, name: &str, path: &str, content: &str) -> Result<String> {
+    desk_tool(engine, name, "write", path, content)
 }
 
 #[cfg(test)]

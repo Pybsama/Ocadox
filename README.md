@@ -260,6 +260,10 @@ Workers are coworkers that run on your own models, like Skydive's cloud agents b
 
 Workers work inside the open project's sandbox like any task, so you review and merge what they change. They take their memory from project to project.
 
+- **A desk of their own.** Each worker has a folder that stays between jobs and projects (`~/.lobe/workers/<name>/desk`): notes, drafts, plans and pages it read. It uses it with the `desk` tool, and you can look with `lobe worker desk ada` or the Desk button.
+- **Reading the web.** Workers, and agents in general, can search with `web_search` and read pages with `web_read`. With a question, the brain sends the page piece by piece to a quick local model (usually one that's already loaded), which pulls out only what answers it, so a 32K-context model never has to take in a whole site. Only the page is fetched; nothing you write is sent anywhere. Searches go to DuckDuckGo's plain results page (`"web": {"search_url": ...}` to change it, `"web": {"enabled": false}` to turn it off). Offline mode turns it off too. From the terminal: `lobe web read https://docs.rs/serde --question="how do I rename a field?"`.
+- **Messages from your phone.** Make a Telegram bot (message @BotFather, send /newbot), then `lobe message token <token>` or paste it in the app, and `lobe message pair` to pair your phone. Send `@ada add a pause menu` and Ada starts on your PC in quiet mode; when the job is done you get a message with what changed and `/merge` or `/discard` to answer. `/workers`, `/status` and `/teach ada ...` work too. Only paired chats are answered. Only the text of your messages goes through Telegram; the code and models stay on your PC, and Lobe (the app or `lobe serve`) has to be running.
+
 ## Keep models loaded
 
 On one GPU, switching models takes seconds each time. `lobe keep` shows the best set of your models that fits in VRAM together: the strongest coder first, then whatever adds the most for its size. `lobe keep on` keeps that set loaded (or name your own: `lobe keep qwen-27b,granite-3b`), and `lobe keep off` stops. The same is in the app under Limits.

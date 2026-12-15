@@ -1716,3 +1716,150 @@ async fn workers_remember_hand_off_keep_routines_and_log_jobs() {
     assert_eq!(call("workers", json!([])).await.unwrap()["workers"].as_array().unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(wd);
 }
+
+type Handler = std::sync::Arc<dyn Fn(&str, &str) -> (String, Vec<u8>) + Send + Sync>;
+
+/// A small web server for tests: the handler gets (request line, body).
+#[cfg(unix)]
+async fn fake_http(handler: Handler) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut c, _)) = l.accept().await else { return };
+            let (log, handler) = (log.clone(), handler.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head, mut body) = loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break (String::from_utf8_lossy(&buf[..i]).to_string(), buf[i + 4..].to_vec());
+                    }
+                };
+                let len = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                while body.len() < len {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                let line = head.lines().next().unwrap_or("").to_string();
+                let body = String::from_utf8_lossy(&body).to_string();
+                log.lock().unwrap().push(format!("{line} {body}"));
+                let (ctype, out) = handler(&line, &body);
+                let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", out.len());
+                let _ = c.write_all(resp.as_bytes()).await;
+                let _ = c.write_all(&out).await;
+            });
+        }
+    });
+    (url, seen)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workers_read_the_web_with_local_models_and_keep_a_desk() {
+    let (site, _) = fake_http(std::sync::Arc::new(|line: &str, _: &str| {
+        if line.contains("/search") {
+            ("text/html".into(), br#"<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs">Example <b>docs</b></a><a class="result__snippet" href="x">How to install it</a>"#.to_vec())
+        } else {
+            ("text/html; charset=utf-8".into(), b"<html><head><title>Widget docs</title></head><body><nav>Home</nav><h1>Widget</h1><p>Widgets are small.</p><p>To install: cargo add widget</p><script>x()</script></body></html>".to_vec())
+        }
+    }))
+    .await;
+    let ws = tmp_repo();
+    let wd = std::env::temp_dir().join(format!("lobe-desk-{:08x}", rand::random::<u32>()));
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "workers_dir": wd, "web": {"search_url": format!("{site}/search")}})), true);
+    e.start();
+    lobe_core::workers::create(&e, "ada", "engineer", "", "").unwrap();
+    let run = e.start_run_opts("@ada add a greeting module", Default::default()).unwrap();
+    wait_done(&run).await;
+    let call = |tool: &'static str, args: Value| {
+        let (e, run) = (&e, &run);
+        async move { lobe_core::tools::call(e, run, &[], tool, args.as_object().unwrap(), Some("coder-24b")).await }
+    };
+
+    // The page's text, without menus and scripts.
+    let (ok, msg) = call("web_read", json!({"url": format!("{site}/docs")})).await;
+    assert!(ok && msg.contains("Widget docs") && msg.contains("To install: cargo add widget") && !msg.contains("x()") && !msg.contains("Home"), "{msg}");
+    // With a question, a local model picked by the brain reads it.
+    let (ok, msg) = call("web_read", json!({"url": format!("{site}/docs"), "question": "How do I install it?", "save": "desk/widget.md"})).await;
+    assert!(ok && msg.contains("The page says: To install: cargo add widget") && msg.contains("Saved desk/widget.md"), "{msg}");
+    // Search.
+    let (ok, msg) = call("web_search", json!({"query": "widget install"})).await;
+    assert!(ok && msg.contains("Example docs") && msg.contains("https://example.com/docs"), "{msg}");
+
+    // The desk keeps files between jobs; it stays inside its folder.
+    let (ok, msg) = call("desk", json!({"action": "write", "path": "notes/plan.md", "content": "Ship on Friday"})).await;
+    assert!(ok, "{msg}");
+    let (_, list) = call("desk", json!({"action": "list"})).await;
+    assert!(list.contains("notes/plan.md") && list.contains("widget.md"), "{list}");
+    let (_, text) = call("desk", json!({"action": "read", "path": "widget.md"})).await;
+    assert!(text.starts_with("Source: ") && text.contains("cargo add widget"), "{text}");
+    let (ok, _) = call("desk", json!({"action": "read", "path": "../worker.md"})).await;
+    assert!(!ok);
+
+    // Offline mode: no web.
+    e.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (ok, msg) = call("web_read", json!({"url": format!("{site}/docs")})).await;
+    assert!(!ok && msg.contains("Offline"), "{msg}");
+    let _ = std::fs::remove_dir_all(wd);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn message_workers_from_your_phone_once_paired() {
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = sent.clone();
+    let (tg, _) = fake_http(std::sync::Arc::new(move |line: &str, body: &str| {
+        if line.contains("/getUpdates") {
+            ("application/json".into(), br#"{"ok":true,"result":[{"update_id":7,"message":{"chat":{"id":42},"text":"/workers"}}]}"#.to_vec())
+        } else {
+            log.lock().unwrap().push(body.to_string());
+            ("application/json".into(), br#"{"ok":true}"#.to_vec())
+        }
+    }))
+    .await;
+    let ws = tmp_repo();
+    let wd = std::env::temp_dir().join(format!("lobe-msg-{:08x}", rand::random::<u32>()));
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}, "workers_dir": wd, "messages": {"telegram_token": "1:abc", "telegram_api": tg}})), true);
+    e.start();
+    lobe_core::workers::create(&e, "ada", "engineer", "", "").unwrap();
+
+    // Strangers get nothing but how to pair.
+    let r = lobe_core::messages::handle(&e, 42, "@ada add a greeting module").await;
+    assert!(r.contains("isn't paired"), "{r}");
+    assert!(lobe_core::messages::handle(&e, 42, "/pair 000000").await.contains("wrong"));
+    let code = lobe_core::messages::pair_code(&e);
+    assert!(lobe_core::messages::handle(&e, 42, &format!("/pair {code}")).await.starts_with("Paired"));
+    assert_eq!(e.cfg.read().unwrap().messages.chats, vec![42]);
+    // The code works once.
+    assert!(lobe_core::messages::handle(&e, 43, &format!("/pair {code}")).await.contains("wrong"));
+
+    assert!(lobe_core::messages::handle(&e, 42, "/workers").await.contains("@ada: Builds features"));
+    assert!(lobe_core::messages::handle(&e, 42, "/teach ada Keep commits small").await.contains("will remember"));
+    let r = lobe_core::messages::handle(&e, 42, "@ada add a greeting module").await;
+    assert!(r.starts_with("ada is on it (job "), "{r}");
+    let run = e.runs.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((run.agent.as_deref(), run.quiet), (Some("ada"), true));
+    wait_done(&run).await;
+    let done = lobe_core::messages::report(&run, "done", 2, 10, 1);
+    assert!(done.contains("2 files changed, +10 −1") && done.contains(&format!("/merge {}", &run.id[..6])), "{done}");
+    let r = lobe_core::messages::handle(&e, 42, &format!("/discard {}", &run.id[..6])).await;
+    assert_eq!(r, "Dropped those changes.");
+
+    // Through Telegram: a message comes in, the answer goes back to that chat.
+    assert_eq!(lobe_core::messages::poll_once(&e, 0).await.unwrap(), 1);
+    let out = sent.lock().unwrap().join("\n");
+    assert!(out.contains("\"chat_id\":42") && out.contains("@ada"), "{out}");
+    let _ = std::fs::remove_dir_all(wd);
+}

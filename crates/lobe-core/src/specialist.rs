@@ -52,7 +52,10 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
         specs.retain(|s| s.name != "paint" && s.name != "paint_video" && s.name != "promo");
     }
     if !run.agent.as_deref().is_some_and(|a| crate::workers::is_worker(engine, a)) {
-        specs.retain(|s| s.name != "remember");
+        specs.retain(|s| s.name != "remember" && s.name != "desk");
+    }
+    if !crate::web::available(engine) {
+        specs.retain(|s| s.name != "web_read" && s.name != "web_search");
     }
     if !crate::audio::voice_ready(engine) {
         specs.retain(|s| s.name != "speak");

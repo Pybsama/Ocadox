@@ -25,7 +25,7 @@ pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
 pub const API: &[&str] = &[
-    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
+    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
     "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
@@ -544,6 +544,14 @@ impl Engine {
             "artStatus" => Ok(crate::art::status(self)),
             "audioStatus" => Ok(crate::audio::status(self)),
             "keepPlan" => Ok(crate::keep::plan(self)),
+            "messagesStatus" => Ok(crate::messages::status(self)),
+            "messagesToken" => crate::messages::set_token(self, &s(0)),
+            "messagesPair" => Ok(json!({"code": crate::messages::pair_code(self)})),
+            "webRead" => {
+                let (answer, _) = crate::web::read(self, "app", None, &s(0), &s(1)).await?;
+                Ok(json!({"text": answer}))
+            }
+            "deskList" => Ok(json!({"text": crate::workers::desk_tool(self, &s(0), "list", "", "")?, "dir": crate::workers::desk(self, &s(0))})),
             "workers" => Ok(json!({"workers": crate::workers::list(self), "templates": crate::workers::TEMPLATES.iter().map(|t| json!({"name": t.0, "role": t.1})).collect::<Vec<_>>()})),
             // workerNew(name, template, role?, instructions?)
             "workerNew" => crate::workers::create(self, &s(0), &s(1), &s(2), &s(3)),

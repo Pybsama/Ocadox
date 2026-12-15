@@ -1217,8 +1217,16 @@
         <button class="btn" data-w="teach" type="button">Teach</button>
         <button class="btn" data-w="memory" type="button">Memory</button>
         <button class="btn" data-w="routine" type="button">Add routine</button>
+        <button class="btn" data-w="desk" type="button">Desk</button>
         <button class="btn" data-w="remove" type="button">Let go</button>
       </div><div class="hint" data-w-out></div></li>`).join('') || '<li class="hint">No workers yet. Hire one below.</li>';
+  }
+
+  async function loadMessages() {
+    const st = await api('messagesStatus').catch(() => null);
+    if (!st) return;
+    $('msgPair').disabled = !st.telegram;
+    $('msgStat').textContent = !st.telegram ? 'No bot set up yet.' : st.offline ? 'Offline mode is on, so messages are paused.' : `Bot set up. ${st.paired} chat${st.paired === 1 ? '' : 's'} paired.`;
   }
 
   async function loadCompare() {
@@ -1681,7 +1689,7 @@
   }
   Lobe.on(onEvent);
   Lobe.connect(ok => { if (!ok) toast('Lost connection to Lobe. Reconnecting…'); });
-  refresh().then(loadAgents).then(loadKeep).then(loadWorkers);
+  refresh().then(loadAgents).then(loadKeep).then(loadWorkers).then(loadMessages);
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
   tryApi('github').then(g => { S.github = g; });
@@ -1695,6 +1703,15 @@
   for (const [id, kind] of [['mediaImageQ', 'image'], ['mediaVideoQ', 'video']]) {
     $(id).addEventListener('change', () => tryApi('mediaQuality', kind, $(id).value));
   }
+  $('msgForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    if (await tryApi('messagesToken', $('msgToken').value)) { $('msgToken').value = ''; toast('Saved. Now pair your phone.'); loadMessages(); }
+  });
+  $('msgPair').addEventListener('click', async () => {
+    const r = await tryApi('messagesPair');
+    if (r) $('msgStat').innerHTML = `Send <code>/pair ${esc(r.code)}</code> to your bot within 10 minutes.`;
+  });
+  $('workerList').addEventListener('click', ev => { const o = ev.target.closest('[data-open-desk]'); if (o) openFolder(o.dataset.openDesk); });
   $('workerForm').addEventListener('submit', async ev => {
     ev.preventDefault();
     const r = await tryApi('workerNew', $('wName').value, $('wTemplate').value);
@@ -1720,6 +1737,9 @@
       const days = prompt('Which days? (like mon,wed,fri; leave empty for every day)') || '';
       const task = prompt('What should it do?');
       if (task && await tryApi('workerRoutine', name, days, at, task)) { toast('Routine added. It runs while Lobe is open.'); loadWorkers(); }
+    } else if (act === 'desk') {
+      const d = await tryApi('deskList', name);
+      if (d) out.innerHTML = `<pre>${esc(d.text)}</pre><button class="btn" type="button" data-open-desk="${esc(d.dir)}">Open the folder</button>`;
     } else if (act === 'remove') {
       if (confirm(`Let ${name} go? Its memory and log are deleted.`) && await tryApi('workerRemove', name)) { loadWorkers(); loadAgents(); }
     }

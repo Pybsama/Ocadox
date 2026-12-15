@@ -107,7 +107,7 @@ pub async fn ask(engine: &Engine, run: &Arc<Run>, caller: Option<&str>, args: &M
     let native = engine.native_tools(&model);
     // What a custom agent may use; built-in helpers only look.
     let allowed: Vec<String> = match &custom {
-        Some(a) => ["read", "glob", "grep", "lookup", "find_code", "docs", "skill", "edit", "write", "shell", "browser", "note"].iter().filter(|t| a.allows(t)).map(|t| t.to_string()).collect(),
+        Some(a) => ["read", "glob", "grep", "lookup", "find_code", "docs", "skill", "edit", "write", "shell", "browser", "note", "web_read", "web_search"].iter().filter(|t| a.allows(t) && (!t.starts_with("web_") || crate::web::available(engine))).map(|t| t.to_string()).collect(),
         None => READ_ONLY.iter().map(|t| t.to_string()).collect(),
     };
     let turns = custom.as_ref().and_then(|a| a.steps).map(|s| s as usize).unwrap_or(HELPER_TURNS).clamp(2, 40);

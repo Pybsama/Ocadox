@@ -138,6 +138,24 @@ const BUILTIN: &[Def] = &[
         example: r#"{"kind": "thumbnail", "title": "Block Worlds is out", "cta": "Play free", "photo": "screenshots/world.png", "path": "marketing/launch-thumb.png"}"#,
     },
     Def {
+        name: "web_read",
+        description: "Read a public web page (docs, a changelog, an issue, an article). With a question, a local model reads the whole page for you and returns just what answers it; without one you get the page's text. save keeps the text: as a project file, or on your desk (desk/name.md) if you're a worker.",
+        params: || obj(json!({"url": {"type": "string"}, "question": {"type": "string", "description": "What you need from the page"}, "save": {"type": "string", "description": "Optional file to keep the page text in"}}), &["url"]),
+        example: r#"{"url": "https://docs.rs/serde/latest/serde/", "question": "How do I rename a field when serializing?"}"#,
+    },
+    Def {
+        name: "web_search",
+        description: "Search the web and get the top results: title, address and a snippet each. Then read the useful ones with web_read.",
+        params: || obj(json!({"query": {"type": "string"}}), &["query"]),
+        example: r#"{"query": "tauri 2 window always on top"}"#,
+    },
+    Def {
+        name: "desk",
+        description: "Your own desk as a worker, kept between jobs and projects: list it, read a file from it, or write one (notes, drafts, plans, snippets you'll reuse).",
+        params: || obj(json!({"action": {"type": "string", "enum": ["list", "read", "write"]}, "path": {"type": "string", "description": "Like notes/launch-plan.md"}, "content": {"type": "string", "description": "For write"}}), &["action"]),
+        example: r#"{"action": "write", "path": "notes/block-worlds.md", "content": "Saves live in saves/; the tests run with cargo test."}"#,
+    },
+    Def {
         name: "remember",
         description: "Save a note to your own memory as a worker, to see in every future job: how the owner likes things, facts about their projects, what worked or didn't. One short sentence.",
         params: || obj(json!({"note": {"type": "string"}}), &["note"]),
@@ -359,6 +377,34 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
                 let kind = if tool == "make_image" { "image" } else { "video" };
                 crate::media::make(engine, &run.id, caller, kind, &ask, &out).await.map_err(|e| e.to_string())
             }
+        },
+        "web_read" => match crate::web::read(engine, &run.id, caller, &s("url"), &s("question")).await {
+            Err(e) => Err(e.to_string()),
+            Ok((answer, text)) => {
+                let worker = run.agent.as_deref().filter(|a| crate::workers::is_worker(engine, a));
+                match s("save").trim() {
+                    "" => Ok(answer),
+                    p if p.starts_with("desk/") => match worker {
+                        Some(w) => crate::workers::desk_save(engine, w, p, &format!("Source: {}\n\n{text}", s("url"))).map(|m| format!("{answer}\n\n{m}")).map_err(|e| e.to_string()),
+                        None => Err("Only workers have a desk. Save it as a project file instead.".into()),
+                    },
+                    p => match resolve(&root, p) {
+                        Err(e) => Err(e),
+                        Ok(out) if !crate::folders::allows(&run.scope, &rel_of(&root, &out.to_string_lossy())) => Err(crate::folders::refusal(&run.scope, p)),
+                        Ok(out) => {
+                            if let Some(d) = out.parent() {
+                                let _ = std::fs::create_dir_all(d);
+                            }
+                            std::fs::write(&out, format!("Source: {}\n\n{text}", s("url"))).map(|_| format!("{answer}\n\nSaved the page text to {p}.")).map_err(|e| e.to_string())
+                        }
+                    },
+                }
+            }
+        },
+        "web_search" => crate::web::search(engine, &s("query")).await.map_err(|e| e.to_string()),
+        "desk" => match run.agent.as_deref().filter(|a| crate::workers::is_worker(engine, a)) {
+            Some(w) => crate::workers::desk_tool(engine, w, &s("action"), &s("path"), &s("content")).map_err(|e| e.to_string()),
+            None => Err("Only workers have a desk.".into()),
         },
         "remember" => match run.agent.as_deref().filter(|a| crate::workers::is_worker(engine, a)) {
             Some(w) => crate::workers::remember(engine, w, &s("note"), "self").map_err(|e| e.to_string()),

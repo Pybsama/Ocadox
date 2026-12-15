@@ -46,6 +46,12 @@ impl MockBackend {
             pick(&last_user)
         } else if system.contains("[[lobe:plan]]") {
             plan(&last_user)
+        } else if system.contains("[[lobe:read]]") {
+            let page = last_user.split("Page text:\n").nth(1).unwrap_or("");
+            match page.lines().find(|l| l.to_lowercase().contains("install")) {
+                Some(l) => format!("The page says: {l}"),
+                None => "NONE".to_string(),
+            }
         } else if system.contains("[[lobe:helper]]") {
             "The failure comes from the greeting being upper-cased; return it as written.".to_string()
         } else if system.contains("[[lobe:see]]") {

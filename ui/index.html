@@ -429,6 +429,10 @@
         <label>as <select id="wTemplate"></select></label>
         <button class="btn">Hire worker</button>
       </form>
+      <h4>Message your workers</h4>
+      <p class="hint">Give workers jobs from your phone with a Telegram bot of your own, and get a message when each job is done. Make a bot: in Telegram, message @BotFather, send /newbot, and paste the token it gives you here. Only your messages go through Telegram; your code and models stay on this computer. Lobe answers while it's open.</p>
+      <form id="msgForm" class="media-q"><label>Bot token <input id="msgToken" size="30" placeholder="123456:ABC-DEF…" spellcheck="false" autocomplete="off"></label><button class="btn">Save token</button> <button class="btn" type="button" id="msgPair">Pair my phone</button></form>
+      <p class="hint" id="msgStat" aria-live="polite"></p>
     </section>
 
     <section class="imp">

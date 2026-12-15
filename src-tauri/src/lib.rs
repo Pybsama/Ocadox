@@ -139,6 +139,7 @@ pub fn run() {
             let mut rx = engine.bus.subscribe();
             tauri::async_runtime::block_on(async {
                 engine.start();
+                lobe_core::messages::start(engine.clone());
             });
             // Forward engine events to the window in small batches. Consecutive
             // tokens from the same step are merged to keep IPC traffic low.
