@@ -23,6 +23,7 @@
 //! Add --demo to any command to use a simulated GPU and scripted models.
 
 use anyhow::{bail, Result};
+mod tui;
 use lobe_core::config::SKILLS;
 use lobe_core::hw::vram;
 use lobe_core::{localbench, Config, Engine};
@@ -452,7 +453,7 @@ async fn real_main() -> Result<()> {
             lobe_core::server::serve(engine, port, a.flags.contains_key("lan")).await?;
         }
         "run" => run(&a).await?,
-        "chat" => chat(&a).await?,
+        "chat" | "tui" => chat(&a).await?,
         "ask" => {
             let mut a = a;
             a.flags.insert("mode".into(), "ask".into());
@@ -716,7 +717,7 @@ async fn real_main() -> Result<()> {
   lobe audio music \"lo-fi piano, rain\" out.mp3 [--seconds=90] [--lyrics=song.txt]
   lobe audio sound coin out.wav [--seed=N]   a game sound effect: coin, jump, laser, explosion, hit, powerup, blip, click
   lobe audio mix video.mp4 music.mp3 out.mp4 [--keep] [--volume=0.8]   put sound on a video
-  lobe chat [--scope=dir] [--quiet] keep working in the terminal: each message continues the last task
+  lobe chat [--scope=dir] [--quiet] the full-screen terminal app: chat with Lobe, see each step and the model the brain picked (--plain for plain lines)
                                   (/diff, /merge, /discard, /new, /ask, /help, /quit)
   lobe ask \"question\"             answer a question about the project, change nothing
   lobe learn \"lesson\"             teach a rule for this project (--list, --forget=N)
@@ -840,6 +841,11 @@ async fn chat(a: &Args) -> Result<()> {
     let engine = Engine::new(cfg, a.flags.contains_key("demo"));
     let yes = a.flags.contains_key("yes");
     let quiet = a.flags.contains_key("quiet") || engine.cfg.read().unwrap().quiet;
+    // In a terminal: the full-screen app. Piped, or with --plain: plain lines.
+    use std::io::IsTerminal;
+    if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() && !a.flags.contains_key("plain") {
+        return tui::run(engine, tui::Opts { agent: a.flags.get("agent").cloned(), scope: a.flags.get("scope").cloned(), quiet, yes }).await;
+    }
     let mut rx = engine.bus.subscribe();
     engine.start();
     println!("{}", color("1", &format!("Lobe chat in {ws}{}", if quiet { " (quiet)" } else { "" })));

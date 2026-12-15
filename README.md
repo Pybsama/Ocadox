@@ -276,6 +276,18 @@ Other apps can hand work to Lobe: VS Code's own agent, Claude Desktop, Cursor or
 The desktop app now listens on a private local port (in `.lobe/serve.json`), so the VS Code extension and `lobe mcp` work with the app open, without `lobe serve`.
 
 
+## The terminal app
+
+`lobe chat` opens a full-screen terminal app, like Claude Code's or OpenCode's. The conversation scrolls above and you type below. A bar at the top shows which models are loaded on your GPU and what the brain is doing now. Each step shows which of your models took it and why, along with tool calls, checks and answers as they happen.
+
+- **Tab** switches between Ask (answers, changes nothing) and Do. In Do, each message continues the last task until you `/merge` or `/discard` it.
+- **/** lists commands: the making ones (`/image`, `/music`, ...), your own, and the app's: `/diff`, `/merge`, `/discard`, `/new`, `/stop`, `/brain` (which model the brain picks for each kind of work, and why), `/keep` (keep the best set loaded) and `/quit`.
+- **@** adds a file, or a worker (`@ada add a pause menu`).
+- **y / n / a** answers a command that needs approval; when a plan is ready, Enter starts it or you type what to change.
+- **Esc** stops a running task, and typing while it runs tells it something. PgUp/PgDn scroll, Up/Down bring back earlier messages, Alt+Enter or Ctrl+J adds a line, Ctrl+C quits.
+
+`lobe chat --plain` (or piping it) gives the old line-by-line chat.
+
 ## Builds and releases
 
 - **Every push** runs CI on Linux, Windows and macOS: the engine tests and clippy, the desktop app built and then opened with the demo models to answer a question and finish a task through its local port (`scripts/app-smoke.py`), the `lobe` command's demo run, the VS Code extension packaged, and a check that the version matches everywhere.
