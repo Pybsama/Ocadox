@@ -434,7 +434,17 @@ impl Default for NightSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerSpec {
     pub name: String,
+    /// A program to start (stdio). Leave empty for a hosted server (url).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
+    /// A hosted server's address (Streamable HTTP). Its data goes online;
+    /// your models stay local. Offline mode turns it off.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// Headers for a hosted server, like Authorization; "secret:NAME" values
+    /// come from ~/.lobe/secrets.json.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
@@ -474,6 +484,8 @@ pub struct Config {
     pub audio: crate::audio::AudioSpec,
     /// Where your workers (AI coworkers) live; empty: ~/.lobe/workers.
     pub workers_dir: String,
+    /// Where to find MCP servers to install (the official MCP Registry).
+    pub mcp_registry: String,
     /// The desktop app's chat bubble in the corner of the screen.
     pub corner_chat: bool,
     /// Reading and searching the web (see web.rs).
@@ -546,6 +558,7 @@ impl Default for Config {
             media: Default::default(),
             audio: Default::default(),
             workers_dir: String::new(),
+            mcp_registry: "https://registry.modelcontextprotocol.io".into(),
             corner_chat: true,
             web: Default::default(),
             messages: Default::default(),

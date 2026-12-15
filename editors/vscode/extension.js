@@ -1,9 +1,11 @@
-// Lobe for VS Code. Talks to `lobe serve` running in the same project.
+// Lobe for VS Code. Talks to the Lobe app (or `lobe serve`) open on the same project.
 // Plain JavaScript and the VS Code API only: no build step, no dependencies.
 'use strict';
 const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
+const { ChatView, fixProvider, problemsTask } = require('./sidebar');
+let chat = null;
 
 let status;
 let lastStates = {};
@@ -16,7 +18,7 @@ function root() {
   return f && f.length ? f[0].uri.fsPath : null;
 }
 
-// Where is the server? Settings first, then .lobe/serve.json written by `lobe serve`.
+// Where is Lobe? Settings first, then .lobe/serve.json written by the app or `lobe serve`.
 function connection() {
   const cfg = vscode.workspace.getConfiguration('lobe');
   if (cfg.get('url') && cfg.get('token')) return { url: cfg.get('url').replace(/\/$/, ''), token: cfg.get('token') };
@@ -32,13 +34,13 @@ function connection() {
 
 async function call(method, ...args) {
   conn = conn || connection();
-  if (!conn) throw new Error('Lobe isn’t running for this project. Start it with `lobe serve` in the project folder.');
+  if (!conn) throw new Error('Lobe isn’t open on this project. Open the Lobe app on this folder, or run `lobe serve` in it.');
   let res;
   try {
     res = await fetch(`${conn.url}/api/${method}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-lobe-token': conn.token }, body: JSON.stringify(args) });
   } catch {
     conn = null;
-    throw new Error('Couldn’t reach Lobe. Is `lobe serve` still running?');
+    throw new Error('Couldn’t reach Lobe. Is the Lobe app (or `lobe serve`) still open on this project?');
   }
   if (res.status === 401) { conn = null; throw new Error('Lobe was restarted. Run “Lobe: Reconnect”.'); }
   const j = await res.json();
@@ -139,7 +141,8 @@ async function message() {
 // Status bar + finished-run notifications, by polling state.
 async function poll() {
   let st;
-  try { st = await call('state'); } catch { status.text = '$(circle-slash) Lobe'; status.tooltip = 'Lobe isn’t running for this project. Start `lobe serve`.'; return; }
+  try { st = await call('state'); } catch { status.text = '$(circle-slash) Lobe'; status.tooltip = 'Lobe isn’t open on this project. Open the Lobe app on this folder, or run `lobe serve`.'; if (chat) chat.refresh(); return; }
+  if (chat) chat.refresh();
   const run = latestRun(st);
   if (!run) { status.text = '$(circuit-board) Lobe'; status.tooltip = 'Lobe is ready'; return; }
   const working = (run.steps || []).find(s => s.status === 'working');
@@ -328,7 +331,7 @@ const hoverProvider = {
 
 function openApp() {
   conn = conn || connection();
-  if (!conn) { vscode.window.showErrorMessage('Lobe isn’t running for this project. Start it with `lobe serve`.'); return; }
+  if (!conn) { vscode.window.showErrorMessage('Lobe isn’t open on this project. Open the Lobe app on this folder, or run `lobe serve` in it.'); return; }
   vscode.env.openExternal(vscode.Uri.parse(`${conn.url}/?t=${conn.token}`));
 }
 
@@ -370,6 +373,20 @@ function activate(context) {
   reg('lobe.rejectHunk', (p, i) => decide(p, i, 'rejected'));
   reg('lobe.acceptFile', p => decideFile(p, 'accepted'));
   reg('lobe.rejectFile', p => decideFile(p, 'rejected'));
+  chat = new ChatView(context, { call, startReview, showChanges, mine });
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider('lobe.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
+  reg('lobe.focusChat', () => vscode.commands.executeCommand('lobe.chat.focus'));
+  reg('lobe.fixProblems', async (uri, diags) => {
+    const u = uri || (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.uri);
+    if (!u) return;
+    const r = await safe(() => call('startRun', problemsTask(u, diags), { mode: 'build' }));
+    if (r) {
+      mine.add(r.runId);
+      if (chat) { chat.runIds.push(r.runId); vscode.commands.executeCommand('lobe.chat.focus'); chat.refresh(); }
+      vscode.window.setStatusBarMessage('Lobe is fixing it', 4000);
+    }
+  });
+  context.subscriptions.push(vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, fixProvider, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }));
   reg('lobe.endReview', () => { review.runId = null; review.files = []; refreshReview(); });
   context.subscriptions.push(
     vscode.languages.registerCodeLensProvider({ scheme: 'file' }, lensProvider),
@@ -378,7 +395,7 @@ function activate(context) {
     removedLines, insertMark,
   );
   context.subscriptions.push(vscode.languages.registerInlineCompletionItemProvider({ pattern: '**' }, completionProvider()));
-  const t = setInterval(poll, 3000);
+  const t = setInterval(poll, 2000);
   context.subscriptions.push({ dispose: () => clearInterval(t) }, status);
   poll();
 }

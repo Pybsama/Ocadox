@@ -92,6 +92,25 @@ fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// For the desktop app: serve on a free port on this computer only, with no
+/// output, so the VS Code extension and `lobe mcp` find the app (in
+/// .lobe/serve.json) and use its engine instead of starting a second one.
+pub async fn serve_local(engine: Arc<Engine>) -> Result<u16> {
+    let token = random_token(24);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
+    let info = engine.cfg.read().unwrap().state_dir().join("serve.json");
+    if let Some(d) = info.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(&info, serde_json::to_string_pretty(&json!({"url": format!("http://127.0.0.1:{port}"), "port": port, "token": token, "pid": std::process::id(), "app": true})).unwrap_or_default());
+    let state = AppState { engine, token, lan: false };
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router(state).into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
+    });
+    Ok(port)
+}
+
 /// `lobe serve`: local only, or on your network with `lan`.
 pub async fn serve(engine: Arc<Engine>, port: u16, lan: bool) -> Result<()> {
     let token = if lan { lan_token(&engine) } else { random_token(24) };

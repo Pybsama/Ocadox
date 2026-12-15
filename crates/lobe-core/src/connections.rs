@@ -175,7 +175,7 @@ fn spec_for(engine: &Engine, p: &Preset, secrets: &serde_json::Map<String, Value
         }
         other => bail!("There's no ready-made connection called {other}."),
     };
-    Ok(McpServerSpec { name: p.id.into(), command, args, env, when: p.when.iter().map(|w| w.to_string()).collect(), max_tools: p.max_tools })
+    Ok(McpServerSpec { name: p.id.into(), command, url: String::new(), headers: Default::default(), args, env, when: p.when.iter().map(|w| w.to_string()).collect(), max_tools: p.max_tools })
 }
 
 pub fn list(engine: &Engine) -> Value {
@@ -189,7 +189,7 @@ pub fn list(engine: &Engine) -> Value {
                    "secrets": p.secrets.iter().map(|(k, l, w)| json!({"key": k, "label": l, "where": w})).collect::<Vec<_>>(),
                    "added": added, "tools": running.iter().find(|r| r.0 == p.id).map(|r| r.1)})
         }).collect::<Vec<_>>(),
-        "others": cfg.mcp.iter().filter(|m| !PRESETS.iter().any(|p| p.id == m.name)).map(|m| json!({"name": m.name, "tools": running.iter().find(|r| r.0 == m.name).map(|r| r.1)})).collect::<Vec<_>>(),
+        "others": cfg.mcp.iter().filter(|m| !PRESETS.iter().any(|p| p.id == m.name)).map(|m| json!({"name": m.name, "hosted": !m.url.is_empty(), "tools": running.iter().find(|r| r.0 == m.name).map(|r| r.1)})).collect::<Vec<_>>(),
     })
 }
 
@@ -210,23 +210,7 @@ pub async fn add(engine: &std::sync::Arc<Engine>, id: &str, secrets: &serde_json
     let ws = engine.cfg.read().unwrap().workspace.clone();
     let client = crate::mcp::McpClient::start(&spec, &ws).await.map_err(|e| anyhow::anyhow!("{} didn't start: {e}", p.name))?;
     let tools = client.tools().len();
-    {
-        let mut c = engine.cfg.write().unwrap();
-        c.mcp.retain(|m| m.name != spec.name);
-        c.mcp.push(spec.clone());
-    }
-    let saved = serde_json::to_value(&spec)?;
-    engine.cfg.read().unwrap().persist(|raw| {
-        let mut list: Vec<Value> = raw["mcp"].as_array().cloned().unwrap_or_default();
-        list.retain(|m| m["name"] != id);
-        list.push(saved.clone());
-        raw["mcp"] = json!(list);
-    });
-    {
-        let mut m = engine.mcp.lock().unwrap();
-        m.retain(|c| c.name != id);
-        m.push(std::sync::Arc::new(client));
-    }
+    save_spec(engine, &spec, std::sync::Arc::new(client));
     Ok(json!({"id": id, "tools": tools}))
 }
 
@@ -281,6 +265,244 @@ pub fn best_tools(tools: Vec<Value>, max: usize, text: &str) -> Vec<Value> {
     keep.into_iter().map(|k| k.1).collect()
 }
 
+// ---------------------------------------------------------------- any server from the registry
+
+/// One way to run a registry server, simplified for people.
+fn how(pkg: &Value) -> Option<&'static str> {
+    if pkg["transport"]["type"].as_str().is_some_and(|t| t != "stdio") {
+        return None;
+    }
+    match pkg["registryType"].as_str()? {
+        "npm" => Some("npx"),
+        "pypi" => Some("uv"),
+        "oci" => Some("docker"),
+        _ => None,
+    }
+}
+
+/// A short local name for a registry server: "io.github.acme/slack-mcp" → "slack".
+pub fn short_name(full: &str) -> String {
+    let last = full.rsplit('/').next().unwrap_or(full).to_lowercase();
+    let parts: Vec<&str> = last.split(['-', '_', '.', ' ']).filter(|p| !p.is_empty() && !["mcp", "server", "mcpserver"].contains(p)).collect();
+    let n = if parts.is_empty() { last.clone() } else { parts.join("-") };
+    n.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
+}
+
+fn inputs(list: &Value, kind: &str) -> Vec<Value> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["isRequired"].as_bool().unwrap_or(false) || v["isSecret"].as_bool().unwrap_or(false))
+        .map(|v| json!({"key": v["name"].as_str().or(v["valueHint"].as_str()).unwrap_or(""), "label": v["description"].as_str().or(v["name"].as_str()).unwrap_or(""), "secret": v["isSecret"].as_bool().unwrap_or(false), "default": v["default"].clone(), "kind": kind}))
+        .filter(|v| !v["key"].as_str().unwrap_or("").is_empty())
+        .collect()
+}
+
+/// Search the MCP Registry. Each result says how it would run on this
+/// computer (npx, uv or docker) or that it's hosted, and what it asks for.
+pub async fn search(engine: &Engine, query: &str) -> Result<Value> {
+    let base = engine.cfg.read().unwrap().mcp_registry.trim_end_matches('/').to_string();
+    let mut url = reqwest::Url::parse(&format!("{base}/v0/servers")).map_err(|_| anyhow::anyhow!("mcp_registry isn't a web address."))?;
+    url.query_pairs_mut().append_pair("search", query.trim()).append_pair("limit", "30").append_pair("version", "latest");
+    crate::net::check(engine.offline.load(std::sync::atomic::Ordering::SeqCst), url.as_str(), "the MCP Registry")?;
+    let r: Value = reqwest::Client::new().get(url).timeout(std::time::Duration::from_secs(20)).send().await?.error_for_status()?.json().await?;
+    let mut out = vec![];
+    for item in r["servers"].as_array().into_iter().flatten() {
+        let s = if item["server"].is_object() { &item["server"] } else { item };
+        let name = s["name"].as_str().unwrap_or("").to_string();
+        let mut ways = vec![];
+        for p in s["packages"].as_array().into_iter().flatten() {
+            if let Some(h) = how(p) {
+                let mut ask = inputs(&p["environmentVariables"], "env");
+                ask.extend(inputs(&p["packageArguments"], "arg"));
+                ways.push(json!({"how": h, "ready": need_ok(engine, h), "ask": ask}));
+            }
+        }
+        for rm in s["remotes"].as_array().into_iter().flatten() {
+            if rm["type"].as_str() == Some("streamable-http") {
+                ways.push(json!({"how": "hosted", "ready": true, "url": rm["url"], "ask": inputs(&rm["headers"], "header")}));
+            }
+        }
+        if ways.is_empty() {
+            continue;
+        }
+        out.push(json!({"name": name, "short": short_name(&name), "description": s["description"], "version": s["version"], "ways": ways}));
+    }
+    Ok(json!(out))
+}
+
+fn need_ok(engine: &Engine, how: &str) -> bool {
+    match how {
+        "npx" => crate::proc::which("npx").is_some(),
+        "uv" => uv_path(engine).is_some(),
+        "docker" => crate::proc::which("docker").is_some(),
+        _ => true,
+    }
+}
+
+/// Install a registry server: `how` picks the way ("npx", "uv", "docker" or
+/// "hosted"), `values` answers what it asked for. Saved, started and kept
+/// small for local models like the ready-made ones.
+pub async fn install(engine: &std::sync::Arc<Engine>, name: &str, how: &str, values: &serde_json::Map<String, Value>) -> Result<Value> {
+    let base = engine.cfg.read().unwrap().mcp_registry.trim_end_matches('/').to_string();
+    let mut url = reqwest::Url::parse(&format!("{base}/v0/servers")).map_err(|_| anyhow::anyhow!("mcp_registry isn't a web address."))?;
+    url.query_pairs_mut().append_pair("search", name).append_pair("version", "latest");
+    crate::net::check(engine.offline.load(std::sync::atomic::Ordering::SeqCst), url.as_str(), "the MCP Registry")?;
+    let r: Value = reqwest::Client::new().get(url).timeout(std::time::Duration::from_secs(20)).send().await?.error_for_status()?.json().await?;
+    let s = r["servers"].as_array().into_iter().flatten().map(|i| if i["server"].is_object() { i["server"].clone() } else { i.clone() }).find(|s| s["name"] == name).ok_or_else(|| anyhow::anyhow!("The MCP Registry has no server called {name}."))?;
+    let short = short_name(name);
+    if short.is_empty() {
+        bail!("{name} has no usable name.");
+    }
+    let val = |k: &str| values.get(k).and_then(Value::as_str).map(|v| v.trim().to_string()).unwrap_or_default();
+    let mut env = std::collections::BTreeMap::new();
+    let mut headers = std::collections::BTreeMap::new();
+    let (mut command, mut args, mut hosted_url) = (String::new(), Vec::<String>::new(), String::new());
+    // Answers: secrets go to the secrets file, the rest into the config.
+    let keep = |k: &str, secret: bool, kind: &str, def: &Value| -> Result<Option<String>> {
+        let v = val(k);
+        let v = if v.is_empty() { def.as_str().unwrap_or("").to_string() } else { v };
+        if v.is_empty() {
+            return Ok(None);
+        }
+        if secret {
+            let key = format!("{}_{}", short.to_uppercase().replace('-', "_"), k.to_uppercase().replace(['-', ' '], "_"));
+            save_secret(&key, &v)?;
+            let r = format!("secret:{key}");
+            if kind == "header" && k.eq_ignore_ascii_case("authorization") && !v.contains(' ') {
+                // A bare token: send it as a bearer token.
+                save_secret(&key, &format!("Bearer {v}"))?;
+            }
+            Ok(Some(r))
+        } else {
+            Ok(Some(v))
+        }
+    };
+    if how == "hosted" {
+        let rm = s["remotes"].as_array().into_iter().flatten().find(|r| r["type"] == "streamable-http").ok_or_else(|| anyhow::anyhow!("{name} has no hosted server Lobe can use."))?;
+        hosted_url = rm["url"].as_str().unwrap_or("").to_string();
+        for h in rm["headers"].as_array().into_iter().flatten() {
+            let k = h["name"].as_str().unwrap_or("");
+            match keep(k, h["isSecret"].as_bool().unwrap_or(false), "header", &h["value"])? {
+                Some(v) => {
+                    headers.insert(k.to_string(), v);
+                }
+                None if h["isRequired"].as_bool().unwrap_or(false) => bail!("{name} needs {k}."),
+                None => {}
+            }
+        }
+    } else {
+        let p = s["packages"].as_array().into_iter().flatten().find(|p| how_of(p) == Some(how)).ok_or_else(|| anyhow::anyhow!("{name} can't run with {how}."))?;
+        if !need_ok(engine, how) {
+            bail!("{} isn't installed on this computer.", match how { "npx" => "Node.js (npx)", "uv" => "uv", _ => "Docker" });
+        }
+        let id = p["identifier"].as_str().unwrap_or("");
+        let ver = p["version"].as_str().unwrap_or("");
+        for v in p["environmentVariables"].as_array().into_iter().flatten() {
+            let k = v["name"].as_str().unwrap_or("");
+            match keep(k, v["isSecret"].as_bool().unwrap_or(false), "env", &v["default"])? {
+                Some(x) => {
+                    env.insert(k.to_string(), x);
+                }
+                None if v["isRequired"].as_bool().unwrap_or(false) => bail!("{name} needs {k}."),
+                None => {}
+            }
+        }
+        let mut pargs = vec![];
+        for a in p["packageArguments"].as_array().into_iter().flatten() {
+            let key = a["name"].as_str().or(a["valueHint"].as_str()).unwrap_or("");
+            let v = { let x = val(key); if x.is_empty() { a["value"].as_str().or(a["default"].as_str()).unwrap_or("").to_string() } else { x } };
+            if v.is_empty() {
+                if a["isRequired"].as_bool().unwrap_or(false) {
+                    bail!("{name} needs {key}.");
+                }
+                continue;
+            }
+            if a["type"] == "named" {
+                pargs.push(a["name"].as_str().unwrap_or("").to_string());
+            }
+            pargs.push(v);
+        }
+        match how {
+            "npx" => {
+                command = crate::proc::which("npx").unwrap_or_else(|| "npx".into());
+                args = vec!["-y".into(), if ver.is_empty() { id.to_string() } else { format!("{id}@{ver}") }];
+            }
+            "uv" => {
+                command = uv_path(engine).unwrap_or_else(|| "uv".into());
+                args = vec!["tool".into(), "run".into(), if ver.is_empty() { id.to_string() } else { format!("{id}=={ver}") }];
+            }
+            _ => {
+                command = crate::proc::which("docker").unwrap_or_else(|| "docker".into());
+                args = vec!["run".into(), "-i".into(), "--rm".into()];
+                for k in env.keys() {
+                    args.push("-e".into());
+                    args.push(k.clone());
+                }
+                args.push(if ver.is_empty() || id.contains(':') { id.to_string() } else { format!("{id}:{ver}") });
+            }
+        }
+        args.extend(pargs);
+    }
+    let mut when: Vec<String> = short.split('-').filter(|w| w.len() > 2).map(String::from).collect();
+    when.push(format!("#{short}"));
+    let spec = McpServerSpec { name: short.clone(), command, url: hosted_url, headers, args, env, when, max_tools: 15 };
+    let ws = engine.cfg.read().unwrap().workspace.clone();
+    let offline = engine.offline.load(std::sync::atomic::Ordering::SeqCst);
+    let client = crate::mcp::McpClient::start_with(&spec, &ws, offline).await.map_err(|e| anyhow::anyhow!("{name} didn't start: {e}"))?;
+    let tools = client.tools().len();
+    save_spec(engine, &spec, std::sync::Arc::new(client));
+    Ok(json!({"name": short, "tools": tools, "hosted": how == "hosted"}))
+}
+
+/// Add a hosted server by its address, with an optional token (sent as a
+/// bearer token, kept in the secrets file).
+pub async fn add_url(engine: &std::sync::Arc<Engine>, name: &str, url: &str, token: &str) -> Result<Value> {
+    let short = short_name(name);
+    if short.is_empty() {
+        bail!("Give the connection a name.");
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        bail!("Give the server's address, starting with https://.");
+    }
+    let mut headers = std::collections::BTreeMap::new();
+    if !token.trim().is_empty() {
+        let key = format!("{}_TOKEN", short.to_uppercase().replace('-', "_"));
+        let t = token.trim();
+        save_secret(&key, &if t.contains(' ') { t.to_string() } else { format!("Bearer {t}") })?;
+        headers.insert("Authorization".to_string(), format!("secret:{key}"));
+    }
+    let spec = McpServerSpec { name: short.clone(), command: String::new(), url: url.trim().to_string(), headers, args: vec![], env: Default::default(), when: vec![short.clone(), format!("#{short}")], max_tools: 15 };
+    let ws = engine.cfg.read().unwrap().workspace.clone();
+    let client = crate::mcp::McpClient::start_with(&spec, &ws, engine.offline.load(std::sync::atomic::Ordering::SeqCst)).await.map_err(|e| anyhow::anyhow!("{short} didn't connect: {e}"))?;
+    let tools = client.tools().len();
+    save_spec(engine, &spec, std::sync::Arc::new(client));
+    Ok(json!({"name": short, "tools": tools, "hosted": true}))
+}
+
+fn how_of(p: &Value) -> Option<&'static str> {
+    how(p)
+}
+
+fn save_spec(engine: &Engine, spec: &McpServerSpec, client: std::sync::Arc<crate::mcp::McpClient>) {
+    {
+        let mut c = engine.cfg.write().unwrap();
+        c.mcp.retain(|m| m.name != spec.name);
+        c.mcp.push(spec.clone());
+    }
+    let saved = serde_json::to_value(spec).unwrap_or_default();
+    let name = spec.name.clone();
+    engine.cfg.read().unwrap().persist(|raw| {
+        let mut list: Vec<Value> = raw["mcp"].as_array().cloned().unwrap_or_default();
+        list.retain(|m| m["name"] != name.as_str());
+        list.push(saved.clone());
+        raw["mcp"] = json!(list);
+    });
+    let mut m = engine.mcp.lock().unwrap();
+    m.retain(|c| c.name != spec.name);
+    m.push(client);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,6 +516,13 @@ mod tests {
         assert!(!relevant(&when, "github", "Add a pause menu"));
         assert!(!relevant(&when, "github", "fix the tissue texture"));
         assert!(relevant(&[], "folders", "anything"));
+    }
+
+    #[test]
+    fn short_names() {
+        assert_eq!(short_name("io.github.acme/slack-mcp-server"), "slack");
+        assert_eq!(short_name("com.example/Linear_MCP"), "linear");
+        assert_eq!(short_name("ai.x/weather-tools"), "weather-tools");
     }
 
     #[test]

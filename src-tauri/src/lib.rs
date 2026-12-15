@@ -251,6 +251,10 @@ pub fn run() {
             tauri::async_runtime::block_on(async {
                 engine.start();
                 lobe_core::messages::start(engine.clone());
+                // Editors and `lobe mcp` talk to this app instead of starting their own Lobe.
+                if let Err(e) = lobe_core::server::serve_local(engine.clone()).await {
+                    eprintln!("Lobe couldn't open its local port for editors: {e}");
+                }
             });
             // Forward engine events to the window in small batches. Consecutive
             // tokens from the same step are merged to keep IPC traffic low.

@@ -1,6 +1,10 @@
 # Lobe for VS Code
 
-Drive Lobe from your editor. It talks to `lobe serve` running in the same project.
+Drive Lobe from your editor. It talks to the Lobe app open on the same project folder (or `lobe serve` running in it), so there's one Lobe and one schedule for your GPU.
+
+- **Chat sidebar** (the Lobe icon in the activity bar, or Ctrl+Alt+L): Ask about the project or switch to Do. Each task shows its steps as they go and which of your local models the brain picked for each one, then **Review in editor**, **Show changes**, **Merge** or **Drop it**. A message in Do after a finished task continues it. Type `/` for commands (`/image`, `/music`, `/review` and your own) and `@` for files; start with `@ada` to give the job to a worker. The code selected in the editor goes along unless you untick *Selection*.
+- **Workers** at the bottom of the sidebar: hire one, give it a job, or teach it something to remember.
+- **Fix with Lobe**: the lightbulb on any error or warning offers *Fix with Lobe* (that problem) and *Fix all problems in this file with Lobe*. The problems and the code around them go to Lobe, which fixes them in its copy and runs your tests.
 
 - **Start a task** from the command palette, or right-click a selection: **Do something with the selection** or **Ask about the selection**. The selected code goes along with the task.
 - **Show the run's changes** opens each changed file as a side-by-side diff against your project.
@@ -11,11 +15,11 @@ Drive Lobe from your editor. It talks to `lobe serve` running in the same projec
 
 ## Install
 
-1. In your project, start Lobe: `lobe serve`. It writes `.lobe/serve.json`, which the extension reads to connect.
+1. Open the Lobe app on your project folder, or run `lobe serve` in it. Either writes `.lobe/serve.json`, which the extension reads to connect.
 2. Install the extension, either way:
-   - Copy this folder to your extensions folder as `kennethyork.lobe-0.1.0`
+   - Copy this folder to your extensions folder as `kennethyork.lobe-0.3.0`
      (Windows: `%USERPROFILE%\.vscode\extensions\`, macOS/Linux: `~/.vscode/extensions/`), then restart VS Code.
-   - Or package it: `npx @vscode/vsce package` in this folder, then `code --install-extension lobe-0.1.0.vsix`.
+   - Or package it: `npx @vscode/vsce package` in this folder, then `code --install-extension lobe-0.3.0.vsix`.
 
 If Lobe runs somewhere else (another machine through an SSH tunnel), set `lobe.url` and `lobe.token` in your settings.
 

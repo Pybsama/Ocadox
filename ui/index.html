@@ -429,7 +429,11 @@
       <h3 class="sub-title">Connections</h3>
       <p class="hint">Connect apps you use. Each runs on this computer and talks to the app directly; your models stay local. To keep your models' context small, a connection's tools are offered only when a task is about it (or you write #github, #browser…), and only the ones that fit. Tokens are kept in your user folder, not in lobe.config.json.</p>
       <ul class="agent-list" id="connList"></ul>
-    </section>
+      <h4>Any MCP server</h4>
+      <form id="regForm" class="media-q"><label>Search the MCP Registry <input id="regQ" size="24" placeholder="slack, linear, postgres…" spellcheck="false"></label><button class="btn">Search</button></form>
+      <ul class="agent-list" id="regList" aria-live="polite"></ul>
+      <form id="urlForm" class="media-q"><label>Hosted server <input name="name" size="10" placeholder="name" required spellcheck="false"></label><input name="url" size="26" placeholder="https://…/mcp" required spellcheck="false"><input name="token" size="16" type="password" placeholder="token (if it needs one)" autocomplete="off"><button class="btn">Connect</button></form>
+      <p class="hint">Hosted servers run online, so that app's data goes to the service; your models stay local, and offline mode turns them off.</p>
 
     <section class="imp">
       <h3 class="sub-title">Workers</h3>

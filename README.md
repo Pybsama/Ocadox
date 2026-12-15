@@ -263,7 +263,17 @@ Each one runs on your computer and talks to the app directly; your models stay l
 
 Connections are kept small for local models. A connection's tools are offered only when a task is about it (its words, like "issue" or "pull request" for GitHub, or `#github` anywhere in the task), and a connection with many tools offers only the ones that fit the task best (GitHub: 18 of its tools). Your own MCP servers can do the same with `"when": [...]` and `"max_tools": N` in their config entry.
 
-There's no ready-made Gmail or Discord connection: neither has a maintained local MCP server. You can still add any MCP server yourself under `"mcp"` in `lobe.config.json`.
+**Any server from the MCP Registry.** `lobe connect search slack` (or Search the registry in the app) looks through the official MCP Registry and shows how each server would run here: with npx, uv or Docker on your computer, or hosted. `lobe connect install <name>` sets it up, asking for any keys it needs, and keeps it small for your models in the same way (its tools only when a task is about it, at most 15).
+
+**Hosted servers.** Some apps only offer their MCP server online (GitHub's, Linear's, Stripe's). Lobe can use those too, over Streamable HTTP with a token: install them from the registry, or `lobe connect url <name> <address> --token=<token>`. The app's data goes to that service, but the AI stays on your computer, and offline mode turns hosted servers off. Services that only allow sign-in through a browser (OAuth) aren't supported yet; use a token where the service offers one.
+
+There's no ready-made Gmail or Discord connection: neither has a maintained local MCP server.
+
+### Lobe as an MCP server
+
+Other apps can hand work to Lobe: VS Code's own agent, Claude Desktop, Cursor or another agent. `lobe mcp setup` prints the entry to add. It gives them `lobe_task` (do something, slash commands like `/image` included), `lobe_ask`, `lobe_status`, `lobe_diff`, `lobe_merge`, `lobe_discard` and `lobe_worker`. Tasks run on your local models with the brain choosing as usual, and their changes wait in a copy until `lobe_merge`. If the Lobe app or `lobe serve` is open on the project, `lobe mcp` hands everything to it, so there's one Lobe and one schedule for your GPU; otherwise it runs Lobe itself.
+
+The desktop app now listens on a private local port (in `.lobe/serve.json`), so the VS Code extension and `lobe mcp` work with the app open, without `lobe serve`.
 
 ## The corner chat
 

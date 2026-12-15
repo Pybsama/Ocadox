@@ -168,6 +168,7 @@ async fn real_main() -> Result<()> {
         "message" | "messages" => message(&a).await?,
         "web" => web(&a).await?,
         "connect" | "connections" => connect(&a).await?,
+        "mcp" => mcp(&a).await?,
         "book" => book(&a).await?,
         "copy" => {
             let cfg = load_cfg(&a)?;
@@ -727,6 +728,8 @@ async fn real_main() -> Result<()> {
   lobe message [token <t>|pair]   message your workers from your phone with a Telegram bot of your own
   lobe web read <url> [--question=..]  read a page with your local models; lobe web search \"query\"
   lobe connect [add <name>|remove <name>]  ready-made connections: github, browser, blender, folders, notion
+  lobe connect search <words> | install <name> | url <name> <address>   any MCP server: from the registry, or hosted
+  lobe mcp [setup]                 Lobe as an MCP server (stdio) for VS Code, Claude Desktop or Cursor; setup shows the config
   lobe keep [on|off|a,b]          keep models loaded together so the GPU never swaps (shows the plan; on keeps it)
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
@@ -1533,6 +1536,55 @@ async fn connect(a: &Args) -> Result<()> {
                 println!("{}", color("2", p.note));
             }
         }
+        "search" => {
+            let q = a.pos[1.min(a.pos.len())..].join(" ");
+            let r = lobe_core::connections::search(&engine, &q).await?;
+            let list = r.as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("Nothing in the MCP Registry matches \"{q}\".");
+            }
+            for s in &list {
+                let ways: Vec<String> = s["ways"].as_array().into_iter().flatten().map(|w| format!("{}{}", w["how"].as_str().unwrap_or(""), if w["ready"] == true { "" } else { " (not installed here)" })).collect();
+                println!("{}  {}", color("1", s["name"].as_str().unwrap_or("")), color("2", &ways.join(", ")));
+                println!("    {}", s["description"].as_str().unwrap_or("").chars().take(110).collect::<String>());
+            }
+            if !list.is_empty() {
+                println!("{}", color("2", "Install: lobe connect install <name> [--how=npx|uv|docker|hosted] [--KEY=value ...]"));
+            }
+        }
+        "install" => {
+            let name = a.pos.get(1).cloned().unwrap_or_default();
+            let found = lobe_core::connections::search(&engine, &name).await?;
+            let s = found.as_array().into_iter().flatten().find(|s| s["name"] == name.as_str()).cloned().ok_or_else(|| anyhow::anyhow!("The MCP Registry has no server called {name}. Search with lobe connect search <words>."))?;
+            let ways = s["ways"].as_array().cloned().unwrap_or_default();
+            let how = match a.flags.get("how") {
+                Some(h) => h.clone(),
+                // On this computer first, and only what's installed here.
+                None => ways.iter().find(|w| w["how"] != "hosted" && w["ready"] == true).or_else(|| ways.iter().find(|w| w["how"] == "hosted")).and_then(|w| w["how"].as_str()).unwrap_or("").to_string(),
+            };
+            let way = ways.iter().find(|w| w["how"] == how.as_str()).ok_or_else(|| anyhow::anyhow!("{name} can't run with {how} here."))?;
+            let mut values = serde_json::Map::new();
+            for q in way["ask"].as_array().into_iter().flatten() {
+                let key = q["key"].as_str().unwrap_or("");
+                match a.flags.get(key) {
+                    Some(v) => {
+                        values.insert(key.to_string(), serde_json::json!(v));
+                    }
+                    None if q["default"].is_null() => bail!("{name} asks for {key} ({}). Add --{key}=...", q["label"].as_str().unwrap_or("")),
+                    None => {}
+                }
+            }
+            if how == "hosted" {
+                println!("{}", color("2", "This one is hosted: the app's data goes to that service. Your models stay local."));
+            }
+            let r = lobe_core::connections::install(&engine, &name, &how, &values).await?;
+            println!("Connected {} ({} tools). Agents get them when a task is about it, or when you write #{}.", r["name"].as_str().unwrap_or(""), r["tools"], r["name"].as_str().unwrap_or(""));
+        }
+        "url" => {
+            let (Some(name), Some(url)) = (a.pos.get(1), a.pos.get(2)) else { bail!("Usage: lobe connect url <name> <https://address> [--token=<token>]") };
+            let r = lobe_core::connections::add_url(&engine, name, url, a.flags.get("token").map(String::as_str).unwrap_or("")).await?;
+            println!("Connected {} ({} tools). Its data goes to that service; your models stay local.", r["name"].as_str().unwrap_or(""), r["tools"]);
+        }
         "remove" => {
             let id = a.pos.get(1).cloned().unwrap_or_default();
             lobe_core::connections::remove(&engine, &id)?;
@@ -1541,6 +1593,41 @@ async fn connect(a: &Args) -> Result<()> {
         other => bail!("No `lobe connect {other}`. Try: lobe connect, lobe connect add <name>, lobe connect remove <name>."),
     }
     Ok(())
+}
+
+/// Lobe as an MCP server, so other apps can hand it tasks.
+async fn mcp(a: &Args) -> Result<()> {
+    if a.pos.first().map(String::as_str) == Some("setup") {
+        let exe = std::env::current_exe()?.to_string_lossy().replace('\\', "\\\\");
+        let ws = std::env::current_dir()?.to_string_lossy().replace('\\', "\\\\");
+        println!("Add Lobe to an app that uses MCP servers. The same entry works in most of them:\n");
+        println!("Claude Desktop (claude_desktop_config.json), Cursor (.cursor/mcp.json) and others:");
+        println!("{{\n  \"mcpServers\": {{\n    \"lobe\": {{ \"command\": \"{exe}\", \"args\": [\"mcp\", \"--workspace={ws}\"] }}\n  }}\n}}\n");
+        println!("VS Code (.vscode/mcp.json):");
+        println!("{{\n  \"servers\": {{\n    \"lobe\": {{ \"type\": \"stdio\", \"command\": \"{exe}\", \"args\": [\"mcp\", \"--workspace={ws}\"] }}\n  }}\n}}\n");
+        println!("{}", color("2", "If the Lobe app (or lobe serve) is open on this project, tasks go to it; otherwise lobe mcp runs Lobe itself."));
+        return Ok(());
+    }
+    // stdout is the MCP channel: nothing else may be printed to it.
+    // Apps start this from anywhere: use the project's config when it has one.
+    let mut a = a.clone();
+    if let Some(ws) = a.flags.get("workspace").cloned() {
+        let p = std::path::Path::new(&ws).join("lobe.config.json");
+        if p.is_file() && !a.flags.contains_key("config") {
+            a.flags.insert("config".into(), p.to_string_lossy().into_owned());
+        }
+    }
+    let cfg = load_cfg(&a)?;
+    let state = cfg.state_dir();
+    let backend = match lobe_core::mcp_server::Backend::running(&state).await {
+        Some(b) => b,
+        None => {
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            engine.start();
+            lobe_core::mcp_server::Backend::Local(engine)
+        }
+    };
+    lobe_core::mcp_server::serve_stdio(backend).await
 }
 
 /// Download enabled Ollama models that aren't on disk yet, through Ollama's /api/pull.

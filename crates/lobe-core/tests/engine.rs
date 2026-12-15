@@ -1955,3 +1955,92 @@ async fn making_commands_go_straight_to_quick_work_without_a_plan_or_tests() {
         assert!(list.as_array().unwrap().iter().any(|c| c["name"] == n), "{n}");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_from_the_mcp_registry_and_use_hosted_servers_with_a_token() {
+    // A hosted MCP server: JSON for most replies, server-sent events for the tool list.
+    let auth = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let (mcp_url, seen) = fake_http(std::sync::Arc::new(|_: &str, body: &str| {
+        let m: Value = serde_json::from_str(body).unwrap_or_default();
+        let id = m["id"].clone();
+        match m["method"].as_str().unwrap_or("") {
+            "tools/list" => ("text/event-stream".into(), format!("event: message\ndata: {}\n\n", json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "list_tickets", "description": "List tickets", "inputSchema": {"type": "object"}}]}})).into_bytes()),
+            "tools/call" => ("application/json".into(), json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "3 open tickets"}]}}).to_string().into_bytes()),
+            "initialize" => ("application/json".into(), json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18", "capabilities": {}}}).to_string().into_bytes()),
+            _ => ("application/json".into(), b"{}".to_vec()),
+        }
+    }))
+    .await;
+    let _ = auth;
+    let remote = format!("{mcp_url}/mcp");
+    let reg_remote = remote.clone();
+    let (registry, _) = fake_http(std::sync::Arc::new(move |_: &str, _: &str| {
+        let body = json!({"servers": [{"server": {"name": "com.example/tickets-mcp", "description": "Your tickets", "version": "1.0.0",
+            "packages": [{"registryType": "npm", "identifier": "@example/tickets", "version": "1.0.0", "transport": {"type": "stdio"}, "environmentVariables": [{"name": "TICKETS_KEY", "description": "API key", "isSecret": true, "isRequired": true}]}],
+            "remotes": [{"type": "streamable-http", "url": reg_remote, "headers": [{"name": "Authorization", "description": "Your API key", "isSecret": true, "isRequired": true}]}]}}], "metadata": {"count": 1}});
+        ("application/json".into(), body.to_string().into_bytes())
+    }))
+    .await;
+    let dir = std::env::temp_dir().join(format!("lobe-reg-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("LOBE_SECRETS_FILE", dir.join("secrets.json"));
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"mcp_registry": registry})), true);
+
+    // Search: how each runs here, and what it asks for.
+    let r = e.call("mcpSearch", vec![json!("tickets")]).await.unwrap();
+    assert_eq!(r[0]["short"], "tickets");
+    let ways: Vec<&str> = r[0]["ways"].as_array().unwrap().iter().map(|w| w["how"].as_str().unwrap()).collect();
+    assert_eq!(ways, vec!["npx", "hosted"]);
+    assert_eq!(r[0]["ways"][0]["ask"][0]["key"], "TICKETS_KEY");
+
+    // Hosted: needs its key; then connects with it as a bearer token, kept out of the config.
+    assert!(e.call("mcpInstall", vec![json!("com.example/tickets-mcp"), json!("hosted"), json!({})]).await.unwrap_err().to_string().contains("Authorization"));
+    let r = e.call("mcpInstall", vec![json!("com.example/tickets-mcp"), json!("hosted"), json!({"Authorization": "abc123"})]).await.unwrap();
+    assert_eq!((r["name"].as_str(), r["tools"].as_u64()), (Some("tickets"), Some(1)));
+    let reqs = seen.lock().unwrap().join("\n");
+    assert!(reqs.contains("initialize") && reqs.contains("tools/list"), "{reqs}");
+    let cfg = std::fs::read_to_string(std::path::Path::new(&ws).join("lobe.config.json")).unwrap_or_default();
+    assert!(!cfg.contains("abc123"));
+    assert!(std::fs::read_to_string(dir.join("secrets.json")).unwrap().contains("Bearer abc123"));
+    let c = e.mcp_clients().into_iter().find(|c| c.name == "tickets").unwrap();
+    assert!(c.hosted);
+    assert_eq!(c.call("list_tickets", &serde_json::Map::new()).await.unwrap(), "3 open tickets");
+    // Its tools only when a task is about it.
+    let names = |t: &str| lobe_core::tools::specs(&e.mcp_clients(), t).into_iter().filter(|s| s.name.starts_with("tickets.")).count();
+    assert_eq!((names("add a pause menu"), names("triage the tickets"), names("#tickets go")), (0, 1, 1));
+
+    // Any hosted server by its address.
+    let r = e.call("connectionUrl", vec![json!("Support desk"), json!(remote), json!("tok")]).await.unwrap();
+    assert_eq!(r["name"], "support-desk");
+    // Offline mode refuses hosted servers.
+    e.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(e.call("connectionUrl", vec![json!("again"), json!(format!("{}/x", "https://example.com")), json!("")]).await.is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn other_apps_can_hand_lobe_tasks_over_mcp() {
+    use lobe_core::mcp_server::{handle, Backend};
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto", "worktrees": true}})), true);
+    e.start();
+    let b = Backend::Local(e.clone());
+    let init = handle(&b, &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})).await.unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "lobe");
+    assert!(handle(&b, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.is_none());
+    let list = handle(&b, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await.unwrap();
+    assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "lobe_task"));
+    let call = |id: u64, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let r = handle(&b, &call(3, "lobe_task", json!({"task": "add a greeting module", "wait_seconds": 120}))).await.unwrap();
+    let text = r["result"]["content"][0]["text"].as_str().unwrap().to_string();
+    assert!(text.contains("is done") && text.contains("lobe_merge"), "{text}");
+    let id = text.split_whitespace().nth(1).unwrap().trim_end_matches(':').to_string();
+    let d = handle(&b, &call(4, "lobe_diff", json!({"id": id}))).await.unwrap();
+    assert!(d["result"]["content"][0]["text"].as_str().unwrap().contains("diff --git"));
+    let m = handle(&b, &call(5, "lobe_merge", json!({"id": id}))).await.unwrap();
+    assert_eq!(m["result"]["content"][0]["text"], "Merged into the project.");
+    let bad = handle(&b, &call(6, "lobe_nope", json!({}))).await.unwrap();
+    assert_eq!(bad["result"]["isError"], true);
+}

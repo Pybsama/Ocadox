@@ -54,6 +54,11 @@ async fn work_inner(engine: &Engine, run: &Arc<Run>, step: &Step, transcript: &m
     if !run.agent.as_deref().is_some_and(|a| crate::workers::is_worker(engine, a)) {
         specs.retain(|s| s.name != "remember" && s.name != "desk");
     }
+    // Offline: no hosted connections.
+    if engine.offline.load(std::sync::atomic::Ordering::SeqCst) {
+        let hosted: Vec<String> = mcp.iter().filter(|c| c.hosted).map(|c| format!("{}.", c.name)).collect();
+        specs.retain(|s| !hosted.iter().any(|h| s.name.starts_with(h.as_str())));
+    }
     if !crate::web::available(engine) {
         specs.retain(|s| s.name != "web_read" && s.name != "web_search");
     }

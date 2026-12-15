@@ -25,7 +25,7 @@ pub type Availability = Arc<RwLock<HashMap<String, String>>>;
 
 /// Names of API methods the UI may call.
 pub const API: &[&str] = &[
-    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "connections", "connectionAdd", "connectionRemove", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
+    "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "runInfo", "mcpSearch", "mcpInstall", "connectionUrl", "connections", "connectionAdd", "connectionRemove", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
     "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
@@ -205,11 +205,12 @@ impl Engine {
             let c = self.cfg.read().unwrap();
             (c.mcp.clone(), c.workspace.clone())
         };
+        let offline = self.offline.load(std::sync::atomic::Ordering::SeqCst);
         for spec in specs {
             let me = self.clone();
             let ws = ws.clone();
             tokio::spawn(async move {
-                match McpClient::start(&spec, &ws).await {
+                match McpClient::start_with(&spec, &ws, offline).await {
                     Ok(c) => {
                         me.bus.log("info", format!("MCP server {}: {} tools.", c.name, c.tools().len()));
                         me.mcp.lock().unwrap().push(Arc::new(c));
@@ -551,6 +552,28 @@ impl Engine {
                 let secrets = args.get(1).and_then(Value::as_object).cloned().unwrap_or_default();
                 crate::connections::add(self, &s(0), &secrets).await
             }
+            // runInfo(id): where a task is; with no id, the latest ones.
+            "runInfo" => {
+                let runs = self.runs.lock().unwrap().clone();
+                if s(0).is_empty() {
+                    return Ok(json!(runs.iter().rev().take(10).map(|r| json!({"id": r.id, "state": r.state(), "task": r.task.lines().next().unwrap_or(""), "mode": r.mode, "agent": r.agent, "active": r.active()})).collect::<Vec<_>>()));
+                }
+                let r = runs.iter().rev().find(|r| r.id.starts_with(&s(0))).cloned().ok_or_else(|| anyhow!("There's no task {}.", s(0)))?;
+                let diff = if r.mode == "build" && !r.active() { r.sandbox.diff().await } else { String::new() };
+                let files = diff.lines().filter(|l| l.starts_with("diff --git ")).count();
+                let added = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).count();
+                let removed = diff.lines().filter(|l| l.starts_with('-') && !l.starts_with("---")).count();
+                let answer = r.answer.lock().unwrap().clone();
+                let error = r.error.lock().unwrap().clone();
+                Ok(json!({"id": r.id, "state": r.state(), "task": r.task, "mode": r.mode, "agent": r.agent, "active": r.active(), "answer": answer, "error": error, "files": files, "added": added, "removed": removed}))
+            }
+            "mcpSearch" => crate::connections::search(self, &s(0)).await,
+            // mcpInstall(registry name, "npx"|"uv"|"docker"|"hosted", {answers})
+            "mcpInstall" => {
+                let values = args.get(2).and_then(Value::as_object).cloned().unwrap_or_default();
+                crate::connections::install(self, &s(0), &s(1), &values).await
+            }
+            "connectionUrl" => crate::connections::add_url(self, &s(0), &s(1), &s(2)).await,
             "connectionRemove" => {
                 crate::connections::remove(self, &s(0))?;
                 Ok(json!({"removed": s(0)}))

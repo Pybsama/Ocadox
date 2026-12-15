@@ -1230,7 +1230,7 @@
       <div class="hint">${esc(p.note)}</div>
       ${p.added ? '<button class="btn" type="button" data-conn-remove>Disconnect</button>'
         : p.ready ? `<form class="media-q" data-conn-form>${p.secrets.map(s => `<label>${esc(s.label)} <input name="${esc(s.key)}" size="24" ${s.key === 'FOLDERS' ? '' : 'type="password"'} autocomplete="off" spellcheck="false" required placeholder="${esc(s.where)}"></label>`).join('')}<button class="btn">Connect</button></form>` : ''}</li>`).join('')
-      + r.others.map(o => `<li><b>${esc(o.name)}</b><span class="hint"> Your own MCP server${o.tools != null ? `, ${o.tools} tools` : ''}.</span></li>`).join('');
+      + r.others.map(o => `<li data-conn="${esc(o.name)}"><b>${esc(o.name)}</b><span class="hint"> ${o.hosted ? 'Hosted' : 'MCP server'}${o.tools != null ? `, ${o.tools} tools` : ', not running'}.</span> <button class="btn" type="button" data-conn-remove>Disconnect</button></li>`).join('');
   }
 
   async function loadMessages() {
@@ -1714,6 +1714,32 @@
   for (const [id, kind] of [['mediaImageQ', 'image'], ['mediaVideoQ', 'video']]) {
     $(id).addEventListener('change', () => tryApi('mediaQuality', kind, $(id).value));
   }
+  $('regForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const q = $('regQ').value.trim();
+    if (!q) return;
+    $('regList').innerHTML = '<li class="hint">Searching…</li>';
+    const r = await tryApi('mcpSearch', q);
+    if (!r) { $('regList').innerHTML = ''; return; }
+    $('regList').innerHTML = r.length ? r.map(s => `<li data-reg="${esc(s.name)}"><b>${esc(s.short)}</b> ${esc(s.description || '')}<div class="hint">${esc(s.name)}</div>
+      ${s.ways.map(w => `<form class="media-q" data-way="${esc(w.how)}">${w.ask.map(q => `<label>${esc(q.key)} <input name="${esc(q.key)}" size="18" ${q.secret ? 'type="password"' : ''} autocomplete="off" spellcheck="false" placeholder="${esc(String(q.label).slice(0, 60))}" ${q.default == null ? 'required' : ''}></label>`).join('')}<button class="btn" ${w.ready ? '' : 'disabled'}>${w.how === 'hosted' ? 'Connect hosted' : `Install with ${esc(w.how)}`}</button>${w.ready ? '' : `<span class="hint"> ${esc(w.how)} isn't installed here</span>`}</form>`).join('')}</li>`).join('') : '<li class="hint">Nothing matches.</li>';
+  });
+  $('regList').addEventListener('submit', async ev => {
+    const f = ev.target.closest('[data-way]');
+    if (!f) return;
+    ev.preventDefault();
+    const name = f.closest('[data-reg]').dataset.reg;
+    const b = f.querySelector('button'); b.disabled = true; b.textContent = 'Connecting…';
+    const r = await tryApi('mcpInstall', name, f.dataset.way, Object.fromEntries(new FormData(f).entries()));
+    b.disabled = false; b.textContent = 'Done';
+    if (r) { toast(`Connected ${r.name}, ${r.tools} tools.`); loadConnections(); }
+  });
+  $('urlForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const d = Object.fromEntries(new FormData(ev.target).entries());
+    const r = await tryApi('connectionUrl', d.name, d.url, d.token);
+    if (r) { toast(`Connected ${r.name}, ${r.tools} tools.`); ev.target.reset(); loadConnections(); }
+  });
   $('connList').addEventListener('submit', async ev => {
     const f = ev.target.closest('[data-conn-form]');
     if (!f) return;

@@ -46,6 +46,7 @@ pub mod media;
 pub mod localbench;
 pub mod look;
 pub mod mcp;
+pub mod mcp_server;
 pub mod net;
 pub mod nightshift;
 pub mod orchestrator;
