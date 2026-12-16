@@ -567,7 +567,23 @@ body.ade #termClose, body.ade #termNewShell, body.ade #termNewChat, body.ade #vi
 .ade-classic { margin-top: auto; align-self: flex-start; padding-left: 0; }
 @media (max-width: 760px) { .ade-side { width: 180px; } body.ade .term { left: 180px; } }
 
-.rent-help { margin: var(--s3) 0; }
-.rent-help summary { cursor: pointer; }
-.rent-help .cmd { white-space: pre-wrap; word-break: break-all; background: #0f1838; padding: var(--s2); border: 1px solid var(--rule); font-size: var(--t-xs); }
+.vps-box { margin: var(--s3) 0; }
+.vps-box > summary { cursor: pointer; font-weight: 500; }
+.vps-box .cmd, .vps-log { white-space: pre-wrap; word-break: break-all; background: #0f1838; padding: var(--s2); border: 1px solid var(--rule); font-size: var(--t-xs); }
 .machine-list .speed { margin-top: var(--s2); max-width: 280px; }
+
+.vps-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s2); align-items: end; }
+.vps-list { list-style: none; margin: var(--s3) 0; padding: 0; display: grid; gap: var(--s3); }
+.vps-card { border: 1px solid var(--rule); padding: var(--s3); display: grid; gap: var(--s2); }
+.vps-card h4 { margin: 0; font-size: var(--t-m); }
+.vps-card .row { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.vps-card .state { color: var(--bone-dim); font-size: var(--t-s); }
+.vps-card .ok { color: #6fd39a; } .vps-card .bad { color: #ffb27a; }
+.vps-log { max-height: 260px; overflow: auto; margin: 0; white-space: pre-wrap; }
+.vps-log a { color: var(--hot-1); }
+.vps-svc { display: grid; grid-template-columns: 1fr auto auto; gap: var(--s1) var(--s2); align-items: center; font-size: var(--t-s); }
+.vps-models { font-size: var(--t-s); display: grid; gap: 2px; }
+.vps-dialog { max-width: 560px; width: 92vw; background: var(--panel); color: var(--bone); border: 1px solid var(--rule-strong); padding: 0; }
+.vps-dialog-in { padding: var(--s4); display: grid; gap: var(--s3); }
+.vps-dialog fieldset { border: 1px solid var(--rule); display: grid; gap: var(--s2); }
+.vps-dialog-actions { display: flex; justify-content: flex-end; gap: var(--s2); }

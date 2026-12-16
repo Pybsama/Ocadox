@@ -692,6 +692,7 @@ async fn real_main() -> Result<()> {
                 print!("{}", lobe_core::docs::search(&cfg.workspace, &cfg.state_dir(), a.flags.get("package").map(String::as_str).unwrap_or(""), &a.pos.join(" ")));
             }
         }
+        "vps" => vps_cmd(&a).await?,
         "machines" => {
             // Other computers' GPUs, yours or rented: list, add, remove, speed,
             // and whether this computer runs models too.
@@ -850,6 +851,13 @@ async fn real_main() -> Result<()> {
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
   lobe docs [query] [--package=x]  your locked packages, or search their real APIs offline
+  lobe vps add root@<address>     a VPS or rented GPU server (over SSH; lobe vps key shows Lobe's key)
+  lobe vps setup [id] [--server]  set it up: driver, Tailscale, Ollama/ollama37, models; --server runs Lobe there all the time
+             [--servers='ollama llamacpp vllm'] [--models=...] [--llamacpp=owner/repo/file.gguf] [--repo=URL]
+  lobe vps status|logs [id]       its GPU, services and models; a service's log
+  lobe vps pull-model|remove-model [id] <model>   qwen3:14b, or owner/repo/file.gguf for llama.cpp
+  lobe vps restart [id] <service> | update [id] | reboot [id]
+  lobe vps push|pull [id]         send this project and what the brain learned to its Lobe, or bring them back
   lobe machines [list]            your other machines' GPUs (yours or rented)
   lobe machines add <addr> <tok>  add one (from `lobe node` on it)
   lobe machines run elsewhere     run models only on your VPS / rented GPUs (keep this GPU free)
@@ -1899,4 +1907,131 @@ fn tailscale_or(flag: Option<&String>) -> anyhow::Result<Option<String>> {
         }
     })
     .transpose()
+}
+
+/// `lobe vps ...`: set up and manage a VPS or rented GPU server over SSH.
+async fn vps_cmd(a: &Args) -> anyhow::Result<()> {
+    use lobe_core::vps;
+    use serde_json::json;
+    let arg = |i: usize| a.pos.get(i).cloned().unwrap_or_default();
+    let flag = |k: &str| a.flags.get(k).cloned().unwrap_or_default();
+    let need_id = || -> anyhow::Result<String> {
+        let id = arg(1);
+        if !id.is_empty() {
+            return Ok(id);
+        }
+        let all = vps::list();
+        match all.len() {
+            1 => Ok(all[0].id.clone()),
+            0 => anyhow::bail!("There's no server yet. Add one: lobe vps add root@203.0.113.5"),
+            _ => anyhow::bail!("Which server? {}", all.iter().map(|v| v.id.as_str()).collect::<Vec<_>>().join(", ")),
+        }
+    };
+    // Commands that need Lobe's engine (setup adds a machine; push and pull use the project).
+    let engine = || -> anyhow::Result<std::sync::Arc<Engine>> { Ok(Engine::new(load_cfg(a)?, false)) };
+    match a.pos.first().map(String::as_str).unwrap_or("list") {
+        "list" => {
+            let all = vps::list();
+            if all.is_empty() {
+                println!("No servers yet. Add one: lobe vps add root@203.0.113.5   (then lobe vps setup)");
+            }
+            for v in all {
+                println!("{:<16} {}@{}:{}  {}{}", v.id, v.user, v.host, v.port, if v.node.is_empty() { color("33", "not set up") } else { format!("tailscale {}", v.tailscale) }, if v.lobe.is_empty() { String::new() } else { format!("  Lobe all the time: {}", v.lobe) });
+            }
+        }
+        "key" => {
+            let k = vps::key().await?;
+            println!("Lobe's SSH key. Add this line to ~/.ssh/authorized_keys on your server (or its panel's SSH keys page):\n\n{}", k["public"].as_str().unwrap_or(""));
+        }
+        "add" => {
+            let port = flag("port").parse().unwrap_or(22);
+            let v = vps::add(&arg(1), &flag("user"), port, &flag("key"), &flag("name"))?;
+            let k = vps::key().await?;
+            println!("Added {} ({}@{}). Checking the login…", v.id, v.user, v.host);
+            match vps::check(&v).await {
+                Ok(c) if c["can_admin"] == true => println!("{} {} · GPU: {}", color("32", "✓ Logged in."), c["os"].as_str().unwrap_or(""), c["gpu"].as_str().filter(|g| !g.is_empty()).unwrap_or("none found yet")),
+                Ok(_) => println!("{}", color("33", "Logged in, but not as root and without passwordless sudo. Log in as root, or give the user passwordless sudo.")),
+                Err(e) => println!("{} {e}\n\nLobe's public key, for the server's ~/.ssh/authorized_keys:\n{}", color("33", "!"), k["public"].as_str().unwrap_or("")),
+            }
+            println!("\nNext: lobe vps setup {}   (add --server to run Lobe there all the time)", v.id);
+        }
+        "remove" => {
+            vps::remove(&need_id()?)?;
+            println!("Removed it from Lobe's list (the server itself is unchanged; remove its machine with lobe machines remove).");
+        }
+        "check" => println!("{}", serde_json::to_string_pretty(&vps::check(&vps::get(&need_id()?)?).await?)?),
+        "setup" => {
+            let id = need_id()?;
+            let e = engine()?;
+            let opts = vps::SetupOpts {
+                server: a.flags.contains_key("server"),
+                repo: flag("repo"),
+                models: a.flags.get("models").cloned(),
+                servers: flag("servers"),
+                llamacpp_models: flag("llamacpp"),
+                vllm_model: flag("vllm"),
+                images: a.flags.contains_key("no-images").then_some(false),
+                ts_authkey: flag("ts-authkey"),
+            };
+            let mut rx = e.bus.subscribe();
+            vps::setup(e.clone(), &id, opts)?;
+            loop {
+                let Ok(ev) = rx.recv().await else { break };
+                if ev["type"] != "vps" || ev["id"] != id.as_str() {
+                    continue;
+                }
+                if let Some(l) = ev["line"].as_str() {
+                    println!("  {l}");
+                    if let Some(link) = ev["link"].as_str() {
+                        println!("  {}", color("1", &format!("→ Open this to sign the server in to Tailscale: {link}")));
+                    }
+                }
+                match ev["state"].as_str() {
+                    Some("done") => {
+                        println!("\n{}", color("32", ev["detail"].as_str().unwrap_or("Done.")));
+                        break;
+                    }
+                    Some("failed") => anyhow::bail!("{}", ev["detail"].as_str().unwrap_or("The setup failed.")),
+                    Some(_) => println!("{}", color("1", ev["detail"].as_str().unwrap_or(""))),
+                    None => {}
+                }
+            }
+        }
+        "status" => {
+            let s = vps::status(&vps::get(&need_id()?)?).await?;
+            println!("{}  ({})", color("1", s["id"].as_str().unwrap_or("")), s["host"].as_str().unwrap_or(""));
+            println!("  GPU:      {}", s["gpu"].as_str().filter(|g| !g.is_empty()).unwrap_or("not found"));
+            println!("  Disk:     {}", s["disk"].as_str().unwrap_or(""));
+            println!("  Tailscale {}   Lobe {}", s["ts"].as_str().unwrap_or("-"), s["lobe_version"].as_str().filter(|x| !x.is_empty()).unwrap_or("not installed"));
+            for (k, v) in s["services"].as_object().into_iter().flatten() {
+                let st = v.as_str().unwrap_or("");
+                println!("  {:<16} {}", k, if st == "active" || st == "running" { color("32", st) } else { color("33", st) });
+            }
+            for m in s["models"].as_array().into_iter().flatten() {
+                println!("  model  {:<9} {:<36} {}", m["server"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["size"].as_str().unwrap_or(""));
+            }
+        }
+        "pull-model" | "remove-model" => {
+            let id = need_id()?;
+            let e = engine()?;
+            let action = if a.pos[0] == "pull-model" { "pull" } else { "remove" };
+            vps::model(&e, &vps::get(&id)?, action, &arg(2)).await?;
+            println!("Done. lobe vps status {id} shows its models.");
+        }
+        "restart" => println!("{}", vps::service(&vps::get(&need_id()?)?, "restart", &arg(2)).await?),
+        "update" => println!("{}", vps::service(&vps::get(&need_id()?)?, "update", "").await?),
+        "reboot" => println!("{}", vps::service(&vps::get(&need_id()?)?, "reboot", "").await?),
+        "logs" => print!("{}", vps::logs(&vps::get(&need_id()?)?, if arg(2).is_empty() { "lobe-node" } else { a.pos[2].as_str() }).await?),
+        "push" => {
+            let e = engine()?;
+            println!("{}", vps::push(&e, &vps::get(&need_id()?)?).await?["message"].as_str().unwrap_or("Pushed."));
+        }
+        "pull" => {
+            let e = engine()?;
+            println!("{}", vps::pull(&e, &vps::get(&need_id()?)?).await?["message"].as_str().unwrap_or("Pulled."));
+        }
+        other => anyhow::bail!("lobe vps has no `{other}`. Try: list, key, add, setup, status, pull-model, remove-model, restart, update, reboot, logs, push, pull, remove"),
+    }
+    let _ = json!(null);
+    Ok(())
 }

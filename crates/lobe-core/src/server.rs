@@ -228,8 +228,8 @@ async fn api(State(s): State<AppState>, axum::extract::ConnectInfo(peer): axum::
         return (StatusCode::NOT_FOUND, Json(json!({"ok": false, "error": format!("Unknown API method {method}")}))).into_response();
     }
     // The terminal runs anything you type, so only on this computer, not from a phone.
-    if method.starts_with("term") && !peer.ip().is_loopback() {
-        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "The terminal only works on the computer Lobe runs on."}))).into_response();
+    if (method.starts_with("term") || method.starts_with("vps")) && !peer.ip().is_loopback() {
+        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "The terminal and VPS setup only work on the computer Lobe runs on."}))).into_response();
     }
     let args = body.map(|Json(a)| a).unwrap_or_default();
     match s.engine.call(&method, args).await {
@@ -266,6 +266,28 @@ async fn find_ollama(http: &reqwest::Client, given: Option<&str>) -> (Option<Str
     (None, None)
 }
 
+/// Other model servers on this machine (set up by gpu-node.sh): llama-swap
+/// (llama.cpp models) on 8080 and vLLM on 8000, both speaking OpenAI's API.
+/// Looked for on 127.0.0.1 and the Tailscale address.
+async fn find_other_servers(http: &reqwest::Client) -> Vec<Value> {
+    let mut hosts = vec!["127.0.0.1".to_string()];
+    if let Some(ts) = tailscale_ip() {
+        hosts.push(ts.to_string());
+    }
+    let mut out = vec![];
+    for (kind, port) in [("swap", 8080u16), ("openai", 8000u16)] {
+        for h in &hosts {
+            let url = format!("http://{h}:{port}");
+            let Ok(r) = http.get(format!("{url}/v1/models")).send().await else { continue };
+            let Ok(v) = r.json::<Value>().await else { continue };
+            let models: Vec<Value> = v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(|s| json!(s))).collect();
+            out.push(json!({"kind": kind, "url": url, "port": port, "models": models}));
+            break;
+        }
+    }
+    out
+}
+
 /// `lobe node`: run on another computer so your main Lobe can see its GPU.
 pub async fn node(port: u16, token_file: std::path::PathBuf, opts: NodeOpts) -> Result<()> {
     let token = match std::fs::read_to_string(&token_file).ok().map(|t| t.trim().to_string()).filter(|t| t.len() >= 32) {
@@ -292,7 +314,8 @@ pub async fn node(port: u16, token_file: std::path::PathBuf, opts: NodeOpts) -> 
                 let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(2)).build().unwrap_or_default();
                 let (ollama_url, tags) = find_ollama(&http, ollama.as_deref()).await;
                 let models: Vec<Value> = tags.as_ref().and_then(|t| t["models"].as_array()).into_iter().flatten().filter_map(|m| m["name"].as_str().map(|s| json!(s))).collect();
-                Json(json!({"hostname": hostname, "hw": monitor.last(), "ollama_up": tags.is_some(), "ollama_url": ollama_url, "ollama_models": models})).into_response()
+                let servers = find_other_servers(&http).await;
+                Json(json!({"hostname": hostname, "hw": monitor.last(), "ollama_up": tags.is_some(), "ollama_url": ollama_url, "ollama_models": models, "servers": servers})).into_response()
             }
         }),
     );

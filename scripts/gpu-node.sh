@@ -22,6 +22,13 @@
 #   TS_AUTHKEY=tskey-...   sign in to Tailscale without a browser (needed in a pod)
 #   MODELS="a b"           models to pull (default: picked for the GPU; "" pulls none)
 #   NODE_PORT=7880         the node's port
+#   SERVERS="ollama"       model servers to run: ollama (ollama37 on a K80),
+#                          llamacpp (llama.cpp; built for the K80 there, with
+#                          llama-swap switching between its models), vllm
+#                          (newer GPUs only). Several: SERVERS="ollama llamacpp"
+#   LLAMACPP_MODELS="owner/repo/file.gguf ..."   GGUF files from Hugging Face
+#                          for llama.cpp (default: one that fits the GPU)
+#   VLLM_MODEL=Qwen/Qwen3-14B-AWQ   the model vLLM serves
 #
 # Lobe itself on the server, all the time (SERVER=1): so it keeps working
 # with your PC off. Your projects live on the server then (sync through git);
@@ -77,6 +84,7 @@ if ! nvidia-smi -L >/dev/null 2>&1; then
     fail "Install the NVIDIA driver for ${PRETTY_NAME:-this system} yourself (470 for a K80), reboot, and run this again."
   fi
   say "The driver is in. Reboot now (reboot), then run this script again to finish."
+  echo "LOBE-REBOOT"
   exit 0
 fi
 nvidia-smi -L | grep -qi "K80" && IS_K80=yes
@@ -126,9 +134,11 @@ $2
 EOF
 }
 
-# 3. Ollama (ollama37 for a K80) --------------------------------------------
-if [ "$IS_K80" = yes ]; then
-  [ "$KIND" = server ] || fail "A K80 needs ollama37 in Docker, which a pod can't run. Use a VPS for a K80."
+# Docker with NVIDIA's container toolkit (ollama37, llama.cpp, vLLM run in it).
+DOCKER_READY=no
+docker_gpu() {
+  [ "$DOCKER_READY" = yes ] && return 0
+  [ "$KIND" = server ] || fail "This needs Docker, which a pod can't run. Use a VPS, or SERVERS=ollama."
   if ! need docker; then say "Installing Docker"; apt_install docker.io; fi
   if ! need nvidia-ctk; then
     say "Installing NVIDIA's container toolkit"
@@ -140,10 +150,44 @@ if [ "$IS_K80" = yes ]; then
     apt_install nvidia-container-toolkit
     nvidia-ctk runtime configure --runtime=docker
   fi
-  # Docker starts after Tailscale has its address, so the port can bind to it.
+  # Docker starts after Tailscale has its address, so ports can bind to it.
   after_tailscale /etc/systemd/system/docker.service.d/lobe-after-tailscale.conf ""
   systemctl daemon-reload
   systemctl restart docker
+  DOCKER_READY=yes
+}
+
+# A K80 build of a ggml program (llama.cpp, stable-diffusion.cpp): CUDA 11.4,
+# architecture 37, in ollama37's build image, with its CUDA libraries beside
+# it and a wrapper that finds them. $1: repo URL, $2: program, $3: folder.
+build_k80() {
+  repo="$1"; prog="$2"; out="$3"
+  [ -x "$out/$prog-k80" ] && return 0
+  docker_gpu
+  say "Building $prog for the K80 (this takes a while)"
+  mkdir -p "$out"
+  docker run --rm -v "$out:/out" -e REPO="$repo" -e PROG="$prog" dogkeeper886/ollama37-builder:latest bash -lc '
+    set -e
+    command -v git >/dev/null || { (dnf -y install git || yum -y install git || (apt-get update && apt-get install -y git)) >/dev/null; }
+    git clone --recursive --depth 1 "$REPO" /src
+    cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF
+    cmake --build /b -j"$(nproc)"
+    bin=$(ls /b/bin/$PROG /b/bin/${PROG%-cli} 2>/dev/null | head -1)
+    cp "$bin" /out/$PROG
+    for lib in $(ldd /out/$PROG | awk "/cublas|cudart|libggml|libllama|libmtmd/ {print \$3}"); do cp -L "$lib" /out/; done
+  ' || { echo "Couldn't build $prog for the K80."; return 1; }
+  printf '#!/bin/sh\nLD_LIBRARY_PATH=%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} exec %s/%s "$@"\n' "$out" "$out" "$prog" > "$out/$prog-k80"
+  chmod +x "$out/$prog-k80"
+}
+
+SERVERS="${SERVERS:-ollama}"
+has_server() { case " $SERVERS " in *" $1 "*) return 0;; esac; return 1; }
+
+# 3. Ollama (ollama37 for a K80) --------------------------------------------
+if has_server ollama; then
+if [ "$IS_K80" = yes ]; then
+  [ "$KIND" = server ] || fail "A K80 needs ollama37 in Docker, which a pod can't run. Use a VPS for a K80."
+  docker_gpu
   say "Starting ollama37 (Ollama for the K80) on $LISTEN:11434 only"
   docker pull dogkeeper886/ollama37:latest
   docker rm -f ollama37 >/dev/null 2>&1 || true
@@ -173,6 +217,7 @@ else
 fi
 for i in $(seq 1 30); do curl -fs "http://$LISTEN:11434/api/tags" >/dev/null && break; sleep 2; done
 curl -fs "http://$LISTEN:11434/api/tags" >/dev/null || fail "Ollama didn't start on $LISTEN:11434. Check: docker logs ollama37, journalctl -u ollama, or /var/log/ollama.log"
+fi
 
 # 4. Models that fit -----------------------------------------------------------
 if [ -z "${MODELS+set}" ]; then
@@ -184,10 +229,84 @@ if [ -z "${MODELS+set}" ]; then
   else MODELS="qwen3.5:9b qwen3:8b"
   fi
 fi
-for m in $MODELS; do
-  say "Pulling $m (this can take a while)"
-  $PULL "$m" || echo "Couldn't pull $m; carrying on."
-done
+if has_server ollama; then
+  for m in $MODELS; do
+    say "Pulling $m (this can take a while)"
+    $PULL "$m" || echo "Couldn't pull $m; carrying on."
+  done
+fi
+
+# 4b. llama.cpp, with llama-swap switching between its models -----------------
+if has_server llamacpp; then
+  [ "$KIND" = server ] || fail "llama.cpp here needs Docker or a build, which a pod can't do. Use SERVERS=ollama in a pod."
+  if [ -z "${LLAMACPP_MODELS:-}" ]; then
+    if [ "$VRAM_MB" -ge 22000 ] && [ "$IS_K80" != yes ]; then LLAMACPP_MODELS="unsloth/Qwen3-32B-GGUF/Qwen3-32B-Q4_K_M.gguf"
+    else LLAMACPP_MODELS="unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf"
+    fi
+  fi
+  MODEL_DIR=/var/lib/lobe-models
+  mkdir -p "$MODEL_DIR" /etc/lobe
+  if [ "$IS_K80" = yes ]; then
+    build_k80 https://github.com/ggml-org/llama.cpp llama-server /opt/lobe-llama-k80 || fail "llama.cpp didn't build for the K80. SERVERS=ollama still works."
+  else
+    docker_gpu
+    docker pull ghcr.io/ggml-org/llama.cpp:server-cuda
+  fi
+  if ! need llama-swap; then
+    say "Installing llama-swap"
+    url="$(curl -fsSL https://api.github.com/repos/mostlygeek/llama-swap/releases/latest | grep -o 'https://[^"]*linux_amd64\.tar\.gz' | head -1)"
+    [ -n "$url" ] || fail "Couldn't find llama-swap's download."
+    curl -fsSL "$url" | tar -xz -C /usr/local/bin llama-swap
+  fi
+  echo "models:" > /etc/lobe/llama-swap.yaml
+  : > /etc/lobe/gguf-sources
+  for spec in $LLAMACPP_MODELS; do
+    grep -qx "$spec" /etc/lobe/gguf-sources || echo "$spec" >> /etc/lobe/gguf-sources
+    file="$(basename "$spec")"; repo="$(dirname "$spec")"; name="${file%.gguf}"
+    if [ ! -s "$MODEL_DIR/$file" ]; then
+      say "Downloading $file (this can take a while)"
+      curl -fL --retry 3 -o "$MODEL_DIR/$file.part" "https://huggingface.co/$repo/resolve/main/$file" && mv "$MODEL_DIR/$file.part" "$MODEL_DIR/$file" || { echo "Couldn't download $spec; skipping it."; continue; }
+    fi
+    if [ "$IS_K80" = yes ]; then
+      cmd="/opt/lobe-llama-k80/llama-server-k80 --host 127.0.0.1 --port \${PORT} -m $MODEL_DIR/$file -ngl 99 -c 16384 --jinja"
+      stop=""
+    else
+      cmd="docker run --rm --gpus all --name lobe-llama-\${PORT} -p 127.0.0.1:\${PORT}:\${PORT} -v $MODEL_DIR:/models ghcr.io/ggml-org/llama.cpp:server-cuda --host 0.0.0.0 --port \${PORT} -m /models/$file -ngl 99 -c 16384 --jinja"
+      stop="docker stop lobe-llama-\${PORT}"
+    fi
+    { echo "  \"$name\":"; echo "    cmd: $cmd"; [ -n "$stop" ] && echo "    cmdStop: $stop"; echo "    ttl: 900"; } >> /etc/lobe/llama-swap.yaml
+  done
+  cat > /etc/systemd/system/lobe-llama-swap.service <<EOF
+[Unit]
+Description=llama-swap (llama.cpp models for Lobe, over Tailscale)
+After=network-online.target tailscaled.service docker.service
+Wants=tailscaled.service
+[Service]
+ExecStartPre=/bin/sh -c 'for i in \$(seq 1 60); do tailscale ip -4 >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
+ExecStart=/usr/local/bin/llama-swap --config /etc/lobe/llama-swap.yaml --listen $LISTEN:8080
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable lobe-llama-swap >/dev/null
+  systemctl restart lobe-llama-swap
+  echo "llama.cpp models (through llama-swap) on $LISTEN:8080"
+fi
+
+# 4c. vLLM (newer GPUs) ---------------------------------------------------------
+if has_server vllm; then
+  [ "$IS_K80" != yes ] || fail "vLLM needs a newer GPU than a K80 (compute capability 7.0 or more). Use SERVERS=\"ollama llamacpp\" there."
+  docker_gpu
+  if [ -z "${VLLM_MODEL:-}" ]; then
+    if [ "$VRAM_MB" -ge 40000 ]; then VLLM_MODEL="Qwen/Qwen3-32B-AWQ"; else VLLM_MODEL="Qwen/Qwen3-14B-AWQ"; fi
+  fi
+  say "Starting vLLM with $VLLM_MODEL on $LISTEN:8000 (it downloads the model first)"
+  docker rm -f lobe-vllm >/dev/null 2>&1 || true
+  docker run -d --name lobe-vllm --restart unless-stopped --gpus all --ipc=host \
+    -p "$LISTEN:8000:8000" -v vllm-cache:/root/.cache/huggingface \
+    vllm/vllm-openai:latest --model "$VLLM_MODEL" --max-model-len 16384
+fi
 
 # 5. Lobe's node ------------------------------------------------------------
 if ! need lobe && [ ! -x /usr/local/bin/lobe ]; then
@@ -195,7 +314,8 @@ if ! need lobe && [ ! -x /usr/local/bin/lobe ]; then
   curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | LOBE_DIR=/usr/local/bin sh
 fi
 LOBE="$(command -v lobe || echo /usr/local/bin/lobe)"
-NODE_ARGS="node --port=$NODE_PORT --bind=$LISTEN --ollama=http://$LISTEN:11434"
+NODE_ARGS="node --port=$NODE_PORT --bind=$LISTEN"
+has_server ollama && NODE_ARGS="$NODE_ARGS --ollama=http://$LISTEN:11434"
 if [ "$KIND" = server ]; then
   cat > /etc/systemd/system/lobe-node.service <<EOF
 [Unit]
@@ -239,6 +359,8 @@ if [ "${SERVER:-}" = 1 ]; then
       mkdir -p "$WS" && git -C "$WS" init -q && echo "# main" > "$WS/README.md" && git -C "$WS" add . && git -C "$WS" commit -qm "Start"
     fi
   fi
+  # Your PC can push the project straight into this copy (lobe vps push).
+  git -C "$WS" config receive.denyCurrentBranch updateInstead
   say "Setting up Lobe in $WS, with the models on this GPU"
   ( cd "$WS" && OLLAMA_HOST="http://$LISTEN:11434" "$LOBE" setup --yes --only-pulled --workspace="$WS" ) || fail "lobe setup didn't finish. Run it again by hand: cd $WS && OLLAMA_HOST=http://$LISTEN:11434 lobe setup"
   if [ -n "${PACK:-}" ]; then
@@ -255,24 +377,7 @@ if [ "${SERVER:-}" = 1 ]; then
   # runs those on this server's processor instead.)
   if [ "$IS_K80" = yes ] && [ "${IMAGES:-1}" = 1 ]; then
     SD=/opt/lobe-sd-k80
-    if [ ! -x "$SD/sd-cli-k80" ]; then
-      say "Building stable-diffusion.cpp for the K80, for images (this takes a while)"
-      mkdir -p "$SD"
-      docker run --rm -v "$SD:/out" dogkeeper886/ollama37-builder:latest bash -lc '
-        set -e
-        command -v git >/dev/null || { (dnf -y install git || yum -y install git || (apt-get update && apt-get install -y git)) >/dev/null; }
-        git clone --recursive --depth 1 https://github.com/leejet/stable-diffusion.cpp /src
-        cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF
-        cmake --build /b -j"$(nproc)"
-        bin=$(ls /b/bin/sd-cli /b/bin/sd 2>/dev/null | head -1)
-        cp "$bin" /out/sd-cli
-        for lib in $(ldd /out/sd-cli | awk "/cublas|cudart/ {print \$3}"); do cp -L "$lib" /out/; done
-      ' || echo "Couldn't build it for the K80; images won't run on this server. Everything else does."
-      if [ -x "$SD/sd-cli" ]; then
-        printf '#!/bin/sh\nLD_LIBRARY_PATH=%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} exec %s/sd-cli "$@"\n' "$SD" "$SD" > "$SD/sd-cli-k80"
-        chmod +x "$SD/sd-cli-k80"
-      fi
-    fi
+    build_k80 https://github.com/leejet/stable-diffusion.cpp sd-cli "$SD" || echo "Images won't run on this server; everything else does."
     if [ -x "$SD/sd-cli-k80" ] && "$SD/sd-cli-k80" --help 2>&1 | grep -qi "usage"; then
       need python3 || apt_install python3
       # Point Lobe at it, and give a slow card more time per image.
@@ -348,3 +453,8 @@ restarts, run this script again (or put it in the pod's start command, with
 TS_AUTHKEY set). Pulled models stay if /root/.ollama is on its volume.
 EOF
 fi
+
+# For Lobe on your PC (it set this up over SSH): what it needs to add this machine.
+printf 'LOBE-RESULT {"tailscale":"%s","node":"http://%s:%s","token":"%s","kind":"%s","k80":"%s","servers":"%s","lobe":"%s","workspace":"%s"}\n' \
+  "$TS" "$TS" "$NODE_PORT" "$TOKEN" "$KIND" "$IS_K80" "$SERVERS" \
+  "$( [ "${SERVER:-}" = 1 ] && echo "http://$TS:${LOBE_PORT:-7879}" )" "${WS:-}"

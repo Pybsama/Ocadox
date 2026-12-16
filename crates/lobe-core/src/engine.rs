@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "runInfo", "mcpSearch", "mcpInstall", "connectionUrl", "connectionLogin", "connections", "connectionAdd", "connectionRemove", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "redo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "setLocalGpu", "setModelsRunOn", "setMachineSpeed", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "termOpen", "termWrite", "termResize", "termClose", "termList", "powerCapStatus", "allowPowerCap", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "setLocalGpu", "setModelsRunOn", "setMachineSpeed", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "termOpen", "termWrite", "termResize", "termClose", "termList", "powerCapStatus", "allowPowerCap", "vpsList", "vpsKey", "vpsAdd", "vpsRemove", "vpsCheck", "vpsSetup", "vpsStatus", "vpsModel", "vpsService", "vpsLogs", "vpsPush", "vpsPull", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
 ];
 
 /// How to start a run.
@@ -116,6 +116,8 @@ pub struct Engine {
     pub machine_stats: Mutex<HashMap<String, Value>>,
     /// Phone access, when it's on: (address to open, stop handle).
     pub phone: Mutex<Option<(String, tokio::task::AbortHandle)>>,
+    /// Servers being set up right now (vps.rs).
+    pub vps_jobs: Mutex<std::collections::HashSet<String>>,
     /// Offline mode, shared with the backends.
     pub offline: crate::net::Switch,
     pub runs: Mutex<Vec<Arc<Run>>>,
@@ -144,6 +146,7 @@ impl Engine {
             job: Mutex::new(None),
             admission: Mutex::new(()),
             phone: Mutex::new(None),
+            vps_jobs: Mutex::new(Default::default()),
             machine_stats: Mutex::new(HashMap::new()),
             offline,
             slots: Mutex::new(std::fs::read_to_string(cfg_state_dir_slots(&cfg_for_slots)).ok().map(|t| t.lines().map(String::from).collect()).unwrap_or_default()),
@@ -958,6 +961,32 @@ impl Engine {
             }
             "termClose" => crate::pty::close(&s(0)).map(|_| Value::Null),
             "termList" => Ok(crate::pty::list()),
+            "vpsList" => {
+                let running = self.vps_jobs.lock().unwrap().clone();
+                Ok(json!(crate::vps::list().into_iter().map(|v| {
+                    let mut j = serde_json::to_value(&v).unwrap_or_default();
+                    j["setting_up"] = json!(running.contains(&v.id));
+                    j
+                }).collect::<Vec<_>>()))
+            }
+            "vpsKey" => crate::vps::key().await,
+            "vpsAdd" => {
+                let port = args.get(2).and_then(Value::as_u64).unwrap_or(22) as u16;
+                Ok(json!(crate::vps::add(&s(0), &s(1), port, &s(3), &s(4))?))
+            }
+            "vpsRemove" => crate::vps::remove(&s(0)).map(|_| json!({"removed": true})),
+            "vpsCheck" => crate::vps::check(&crate::vps::get(&s(0))?).await,
+            "vpsSetup" => {
+                let opts: crate::vps::SetupOpts = args.get(1).cloned().map(serde_json::from_value).transpose()?.unwrap_or_default();
+                crate::vps::setup(self.clone(), &s(0), opts)?;
+                Ok(json!({"started": true}))
+            }
+            "vpsStatus" => crate::vps::status(&crate::vps::get(&s(0))?).await,
+            "vpsModel" => crate::vps::model(self, &crate::vps::get(&s(0))?, &s(1), &s(2)).await,
+            "vpsService" => crate::vps::service(&crate::vps::get(&s(0))?, &s(1), &s(2)).await.map(|m| json!({"message": m})),
+            "vpsLogs" => crate::vps::logs(&crate::vps::get(&s(0))?, &s(1)).await.map(|l| json!({"log": l})),
+            "vpsPush" => crate::vps::push(self, &crate::vps::get(&s(0))?).await,
+            "vpsPull" => crate::vps::pull(self, &crate::vps::get(&s(0))?).await,
             "powerCapStatus" => Ok(crate::hw::powercap::status().await),
             "allowPowerCap" => crate::hw::powercap::allow(false).await.map(|m| json!({"message": m})),
             "commitMessage" => {

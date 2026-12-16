@@ -96,6 +96,16 @@ pub async fn add(engine: &Arc<Engine>, node_url: &str, token: &str) -> Result<Va
         m["resident"] = json!(false);
         models.push(m);
     }
+    // Other servers the node found (llama.cpp through llama-swap, vLLM).
+    let mut other_backends: Vec<Value> = vec![];
+    for sv in s["servers"].as_array().into_iter().flatten() {
+        let (Some(kind), Some(port)) = (sv["kind"].as_str(), sv["port"].as_u64()) else { continue };
+        let bid = format!("{id}-{}", if kind == "swap" { "llamacpp" } else { "vllm" });
+        other_backends.push(json!({"id": bid, "kind": kind, "url": format!("http://{host}:{port}"), "machine": id}));
+        for name in sv["models"].as_array().into_iter().flatten().filter_map(|m| m.as_str()) {
+            models.push(served_model(&preset, name, &bid, &id));
+        }
+    }
     let path = engine.cfg.read().unwrap().path.clone().ok_or_else(|| anyhow!("Lobe has no config file to add the machine to. Run the setup first."))?;
     let workspace = engine.cfg.read().unwrap().workspace.clone();
     let text = std::fs::read_to_string(&path).map_err(|_| anyhow!("Lobe has no config file yet. Run the setup first."))?;
@@ -109,10 +119,14 @@ pub async fn add(engine: &Arc<Engine>, node_url: &str, token: &str) -> Result<Va
     machines.retain(|m| m["id"] != id.as_str());
     machines.push(machine);
     let mut backends = arr(&mut raw, "backends");
-    backends.retain(|b| b["id"] != backend_id.as_str());
-    backends.push(json!({"id": backend_id, "kind": "ollama", "url": ollama_url, "machine": id}));
+    backends.retain(|b| b["machine"] != id.as_str());
+    if s["ollama_up"] == true || other_backends.is_empty() {
+        backends.push(json!({"id": backend_id, "kind": "ollama", "url": ollama_url, "machine": id}));
+    }
+    let machine_backends: Vec<String> = std::iter::once(backend_id.clone()).chain(other_backends.iter().filter_map(|b| b["id"].as_str().map(String::from))).collect();
+    backends.extend(other_backends);
     let mut all_models = arr(&mut raw, "models");
-    all_models.retain(|m| m["backend"] != backend_id.as_str());
+    all_models.retain(|m| !machine_backends.iter().any(|b| m["backend"] == b.as_str()));
     all_models.extend(models.clone());
     raw["machines"] = json!(machines);
     raw["backends"] = json!(backends);
@@ -125,6 +139,46 @@ pub async fn add(engine: &Arc<Engine>, node_url: &str, token: &str) -> Result<Va
         "id": id, "name": name, "vram_gb": vram, "gpu": gpu["name"], "speed": speed, "models": models.iter().map(|m| m["id"].clone()).collect::<Vec<_>>(),
         "ollama_reachable": !installed.is_empty() || s["ollama_up"] == true,
     }))
+}
+
+/// A model another server serves (a llama.cpp GGUF file, a vLLM repo), as a
+/// lobe: with the scores of the preset model it is, if Lobe knows it
+/// ("Qwen3-14B-Q4_K_M" is qwen3-14b), else even starting guesses the brain
+/// corrects as results come in.
+pub fn served_model(preset: &Value, name: &str, backend: &str, machine: &str) -> Value {
+    let base = name.rsplit('/').next().unwrap_or(name).to_lowercase();
+    let base = base.trim_end_matches(".gguf");
+    // Drop a quantization suffix: -q4_k_m, -q8_0, -awq, -gptq, -fp8, -bf16 ...
+    let mut norm = base.to_string();
+    for q in ["-awq", "-gptq", "-fp8", "-bf16", "-fp16", "-int4", "-int8"] {
+        if let Some(i) = norm.find(q) {
+            norm.truncate(i);
+        }
+    }
+    if let Some(i) = norm.find("-q").filter(|i| norm[i + 2..].starts_with(|c: char| c.is_ascii_digit())) {
+        norm.truncate(i);
+    }
+    if let Some(i) = norm.find("-iq").filter(|i| norm[i + 3..].starts_with(|c: char| c.is_ascii_digit())) {
+        norm.truncate(i);
+    }
+    let known = preset["models"].as_array().into_iter().flatten().filter(|m| m["backend"] == "ollama").filter(|m| m["id"].as_str().map(|p| norm == p || norm.starts_with(&format!("{p}-"))).unwrap_or(false)).max_by_key(|m| m["id"].as_str().map(str::len).unwrap_or(0));
+    let kind = backend.rsplit('-').next().unwrap_or("srv");
+    let mut m = match known {
+        Some(k) => {
+            let mut k = k.clone();
+            k.as_object_mut().map(|o| o.remove("_group"));
+            k
+        }
+        None => json!({"skills": {"code": 50, "reason": 50, "plan": 50, "write": 50, "fast": 40}, "file_gb": 8.0}),
+    };
+    let short: String = norm.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' }).collect();
+    m["id"] = json!(format!("{}-{kind}@{machine}", known.and_then(|k| k["id"].as_str()).unwrap_or(short.trim_matches('-'))));
+    m["model"] = json!(name);
+    m["backend"] = json!(backend);
+    m["ctx"] = json!(16384);
+    m["enabled"] = json!(true);
+    m["resident"] = json!(false);
+    m
 }
 
 /// Old datacenter GPUs, next to an RTX 3090 for running models: the brain
@@ -194,6 +248,21 @@ pub fn status(engine: &Engine) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn served_models_get_known_scores() {
+        let preset: Value = serde_json::from_str(crate::setup::PRESET).unwrap();
+        let m = served_model(&preset, "Qwen3-14B-Q4_K_M", "vps-llamacpp", "vps");
+        assert_eq!(m["id"], "qwen3-14b-llamacpp@vps");
+        assert_eq!(m["model"], "Qwen3-14B-Q4_K_M");
+        assert_eq!(m["backend"], "vps-llamacpp");
+        assert!(m["skills"]["code"].as_f64().unwrap() > 0.0);
+        let v = served_model(&preset, "Qwen/Qwen3-14B-AWQ", "box-vllm", "box");
+        assert_eq!(v["id"], "qwen3-14b-vllm@box");
+        let g = served_model(&preset, "SomeNewModel-7B-Q5_K_M", "vps-llamacpp", "vps");
+        assert_eq!(g["id"], "somenewmodel-7b-llamacpp@vps");
+        assert_eq!(g["skills"]["code"], 50);
+    }
 
     #[test]
     fn old_gpus_are_marked_slower() {

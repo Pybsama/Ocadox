@@ -422,7 +422,74 @@
     }).join('');
   }
 
+  // ---- VPS / rented GPU servers, set up and managed over SSH (vps.rs) ----
+  const V = { list: [], logs: {}, status: {}, setupFor: '' };
+  const vpsLocal = () => (window.Lobe && Lobe.isDesktop) || ['127.0.0.1', 'localhost'].includes(location.hostname);
+  async function loadVps() {
+    if (!vpsLocal()) { $('vpsBox').hidden = true; return; }
+    const l = await vpsApi('vpsList');
+    if (l) { V.list = l; renderVps(); }
+  }
+  function vpsLogHtml(id) {
+    return (V.logs[id] || []).slice(-200).map(l => {
+      const e = esc(l);
+      return e.replace(/https:\/\/login\.tailscale\.com\/\S+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+    }).join('\n');
+  }
+  function renderVps() {
+    $('vpsList').innerHTML = V.list.map(v => {
+      const st = V.status[v.id];
+      const setUp = !!v.node;
+      const state = v.setting_up ? 'Setting up…' : setUp ? `Set up · Tailscale ${esc(v.tailscale)}${v.lobe ? ' · Lobe runs there all the time' : ''}` : 'Not set up yet';
+      const svc = st && st.services ? Object.entries(st.services).map(([k, s]) => `<span>${esc(k)}</span><span class="${s === 'active' || s === 'running' ? 'ok' : 'bad'}">${esc(s)}</span><span><button class="btn btn-quiet" type="button" data-vps-restart="${esc(v.id)}" data-svc="${esc(k)}">Restart</button> <button class="btn btn-quiet" type="button" data-vps-logs="${esc(v.id)}" data-svc="${esc(k)}">Log</button></span>`).join('') : '';
+      const models = st && st.models ? st.models.map(m => `<div>${esc(m.server)} · <b>${esc(m.name)}</b> ${esc(m.size || '')} <button class="btn btn-quiet" type="button" data-vps-rm-model="${esc(v.id)}" data-model="${esc(m.server === 'llamacpp' ? m.name + '.gguf' : m.name)}">Remove</button></div>`).join('') : '';
+      return `<li class="vps-card" data-vps="${esc(v.id)}">
+        <h4>${esc(v.id)} <span class="state">${esc(v.user)}@${esc(v.host)}${v.port !== 22 ? ':' + v.port : ''}</span></h4>
+        <p class="state">${state}</p>
+        <div class="row">
+          <button class="btn ${setUp ? 'btn-quiet' : 'btn-hot'}" type="button" data-vps-setup="${esc(v.id)}" ${v.setting_up ? 'disabled' : ''}>${setUp ? 'Set up again' : 'Set it up'}</button>
+          ${setUp ? `<button class="btn btn-quiet" type="button" data-vps-status="${esc(v.id)}">Status</button>` : ''}
+          ${v.lobe ? `<button class="btn btn-quiet" type="button" data-vps-push="${esc(v.id)}">Push this project</button><button class="btn btn-quiet" type="button" data-vps-pull="${esc(v.id)}">Pull from it</button>` : ''}
+          ${setUp ? `<button class="btn btn-quiet" type="button" data-vps-update="${esc(v.id)}">Update Lobe there</button><button class="btn btn-quiet" type="button" data-vps-reboot="${esc(v.id)}">Reboot</button>` : ''}
+          <button class="btn btn-quiet" type="button" data-vps-remove="${esc(v.id)}">Remove</button>
+        </div>
+        ${st ? `<p class="state">GPU: ${esc(st.gpu || 'not found')} · Disk: ${esc(st.disk || '?')} · Lobe there: ${esc(st.lobe_version || 'not installed')}</p>
+          ${svc ? `<div class="vps-svc">${svc}</div>` : ''}
+          <div class="vps-models">${models || '<span class="state">No models yet.</span>'}</div>
+          <form class="row" data-vps-pull-model="${esc(v.id)}"><label class="visually-hidden" for="vpm-${esc(v.id)}">Model to pull</label><input id="vpm-${esc(v.id)}" type="text" placeholder="qwen3:14b, or owner/repo/file.gguf" required><button class="btn btn-quiet" type="submit">Pull a model</button></form>` : ''}
+        ${(V.logs[v.id] || []).length ? `<pre class="vps-log" aria-live="polite">${vpsLogHtml(v.id)}</pre>` : ''}
+      </li>`;
+    }).join('');
+    for (const pre of $('vpsList').querySelectorAll('.vps-log')) pre.scrollTop = pre.scrollHeight;
+  }
+  function vpsEvent(e) {
+    if (e.line != null) {
+      (V.logs[e.id] = V.logs[e.id] || []).push(e.line);
+      const card = $('vpsList').querySelector(`[data-vps="${CSS.escape(e.id)}"] .vps-log`);
+      if (card) { card.innerHTML = vpsLogHtml(e.id); card.scrollTop = card.scrollHeight; } else renderVps();
+      if (e.link) toast('Open the Tailscale link in the log to sign the server in.');
+    }
+    if (e.state) {
+      (V.logs[e.id] = V.logs[e.id] || []).push(`— ${e.detail || e.state}`);
+      if (e.state === 'done') { toast(e.detail || 'The server is set up.'); tryApi('machines').then(renderMachines); refreshSoon(); }
+      if (e.state === 'failed') notice(e.detail || 'The setup stopped.');
+      loadVps();
+    }
+  }
+  // Like tryApi, but says what went wrong (a refused SSH key, an unreachable server).
+  async function vpsApi(method, ...args) {
+    try { return await api(method, ...args); }
+    catch (e) { const m = e.message || String(e); $('vpsNote').textContent = m; toast(m); return null; }
+  }
+  async function vpsAction(fn, busyText) {
+    $('vpsNote').textContent = busyText || '';
+    const r = await fn();
+    if (r) $('vpsNote').textContent = '';
+    return r;
+  }
+
   async function loadNet() {
+    loadVps();
     tryApi('machines').then(renderMachines); const r = await tryApi('network'); if (r) renderNet(r); tryApi('phone').then(renderPhone); }
   function renderPhone(p) {
     if (!p) return;
@@ -868,6 +935,9 @@
       case 'log':
         if (e.level !== 'info') activity('a-error', `<b>${esc(e.level)}</b> ${esc(e.text)}`);
         if (e.level === 'error') notice(e.text);
+        break;
+      case 'vps':
+        vpsEvent(e);
         break;
       case 'approval':
         phoneNotify(`approval:${e.id}`, 'Lobe wants to run a command', e.command);
@@ -1722,6 +1792,85 @@
     $('machineList').addEventListener('click', async ev => {
       const b = ev.target.closest('[data-rm-machine]');
       if (b) renderMachines(await tryApi('removeMachine', b.dataset.rmMachine));
+    });
+    $('vpsForm').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const v = await vpsAction(() => vpsApi('vpsAdd', $('vpsHost').value.trim(), '', +$('vpsPort').value || 22, '', $('vpsName').value.trim()), 'Adding…');
+      if (!v) return;
+      $('vpsForm').reset(); $('vpsPort').value = 22;
+      const k = await vpsApi('vpsKey');
+      if (k) { $('vpsKeyText').textContent = k.public; }
+      await loadVps();
+      const c = await vpsAction(() => vpsApi('vpsCheck', v.id), 'Checking the login…');
+      if (c && c.can_admin) { $('vpsKey').hidden = true; $('vpsNote').textContent = `Logged in to ${v.id}: ${c.os || ''}. GPU: ${c.gpu || 'none found yet'}. Set it up when you're ready.`; }
+      else if (c) { $('vpsKey').hidden = true; $('vpsNote').textContent = `Logged in, but ${v.user} isn't root and has no passwordless sudo. Use root (root@…) or give it passwordless sudo.`; }
+      else { $('vpsKey').hidden = false; }
+    });
+    $('vpsKeyCopy').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText($('vpsKeyText').textContent); toast('Copied Lobe\'s SSH key.'); } catch (_) { toast('Select the key and copy it.'); }
+    });
+    $('vsServer').addEventListener('change', () => { $('vsRepoField').hidden = !$('vsServer').checked; });
+    $('vpsDialog').addEventListener('close', async () => {
+      if ($('vpsDialog').returnValue !== 'go' || !V.setupFor) return;
+      const servers = [['vsOllama', 'ollama'], ['vsLlama', 'llamacpp'], ['vsVllm', 'vllm']].filter(([id]) => $(id).checked).map(([, n]) => n).join(' ');
+      if (!servers) { toast('Choose at least one model server.'); return; }
+      const opts = {
+        server: $('vsServer').checked, repo: $('vsRepo').value.trim(), servers,
+        llamacpp_models: $('vsGguf').value.trim(), vllm_model: $('vsVllmModel').value.trim(),
+        images: $('vsImages').checked, ts_authkey: $('vsAuth').value.trim(),
+      };
+      if ($('vsModels').value.trim()) opts.models = $('vsModels').value.trim();
+      $('vsAuth').value = '';
+      V.logs[V.setupFor] = [];
+      if (await vpsApi('vpsSetup', V.setupFor, opts)) { toast(`Setting up ${V.setupFor}. It takes a while; the log shows each step.`); loadVps(); }
+    });
+    $('vpsList').addEventListener('submit', async ev => {
+      const f = ev.target.closest('[data-vps-pull-model]');
+      if (!f) return;
+      ev.preventDefault();
+      const id = f.dataset.vpsPullModel, name = f.querySelector('input').value.trim();
+      toast(`Pulling ${name} on ${id}…`);
+      const st = await vpsAction(() => vpsApi('vpsModel', id, 'pull', name), `Pulling ${name}…`);
+      if (st) { V.status[id] = st; renderVps(); toast(`Pulled ${name}.`); tryApi('machines').then(renderMachines); }
+    });
+    $('vpsList').addEventListener('click', async ev => {
+      const b = ev.target.closest('button');
+      if (!b) return;
+      const d = b.dataset;
+      if (d.vpsSetup) {
+        V.setupFor = d.vpsSetup; $('vpsDialogName').textContent = d.vpsSetup;
+        $('vsRepoField').hidden = !$('vsServer').checked;
+        $('vpsDialog').showModal();
+      } else if (d.vpsStatus) {
+        const st = await vpsAction(() => vpsApi('vpsStatus', d.vpsStatus), 'Asking the server…');
+        if (st) { V.status[d.vpsStatus] = st; renderVps(); }
+      } else if (d.vpsRestart) {
+        const r = await vpsAction(() => vpsApi('vpsService', d.vpsRestart, 'restart', d.svc), `Restarting ${d.svc}…`);
+        if (r) toast(r.message);
+      } else if (d.vpsLogs) {
+        const r = await vpsAction(() => vpsApi('vpsLogs', d.vpsLogs, d.svc), 'Reading the log…');
+        if (r) { V.logs[d.vpsLogs] = [`— ${d.svc}'s log —`, ...r.log.split('\n')]; renderVps(); }
+      } else if (d.vpsRmModel) {
+        if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Remove it?'; return; }
+        const st = await vpsAction(() => vpsApi('vpsModel', d.vpsRmModel, 'remove', d.model), 'Removing…');
+        if (st) { V.status[d.vpsRmModel] = st; renderVps(); tryApi('machines').then(renderMachines); }
+      } else if (d.vpsPush) {
+        const r = await vpsAction(() => vpsApi('vpsPush', d.vpsPush), 'Pushing this project and the brain…');
+        if (r) toast(r.message);
+      } else if (d.vpsPull) {
+        const r = await vpsAction(() => vpsApi('vpsPull', d.vpsPull), 'Pulling from the server…');
+        if (r) { toast(r.message); refreshSoon(); }
+      } else if (d.vpsUpdate) {
+        const r = await vpsAction(() => vpsApi('vpsService', d.vpsUpdate, 'update', ''), 'Updating Lobe there…');
+        if (r) toast(r.message);
+      } else if (d.vpsReboot) {
+        if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Reboot it?'; return; }
+        const r = await vpsApi('vpsService', d.vpsReboot, 'reboot', '');
+        if (r) toast(r.message);
+      } else if (d.vpsRemove) {
+        if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Remove it from Lobe?'; return; }
+        if (await vpsApi('vpsRemove', d.vpsRemove)) { delete V.status[d.vpsRemove]; loadVps(); toast('Removed it from the list. The server itself is unchanged.'); }
+      }
     });
     $('machineList').addEventListener('change', async ev => {
       const t = ev.target;

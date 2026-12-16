@@ -675,7 +675,15 @@ async fn runs_survive_a_restart() {
     };
     // A run that was "working" when Lobe closed.
     let p = std::path::Path::new(&ws).join(".lobe/runs");
-    let mut fake: Value = serde_json::from_str(&std::fs::read_to_string(p.join(format!("{id}.json"))).unwrap()).unwrap();
+    // The finished run is saved in the background: give it a moment under load.
+    let saved = p.join(format!("{id}.json"));
+    for _ in 0..100 {
+        if std::fs::read_to_string(&saved).map(|s| serde_json::from_str::<Value>(&s).is_ok()).unwrap_or(false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut fake: Value = serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
     fake["id"] = json!("zz-interrupted");
     fake["state"] = json!("running");
     fake["sandbox"]["worktree"] = json!(false);

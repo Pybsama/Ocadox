@@ -761,6 +761,24 @@ With both, a machine's `speed` (1.0 is as fast as this computer) keeps work on y
 
 **A Tesla K80.** Current Ollama doesn't support the K80, so on a K80 the script runs [ollama37](https://github.com/dogkeeper886/ollama37) instead, a fork of Ollama that does (same API), in Docker with NVIDIA's container toolkit and the 470 Tesla driver, the K80's last. Its two 12 GB GPUs count as 24 GB; a model that fits in 12 GB runs faster than one split across both. It pulls `qwen3:14b` and `qwen3.5:9b`.
 
+### Set up and manage it from Lobe
+
+You don't have to log in to the server yourself: Limits > Machines > **Set up a VPS or rented GPU**, or `lobe vps`, does it over SSH, with the `ssh` program your system already has (Windows 10 and later, macOS and Linux include it).
+
+```bash
+lobe vps add root@203.0.113.5     # checks the login; if it's refused, add the key `lobe vps key` shows
+lobe vps setup --server           # driver (it reboots the server once and carries on), Tailscale, ollama37 on a K80, models, Lobe all the time
+lobe vps status                   # GPU, services, models, disk
+lobe vps pull-model qwen3:14b     # or a GGUF for llama.cpp: unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf
+lobe vps restart k80 ollama37     # or lobe, lobe-node, lobe-llama-swap, ollama, vllm, tailscaled
+lobe vps logs k80 lobe            # a service's log
+lobe vps update                   # the newest Lobe there
+lobe vps push                     # this project and what your brain learned, to its Lobe (which then works on it)
+lobe vps pull                     # its work and what its brain learned, back here
+```
+
+The setup shows each step as it goes, and the Tailscale sign-in link as a link (or give it a Tailscale auth key). When it finishes, Lobe adds the server to your machines. It can run more than Ollama: `--servers="ollama llamacpp vllm"` adds llama.cpp (built for the K80 there, with llama-swap switching between its GGUF models) and vLLM (newer GPUs only); Lobe adds each as a backend, with the scores of models it knows. Push and pull go over git through SSH, so no GitHub is needed: push refuses to overwrite changes the server's copy hasn't committed, and pull fast-forwards or leaves the server's work in the branch `vps/<name>` for you to merge. The servers are listed per computer in `~/.lobe/vps.json`; SSH uses a key Lobe makes (`~/.lobe/ssh`) or yours. Setting up and managing a server only works from the computer Lobe runs on, not over phone access.
+
 ### Lobe on the VPS, all the time (works with your PC off)
 
 To keep making things with your PC shut down, run Lobe itself on the server too. Your projects then live there (sync them with your PC through git), and you use it from the Lobe phone app, a browser, or your PC, over Tailscale. The brain, governor, workers, routines and Telegram all run there, with the models on its GPU.
