@@ -17,8 +17,9 @@ button, input, textarea { font: inherit; color: inherit; }
 .bubble {
   position: fixed; right: 6px; bottom: 6px; width: 64px; height: 64px; padding: 0;
   border-radius: 50%; border: 2px solid var(--rule-strong); background: var(--field);
-  cursor: pointer; overflow: hidden;
+  cursor: grab; overflow: hidden; touch-action: none;
 }
+.bubble:active { cursor: grabbing; }
 .bubble:hover { border-color: var(--cold); }
 .scan { position: absolute; inset: 0; }
 .blob { position: absolute; border-radius: 50%; filter: blur(7px); opacity: .85; transition: background .6s; }

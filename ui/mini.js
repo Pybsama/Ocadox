@@ -152,7 +152,26 @@
     });
   }
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && S.open) setOpen(false); });
-  $('bubble').addEventListener('click', () => setOpen(true));
+  // Drag the bubble anywhere: a press that moves a few pixels drags it (Lobe
+  // remembers where); a press that doesn't opens the chat.
+  const D = { x: 0, y: 0, down: false, at: 0 };
+  $('bubble').addEventListener('pointerdown', ev => {
+    if (ev.button !== 0) return;
+    Object.assign(D, { x: ev.screenX, y: ev.screenY, down: true });
+  });
+  $('bubble').addEventListener('pointermove', ev => {
+    if (!D.down || Math.hypot(ev.screenX - D.x, ev.screenY - D.y) < 4) return;
+    D.down = false; D.at = Date.now();
+    if (Lobe.isDesktop) Lobe.miniDrag().catch(() => {});
+  });
+  window.addEventListener('pointerup', () => { D.down = false; });
+  $('bubble').addEventListener('click', ev => {
+    // The system takes over the mouse while dragging, so a click that ends a
+    // drag (where one arrives at all) comes right after it starts.
+    if (Date.now() - D.at < 300) { ev.preventDefault(); return; }
+    setOpen(true);
+  });
+  if (Lobe.isDesktop && Lobe.onMiniShrink) Lobe.onMiniShrink(() => { S.open = false; $('bubble').hidden = false; $('panel').hidden = true; });
   $('close').addEventListener('click', () => setOpen(false));
   $('openMain').addEventListener('click', () => Lobe.showMain());
 

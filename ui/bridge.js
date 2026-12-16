@@ -77,6 +77,8 @@
     // The corner chat (desktop only).
     isDesktop,
     miniOpen: (open) => tauri.core.invoke('mini_open', { open }),
+    miniDrag: () => tauri.core.invoke('mini_drag'),
+    onMiniShrink: (f) => tauri.event.listen('mini-shrink', () => f()),
     showMain: () => tauri.core.invoke('show_main'),
     setCornerChat: (on) => tauri.core.invoke('set_corner_chat', { on }),
     openTerminal: () => tauri.core.invoke('open_terminal'),

@@ -308,6 +308,8 @@ It borrows OpenCode's keys, so they'll feel familiar, and it all runs on your ow
 
 The desktop app puts a small Lobe bubble in the bottom-right corner of your screen, over your other windows. Click it to ask about the open project, or switch to Do and tell Lobe what to change: it works quietly in its own copy, shows which of your models the brain picked for each part, and ends with Merge, Drop it or See the changes. Each new message in Do continues the last job until you merge or drop it, and `@ada ...` gives the job to a worker. Open Lobe brings the full window back.
 
+**Drag the bubble anywhere**, on any screen; Lobe remembers the spot on this computer, and the chat opens beside it, toward the middle of the screen. The tray menu's *Put the Lobe circle back in the corner* resets it, and if its screen is unplugged it goes back to the corner on its own.
+
 While the corner chat is on, closing the main window hides it, so the chat, your routines and messages from your phone keep working; quit from Lobe's tray icon. Turn the bubble off under Limits > Corner chat or from the tray menu (`"corner_chat": false` in `lobe.config.json`).
 
 ## Workers (AI coworkers)
