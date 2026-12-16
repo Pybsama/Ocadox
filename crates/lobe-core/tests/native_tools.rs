@@ -5,6 +5,7 @@ use lobe_core::backends::{Backend, ChatOpts};
 #[cfg(unix)]
 use lobe_core::{Config, Engine};
 use serde_json::{json, Value};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
