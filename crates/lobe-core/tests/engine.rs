@@ -1717,6 +1717,7 @@ async fn workers_remember_hand_off_keep_routines_and_log_jobs() {
     let _ = std::fs::remove_dir_all(wd);
 }
 
+#[cfg(unix)]
 type Handler = std::sync::Arc<dyn Fn(&str, &str) -> (String, Vec<u8>) + Send + Sync>;
 
 /// A small web server for tests: the handler gets (request line, body).
@@ -2047,8 +2048,10 @@ async fn other_apps_can_hand_lobe_tasks_over_mcp() {
 }
 
 /// Tests that use the secrets file take turns (it's set by an environment variable).
+#[cfg(unix)]
 static SECRETS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[cfg(unix)]
 type FullHandler = std::sync::Arc<dyn Fn(&str, &str, &str) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync>;
 
 /// A test web server that can set the status and headers: the handler gets

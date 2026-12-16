@@ -2,10 +2,12 @@
 //! OpenAI's streaming formats, and a whole agent run driven by tool calls.
 
 use lobe_core::backends::{Backend, ChatOpts};
+#[cfg(unix)]
 use lobe_core::{Config, Engine};
 use serde_json::{json, Value};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -127,6 +129,7 @@ async fn openai_streamed_tool_call_pieces_are_joined() {
     assert!(sent["messages"][1].get("name").is_none(), "OpenAI-style servers don't get a name on tool results");
 }
 
+#[cfg(unix)]
 fn repo() -> String {
     let d = std::env::temp_dir().join(format!("lobe-native-{:08x}", rand::random::<u32>()));
     std::fs::create_dir_all(&d).unwrap();
