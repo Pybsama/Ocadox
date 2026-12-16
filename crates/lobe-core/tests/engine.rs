@@ -741,7 +741,7 @@ async fn machines_have_their_own_budgets_and_nodes_add_themselves() {
     let tokfile = std::env::temp_dir().join(format!("lobe-node-{}", rand::random::<u32>()));
     std::fs::write(&tokfile, "t".repeat(40)).unwrap();
     let port = 17_000 + (rand::random::<u16>() % 2000);
-    tokio::spawn(lobe_core::server::node(port, tokfile.clone()));
+    tokio::spawn(lobe_core::server::node(port, tokfile.clone(), Default::default()));
     tokio::time::sleep(Duration::from_millis(800)).await;
     let s = lobe_core::cluster::stats(&format!("http://127.0.0.1:{port}"), &"t".repeat(40)).await.unwrap();
     assert!(s["hostname"].as_str().is_some() && s["hw"].is_object(), "{s}");
@@ -778,6 +778,69 @@ async fn machines_have_their_own_budgets_and_nodes_add_themselves() {
     assert_eq!(e.scheduler.used(), before, "the box's model doesn't use this machine's VRAM");
     assert!(e.scheduler.used_on("box") > 0.0);
     let _ = std::fs::remove_file(tokfile);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_machine_gets_work_when_the_fast_gpu_is_busy() {
+    let ws = tmp_repo();
+    // How the brain picks for "reason" with only this computer.
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    let local = e.router.route("reason").unwrap();
+    let local_score = local.candidates[0].score;
+
+    // A K80 machine with a model that scores better on paper.
+    let mut cfg = demo_cfg(&ws, json!({"machines": [{"id": "k80", "vram_gb": 22.0, "speed": 0.2}]}));
+    cfg.backends.push(serde_json::from_value(json!({"id": "k80sim", "kind": "mock", "url": "mock://", "machine": "k80"})).unwrap());
+    cfg.models.push(serde_json::from_value(json!({"id": "thinker@k80", "backend": "k80sim", "model": "reasoner-14b", "file_gb": 9.0, "ctx": 8192, "skills": {"reason": local_score + 10.0}})).unwrap());
+    let e = Engine::new(cfg, true);
+    let r = e.router.route("reason").unwrap();
+    assert_eq!(r.model, local.model, "the 3090 wins while it's free: {r:?}");
+    assert!(r.candidates.iter().any(|c| c.model == "thinker@k80" && c.note.contains("slower machine")), "{r:?}");
+
+    // The 3090 is busy: now the K80 takes the work.
+    e.scheduler.acquire(&local.model, None).await.unwrap();
+    let r = e.router.route("reason").unwrap();
+    assert_eq!(r.model, "thinker@k80", "{r:?}");
+    e.scheduler.release(&local.model);
+    assert_eq!(e.router.route("reason").unwrap().model, local.model);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn models_can_run_only_on_a_vps() {
+    let ws = tmp_repo();
+    // Without another machine there's nowhere else to run them.
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    let err = e.call("setModelsRunOn", vec![json!("elsewhere")]).await.unwrap_err().to_string();
+    assert!(err.contains("Add your VPS"), "{err}");
+
+    let mut cfg = demo_cfg(&ws, json!({"machines": [{"id": "vps", "vram_gb": 22.0, "speed": 0.2}]}));
+    cfg.backends.push(serde_json::from_value(json!({"id": "vpssim", "kind": "mock", "url": "mock://", "machine": "vps"})).unwrap());
+    cfg.models.push(serde_json::from_value(json!({"id": "worker@vps", "backend": "vpssim", "model": "reasoner-14b", "file_gb": 9.0, "ctx": 8192, "skills": {"reason": 40, "code": 40, "plan": 40, "write": 40, "fast": 40}})).unwrap());
+    let e = Engine::new(cfg, true);
+    let local = e.router.route("reason").unwrap().model;
+    assert_ne!(local, "worker@vps");
+
+    // Only the VPS: every kind of step goes there, and this GPU is left alone.
+    let st = e.call("setModelsRunOn", vec![json!("elsewhere")]).await.unwrap();
+    assert_eq!(st[0]["models_run_on"], "elsewhere");
+    for skill in ["reason", "code", "plan", "fast"] {
+        assert_eq!(e.router.route(skill).unwrap().model, "worker@vps", "{skill}");
+    }
+    assert!(!e.router.usable(&local));
+    // No "slower than this computer" when this computer isn't in the race.
+    assert!(!e.router.route("reason").unwrap().candidates[0].note.contains("slower"));
+
+    // Only this computer: the VPS is kept but not used.
+    let st = e.call("setModelsRunOn", vec![json!("here")]).await.unwrap();
+    assert_eq!(st[0]["models_run_on"], "here");
+    assert!(!e.router.usable("worker@vps"));
+    assert_eq!(e.router.route("reason").unwrap().model, local);
+
+    // Both again.
+    let st = e.call("setModelsRunOn", vec![json!("both")]).await.unwrap();
+    assert_eq!(st[0]["models_run_on"], "both");
+    assert!(e.router.usable("worker@vps") && e.router.usable(&local));
+    assert!(e.call("setModelsRunOn", vec![json!("mars")]).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

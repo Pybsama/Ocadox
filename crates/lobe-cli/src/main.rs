@@ -2,7 +2,7 @@
 //!
 //!   lobe setup                      find your GPU, pick models that fit, download them, write the config
 //!   lobe setup power                let the governor set the GPU power cap (asks for admin/root once)
-//!   lobe node [--port=7880]         run on another computer to lend its GPU to your main Lobe
+//!   lobe node [--port=7880] [--bind=tailscale] [--ollama=URL]   lend this computer's GPU to your main Lobe
 //!   lobe init                       create lobe.config.json here
 //!   lobe models                     list models with VRAM estimates
 //!   lobe fit <model> [--ctx=N]      will it fit? longest context that fits
@@ -582,7 +582,16 @@ async fn real_main() -> Result<()> {
         "node" => {
             let port: u16 = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7880);
             let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
-            lobe_core::server::node(port, std::path::Path::new(&home).join(".lobe-node-token")).await?;
+            // --bind=tailscale listens only on this machine's Tailscale address (for a VPS).
+            let bind = a.flags.get("bind").map(|b| {
+                if b == "tailscale" {
+                    lobe_core::server::tailscale_ip().map(|i| i.to_string()).ok_or_else(|| anyhow::anyhow!("This machine has no Tailscale address. Install Tailscale and run `tailscale up` first."))
+                } else {
+                    Ok(b.clone())
+                }
+            }).transpose()?;
+            let opts = lobe_core::server::NodeOpts { bind, ollama: a.flags.get("ollama").cloned() };
+            lobe_core::server::node(port, std::path::Path::new(&home).join(".lobe-node-token"), opts).await?;
         }
         "setup" if a.pos.first().map(String::as_str) == Some("power") => {
             // Let Lobe set the GPU power cap from now on (admin/root, asked once).
@@ -656,6 +665,61 @@ async fn real_main() -> Result<()> {
                 print!("{}", lobe_core::docs::search(&cfg.workspace, &cfg.state_dir(), a.flags.get("package").map(String::as_str).unwrap_or(""), &a.pos.join(" ")));
             }
         }
+        "machines" => {
+            // Other computers' GPUs, yours or rented: list, add, remove, speed,
+            // and whether this computer runs models too.
+            let cfg = load_cfg(&a)?;
+            let engine = Engine::new(cfg, a.flags.contains_key("demo"));
+            let arg = |i: usize| a.pos.get(i).cloned().unwrap_or_default();
+            let list = match a.pos.first().map(String::as_str) {
+                None | Some("list") => engine.call("machines", vec![]).await?,
+                Some("add") => {
+                    let r = engine.call("addMachine", vec![serde_json::json!(arg(1)), serde_json::json!(arg(2))]).await?;
+                    println!("Added {} ({}), with {} model(s).", r["name"].as_str().unwrap_or(""), r["gpu"].as_str().unwrap_or("GPU unknown"), r["models"].as_array().map(|m| m.len()).unwrap_or(0));
+                    engine.call("machines", vec![]).await?
+                }
+                Some("remove") => engine.call("removeMachine", vec![serde_json::json!(arg(1))]).await?,
+                Some("speed") => {
+                    let v: f64 = arg(2).parse().map_err(|_| anyhow::anyhow!("Give a speed from 0.05 to 1, like: lobe machines speed k80 0.2"))?;
+                    engine.call("setMachineSpeed", vec![serde_json::json!(arg(1)), serde_json::json!(v)]).await?
+                }
+                Some("run") => {
+                    let to = match arg(1).as_str() {
+                        "here" | "local" | "this" => "here",
+                        "elsewhere" | "vps" | "rented" | "remote" | "away" => "elsewhere",
+                        "both" | "all" => "both",
+                        _ => anyhow::bail!("Where should models run? lobe machines run here | elsewhere | both"),
+                    };
+                    let r = engine.call("setModelsRunOn", vec![serde_json::json!(to)]).await?;
+                    println!("{}", match to {
+                        "here" => "Models run only on this computer.",
+                        "elsewhere" => "Models run only on your VPS or rented GPUs; this computer's GPU stays free. Your code stays here.",
+                        _ => "Models run on every machine.",
+                    });
+                    r
+                }
+                Some("local") => {
+                    let on = !matches!(arg(1).as_str(), "off" | "no" | "false");
+                    let r = engine.call("setLocalGpu", vec![serde_json::json!(on)]).await?;
+                    println!("{}", if on { "Models can run on this computer." } else { "Models now run only on your other machines; this computer's GPU stays free." });
+                    r
+                }
+                Some(other) => anyhow::bail!("lobe machines has no `{other}`. Try: list, add <address> <token>, remove <id>, run here|elsewhere|both, speed <id> <0.05-1>"),
+            };
+            for m in list.as_array().into_iter().flatten() {
+                let gpu = m["gpu"]["name"].as_str().unwrap_or(if m["id"] == "local" { "no NVIDIA GPU" } else { "GPU unknown" });
+                let mut extra = String::new();
+                if m["id"] == "local" && m["runs_models"] == false {
+                    extra = color("33", "  runs no models (local off)");
+                } else if m["speed"].as_f64().map(|s| s < 0.99).unwrap_or(false) {
+                    extra = format!("  speed {}", m["speed"]);
+                }
+                if m["online"] == false {
+                    extra.push_str(&color("31", "  offline"));
+                }
+                println!("{:<14} {:<28} {:>5.1} / {:>5.1} GB{}", m["id"].as_str().unwrap_or(""), gpu, m["used_gb"].as_f64().unwrap_or(0.0), m["vram_gb"].as_f64().unwrap_or(0.0), extra);
+            }
+        }
         "offline" => {
             let cfg = load_cfg(&a)?;
             let on = !matches!(a.pos.first().map(String::as_str), Some("off"));
@@ -701,6 +765,8 @@ async fn real_main() -> Result<()> {
   lobe setup                      find your GPU, pick models that fit, download them, write the config
   lobe setup power                let the governor set the GPU power cap (asks for admin/root once)
   lobe node [--port=7880]         run on another computer to lend its GPU to your main Lobe
+            [--bind=tailscale]    listen only on its Tailscale address (a VPS)
+            [--ollama=URL]        where its Ollama answers, if not 127.0.0.1:11434
   lobe pack export|show|import    share your setup (lineup, scores, lessons, commands, brief, adapters)
   lobe compare [--with=aider,opencode] [--agent-NAME='cmd {{task}}'] [--suite=dir] [--tasks=N] [--minutes=15]
                                   the same tasks through Lobe and other agents; hidden tests decide
@@ -757,6 +823,11 @@ async fn real_main() -> Result<()> {
   lobe doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   lobe tune                       write faster server settings (llama-swap, Ollama) to .lobe/tune/
   lobe docs [query] [--package=x]  your locked packages, or search their real APIs offline
+  lobe machines [list]            your other machines' GPUs (yours or rented)
+  lobe machines add <addr> <tok>  add one (from `lobe node` on it)
+  lobe machines run elsewhere     run models only on your VPS / rented GPUs (keep this GPU free)
+  lobe machines run here|both     only this computer, or every machine
+  lobe machines speed <id> <x>    how fast it is next to this computer (0.2 for a K80)
   lobe offline [on|off]           keep everything inside your network
   lobe map [--focus=\"text\"]       the ranked project outline the models see
   lobe find \"what it does\"        search code by meaning

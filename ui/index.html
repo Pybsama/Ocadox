@@ -163,8 +163,14 @@
     </div>
     <section class="imp offline-box">
       <h3 class="sub-title">Machines</h3>
-      <p class="hint">Lend Lobe the GPU in another computer: run <code>lobe node</code> there, then add it here with the address and token it prints. Its Ollama models become lobes with their own VRAM budget.</p>
+      <p class="hint">Lend Lobe the GPU in another computer, or one you rent: run <code>lobe node</code> there, then add it here with the address and token it prints. Its Ollama models become lobes with their own VRAM budget.</p>
       <ul class="machine-list" id="machineList"></ul>
+      <details class="rent-help">
+        <summary>Use a rented GPU</summary>
+        <p class="hint">Rent a server with an NVIDIA GPU (a GPU VPS, or a pod on a GPU rental site), then run this on it as root:</p>
+        <pre class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/scripts/gpu-node.sh | sh</code></pre>
+        <p class="hint">It sets up Ollama (ollama37 for an old Tesla K80), Tailscale and <code>lobe node</code>, pulls models that fit, and prints the address and token to add here. Everything goes over your own Tailscale network, so this computer needs Tailscale too; nothing listens on the server's public address. Your code stays here: only the prompts for each step go to the server, as they do to any machine you add.</p>
+      </details>
       <form id="machineForm" class="sched-form">
         <label class="field"><span>Address</span><input type="text" id="mAddr" placeholder="http://192.168.1.40:7880" required></label>
         <label class="field"><span>Token</span><input type="text" id="mTok" required></label>

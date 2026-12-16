@@ -63,6 +63,22 @@ impl Scheduler {
         self.cfg.read().unwrap().machines.iter().find(|m| m.id == machine).map(|m| m.vram_gb * 0.95).unwrap_or(0.0)
     }
 
+    /// How fast a model's machine is next to this one (1.0 for this one).
+    pub fn speed_of(&self, id: &str) -> f64 {
+        let machine = self.machine_of(id);
+        self.cfg.read().unwrap().machines.iter().find(|m| m.id == machine).and_then(|m| m.speed).unwrap_or(1.0).clamp(0.01, 1.0)
+    }
+
+    /// Is a full-speed machine free right now (nothing it has loaded is
+    /// working)? Then a slower machine should wait its turn.
+    pub fn fast_machine_free(&self) -> bool {
+        let busy: Vec<String> = self.state.lock().unwrap().resident.iter().filter(|(_, r)| r.busy > 0).map(|(k, _)| k.clone()).collect();
+        let busy_machines: std::collections::HashSet<String> = busy.iter().map(|k| self.machine_of(k)).collect();
+        let cfg = self.cfg.read().unwrap();
+        let fast = std::iter::once("local".to_string()).chain(cfg.machines.iter().filter(|m| m.speed.unwrap_or(1.0) >= 0.99).map(|m| m.id.clone()));
+        fast.into_iter().any(|m| !busy_machines.contains(&m))
+    }
+
     pub fn budget_for(&self, id: &str) -> f64 {
         self.budget_on(&self.machine_of(id))
     }
@@ -95,7 +111,9 @@ impl Scheduler {
             return self.backends.read().unwrap().get(id).cloned();
         }
         let cfg = self.cfg.read().unwrap();
-        cfg.backends.iter().find(|b| b.kind != "mock").or_else(|| cfg.backends.first()).and_then(|b| self.backends.read().unwrap().get(&b.id).cloned())
+        // With this computer's GPU off, embeddings run on another machine too.
+        let elsewhere = if cfg.local_gpu { None } else { cfg.backends.iter().find(|b| b.kind != "mock" && b.machine.is_some()) };
+        elsewhere.or_else(|| cfg.backends.iter().find(|b| b.kind != "mock")).or_else(|| cfg.backends.first()).and_then(|b| self.backends.read().unwrap().get(&b.id).cloned())
     }
 
     pub fn backend_for(&self, m: &ModelSpec) -> Arc<Backend> {

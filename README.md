@@ -737,6 +737,30 @@ A `.lobepack` holds the model lineup and routing, the skill scores your leaderbo
 
 Have a second computer with a GPU? Run `lobe node` on it, then add it in Limits → Machines with the address and token it prints. Lobe reads its GPU, finds the models it has pulled, and from then on routes to them like any other: each machine has its own VRAM budget, so a planner on the laptop and a coder on the desktop can both be loaded at once. Its stats show next to yours. Only machines on your own network can be added.
 
+### Run your models on a VPS or a rented GPU
+
+Lobe and your code stay on your PC; the models can run on a GPU server you rent (a GPU VPS, or a pod on a GPU rental site) or own elsewhere. It's reached privately over [Tailscale](https://tailscale.com), which Lobe counts as your own network, so nothing listens on the server's public address. Only each step's prompt goes to the server, as with any machine you add.
+
+1. On the server, as root:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/scripts/gpu-node.sh | sh
+   ```
+
+   It installs the NVIDIA driver if a VPS lacks one (then asks you to reboot and run it again), Tailscale, Ollama, and `lobe node` as a service, and pulls models that fit the GPU (`MODELS="..."` picks others). In a pod (a container: no driver install, no services), it runs Tailscale in its userspace mode; set `TS_AUTHKEY` to sign in without a browser, and run it again when the pod restarts.
+2. On your PC (signed in to the same Tailscale): `lobe machines add <address> <token>` with what it printed, or Limits > Machines > Add a machine.
+3. Choose where models run: Limits > Machines > **Models run on**, or
+
+   ```bash
+   lobe machines run elsewhere   # only the VPS / rented GPUs: your 3090 stays free
+   lobe machines run both        # every machine; the brain picks
+   lobe machines run here        # only this computer (the others are kept)
+   ```
+
+With both, a machine's `speed` (1.0 is as fast as this computer) keeps work on your fast GPU while it's free and hands it to the slower one while the fast one is busy. Lobe sets it for old datacenter GPUs it recognizes (a Tesla K80 is 0.2); change it in Limits or with `lobe machines speed <id> <0.05-1>`. A machine with several GPUs counts all of them.
+
+**A Tesla K80.** Current Ollama doesn't support the K80, so on a K80 the script runs [ollama37](https://github.com/dogkeeper886/ollama37) instead, a fork of Ollama that does (same API), in Docker with NVIDIA's container toolkit and the 470 Tesla driver, the K80's last. Its two 12 GB GPUs count as 24 GB; a model that fits in 12 GB runs faster than one split across both. It pulls `qwen3:14b` and `qwen3.5:9b`.
+
 ### Offline mode you can verify
 
 Models are always local. Offline mode covers everything else: turn it on in Limits, with `lobe offline on`, or with `"offline": true` in the config, and Lobe refuses any connection outside your network (GitHub, MCP servers that need the web), and agent commands run with networking off. The panel lists every connection Lobe has made since it started, which backends are local, and anything that would break the promise, so you can check rather than trust it.

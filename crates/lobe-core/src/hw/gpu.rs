@@ -58,8 +58,31 @@ async fn nvidia() -> Value {
     if r.code != 0 {
         return Value::Null;
     }
-    let Some(line) = r.out.lines().next() else { return Value::Null };
-    parse_nvidia(line)
+    parse_nvidia_all(&r.out)
+}
+
+/// Every NVIDIA GPU in the machine as one: a Tesla K80 is two 12 GB GPUs on
+/// one card, and a model can be split across both, so memory and power add
+/// up, temperature is the hottest one, and use is the average.
+pub fn parse_nvidia_all(out: &str) -> Value {
+    let gpus: Vec<Value> = out.lines().filter(|l| !l.trim().is_empty()).map(parse_nvidia).collect();
+    match gpus.len() {
+        0 => Value::Null,
+        1 => gpus[0].clone(),
+        n => {
+            let sum = |k: &str| r2(gpus.iter().filter_map(|g| g[k].as_f64()).sum());
+            let names: Vec<&str> = gpus.iter().filter_map(|g| g["name"].as_str()).collect();
+            let name = if names.iter().all(|x| *x == names[0]) { format!("{n}× {}", names[0]) } else { names.join(" + ") };
+            let temp = gpus.iter().filter_map(|g| g["temp_c"].as_f64()).fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.max(t))));
+            let limit = gpus.iter().filter_map(|g| g["power_limit_w"].as_f64()).sum::<f64>();
+            json!({
+                "name": name, "vendor": "nvidia", "unified": false, "gpus": n,
+                "vram_used_gb": sum("vram_used_gb"), "vram_total_gb": sum("vram_total_gb"),
+                "util_pct": r2(sum("util_pct") / n as f64), "temp_c": temp,
+                "power_w": sum("power_w"), "power_limit_w": if limit > 0.0 { json!(limit) } else { Value::Null },
+            })
+        }
+    }
 }
 
 pub fn parse_nvidia(line: &str) -> Value {
@@ -188,5 +211,18 @@ mod tests {
         assert_eq!(apple_gpu_gb(32.0, None), 21.33);
         assert_eq!(apple_gpu_gb(64.0, None), 48.0);
         assert_eq!(apple_gpu_gb(64.0, Some(57344.0)), 56.0);
+    }
+
+    #[test]
+    fn a_k80_counts_both_of_its_gpus() {
+        let k = parse_nvidia_all("Tesla K80, 100, 11441, 40, 45, 60.0, 149.00\nTesla K80, 200, 11441, 0, 52, 30.0, 149.00\n");
+        assert_eq!(k["name"], "2× Tesla K80");
+        assert_eq!(k["gpus"], 2);
+        assert!((k["vram_total_gb"].as_f64().unwrap() - 22.35).abs() < 0.02);
+        assert_eq!(k["temp_c"].as_f64(), Some(52.0));
+        assert_eq!(k["util_pct"].as_f64(), Some(20.0));
+        let one = parse_nvidia_all("NVIDIA GeForce RTX 3090, 1024, 24576, 37, 55, 120.5, 350.00\n");
+        assert_eq!(one["name"], "NVIDIA GeForce RTX 3090");
+        assert!(one.get("gpus").is_none());
     }
 }

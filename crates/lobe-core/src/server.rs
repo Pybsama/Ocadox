@@ -234,8 +234,36 @@ async fn api(State(s): State<AppState>, axum::extract::ConnectInfo(peer): axum::
     }
 }
 
+/// Where `lobe node` listens and finds Ollama.
+#[derive(Debug, Clone, Default)]
+pub struct NodeOpts {
+    /// Listen only on this address (a VPS: its Tailscale address), not on all of them.
+    pub bind: Option<String>,
+    /// Ollama's address, if it isn't on 127.0.0.1:11434 (ollama37 listening
+    /// only on the Tailscale address, say). Tried after the usual places.
+    pub ollama: Option<String>,
+}
+
+/// Find the Ollama on this machine: the given address, then 127.0.0.1, then
+/// this machine's Tailscale address.
+async fn find_ollama(http: &reqwest::Client, given: Option<&str>) -> (Option<String>, Option<Value>) {
+    let mut tries: Vec<String> = given.map(|g| g.trim_end_matches('/').to_string()).into_iter().collect();
+    tries.push("http://127.0.0.1:11434".into());
+    if let Some(ts) = tailscale_ip() {
+        tries.push(format!("http://{ts}:11434"));
+    }
+    for url in tries {
+        if let Ok(r) = http.get(format!("{url}/api/tags")).send().await {
+            if let Ok(v) = r.json::<Value>().await {
+                return (Some(url), Some(v));
+            }
+        }
+    }
+    (None, None)
+}
+
 /// `lobe node`: run on another computer so your main Lobe can see its GPU.
-pub async fn node(port: u16, token_file: std::path::PathBuf) -> Result<()> {
+pub async fn node(port: u16, token_file: std::path::PathBuf, opts: NodeOpts) -> Result<()> {
     let token = match std::fs::read_to_string(&token_file).ok().map(|t| t.trim().to_string()).filter(|t| t.len() >= 32) {
         Some(t) => t,
         None => {
@@ -252,22 +280,21 @@ pub async fn node(port: u16, token_file: std::path::PathBuf) -> Result<()> {
         get({
             let token = token.clone();
             let monitor = monitor.clone();
+            let ollama = opts.ollama.clone();
             move |headers: HeaderMap| async move {
                 if headers.get("x-lobe-token").and_then(|v| v.to_str().ok()) != Some(token.as_str()) {
                     return (StatusCode::UNAUTHORIZED, "Wrong token").into_response();
                 }
-                let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(2)).build().unwrap();
-                let tags: Option<Value> = match http.get("http://127.0.0.1:11434/api/tags").send().await {
-                    Ok(r) => r.json().await.ok(),
-                    Err(_) => None,
-                };
+                let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(2)).build().unwrap_or_default();
+                let (ollama_url, tags) = find_ollama(&http, ollama.as_deref()).await;
                 let models: Vec<Value> = tags.as_ref().and_then(|t| t["models"].as_array()).into_iter().flatten().filter_map(|m| m["name"].as_str().map(|s| json!(s))).collect();
-                Json(json!({"hostname": hostname, "hw": monitor.last(), "ollama_up": tags.is_some(), "ollama_models": models})).into_response()
+                Json(json!({"hostname": hostname, "hw": monitor.last(), "ollama_up": tags.is_some(), "ollama_url": ollama_url, "ollama_models": models})).into_response()
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.map_err(|e| anyhow::anyhow!("Couldn't listen on port {port}: {e}"))?;
-    let ip = lan_ip().map(|i| i.to_string()).unwrap_or_else(|| "this-computer".into());
+    let bind = opts.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
+    let listener = tokio::net::TcpListener::bind((bind.as_str(), port)).await.map_err(|e| anyhow::anyhow!("Couldn't listen on {bind}:{port}: {e}"))?;
+    let ip = opts.bind.clone().filter(|b| b != "0.0.0.0").or_else(|| lan_ip().map(|i| i.to_string())).unwrap_or_else(|| "this-computer".into());
     println!("Lobe node is running.\n\nOn your main computer, open Limits > Machines > Add a machine and enter:\n  Address: http://{ip}:{port}\n  Token:   {token}\n\nAlso let your main computer reach this machine's Ollama: start it with OLLAMA_HOST=0.0.0.0\n(on Windows: setx OLLAMA_HOST 0.0.0.0, then restart Ollama).\nPress Ctrl+C to stop.");
     axum::serve(listener, app).await?;
     Ok(())

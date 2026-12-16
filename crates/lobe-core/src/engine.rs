@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "runInfo", "mcpSearch", "mcpInstall", "connectionUrl", "connectionLogin", "connections", "connectionAdd", "connectionRemove", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "redo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "termOpen", "termWrite", "termResize", "termClose", "termList", "powerCapStatus", "allowPowerCap", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "setLocalGpu", "setModelsRunOn", "setMachineSpeed", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "termOpen", "termWrite", "termResize", "termClose", "termList", "powerCapStatus", "allowPowerCap", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
 ];
 
 /// How to start a run.
@@ -800,6 +800,78 @@ impl Engine {
                 self.offline.store(on, Ordering::SeqCst);
                 self.bus.emit(json!({"type": "config", "state": "offline", "offline": on}));
                 Ok(crate::net::report(self))
+            }
+            "setLocalGpu" => {
+                let on = b(0);
+                if !on {
+                    let elsewhere = {
+                        let c = self.cfg.read().unwrap();
+                        c.models.iter().any(|m| m.enabled && c.backends.iter().any(|bk| bk.id == m.backend && bk.machine.is_some()))
+                    };
+                    if !elsewhere {
+                        bail!("Add a machine with models first (Limits > Machines), so there's somewhere for your models to run.");
+                    }
+                }
+                {
+                    let mut c = self.cfg.write().unwrap();
+                    c.local_gpu = on;
+                    // Models have to run somewhere.
+                    if !on {
+                        c.remote_gpus = true;
+                    }
+                    c.persist(|raw| {
+                        raw["local_gpu"] = json!(on);
+                        if !on {
+                            raw["remote_gpus"] = json!(true);
+                        }
+                    });
+                }
+                if !on {
+                    // Free this computer's GPU now.
+                    let here: Vec<String> = self.scheduler.resident().keys().filter(|id| self.scheduler.machine_of(id) == "local").cloned().collect();
+                    for id in here {
+                        let _ = self.scheduler.unload(&id).await;
+                    }
+                }
+                self.bus.emit(json!({"type": "config", "state": "local_gpu", "local_gpu": on}));
+                Ok(crate::cluster::status(self))
+            }
+            "setModelsRunOn" => {
+                // "here" (this computer), "elsewhere" (your VPS or rented GPUs), or "both".
+                let to = s(0);
+                let (here, away) = match to.as_str() {
+                    "here" => (true, false),
+                    "elsewhere" => (false, true),
+                    "both" => (true, true),
+                    _ => bail!("Choose where models run: here, elsewhere or both."),
+                };
+                if away && self.cfg.read().unwrap().machines.is_empty() {
+                    bail!("Add your VPS or rented GPU first (Limits > Machines, or `lobe machines add`), so there's somewhere else for your models to run.");
+                }
+                {
+                    let mut c = self.cfg.write().unwrap();
+                    c.remote_gpus = away;
+                    c.persist(|raw| raw["remote_gpus"] = json!(away));
+                }
+                // The rest (checks, freeing this GPU) is setLocalGpu's.
+                Box::pin(self.call("setLocalGpu", vec![json!(here)])).await
+            }
+            "setMachineSpeed" => {
+                let id = s(0);
+                let speed = args.get(1).and_then(Value::as_f64).filter(|v| *v > 0.0 && *v <= 1.0).ok_or_else(|| anyhow!("Speed is from 0.05 (much slower) to 1 (as fast as this computer)."))?.max(0.05);
+                {
+                    let mut c = self.cfg.write().unwrap();
+                    let m = c.machines.iter_mut().find(|m| m.id == id).ok_or_else(|| anyhow!("There's no machine {id}."))?;
+                    m.speed = Some(speed);
+                    c.persist(|raw| {
+                        if let Some(list) = raw["machines"].as_array_mut() {
+                            for m in list.iter_mut().filter(|m| m["id"] == id.as_str()) {
+                                m["speed"] = json!(speed);
+                            }
+                        }
+                    });
+                }
+                Ok(crate::cluster::status(self))
             }
             "setupApply" => {
                 let ids: Vec<String> = args.first().and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();

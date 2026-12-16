@@ -25,6 +25,14 @@ use std::sync::Arc;
 const PRIOR_WEIGHT: f64 = 4.0;
 /// Points subtracted per unit of expected load time.
 const SWAP_PENALTY: f64 = 1.5;
+/// Points off for a slow machine (a K80, say), per unit of speed it lacks,
+/// while a full-speed one is free: at a quarter speed that's 30 points, so it
+/// only gets work when the fast GPU is busy.
+const SLOW_PENALTY: f64 = 40.0;
+/// Points off for every model on a full-speed machine while all of those are
+/// busy, so a free slower machine picks up the work instead of queueing.
+/// (Without a slower machine this moves every candidate equally.)
+const BUSY_PENALTY: f64 = 15.0;
 /// Points subtracted from a model whose tool calls failed the model check
 /// (`lobe doctor`): agents work through tools, so any working model should win.
 const BROKEN_TOOLS_PENALTY: f64 = 50.0;
@@ -65,6 +73,14 @@ impl Router {
 
     /// Enabled, and not known to be offline or missing. Unchecked models count as usable.
     pub fn usable(&self, id: &str) -> bool {
+        // "Only my other machines": nothing runs on this computer's GPU.
+        {
+            let c = self.cfg.read().unwrap();
+            let here = self.scheduler.machine_of(id) == "local";
+            if (here && !c.local_gpu) || (!here && !c.remote_gpus) {
+                return false;
+            }
+        }
         let enabled = self.cfg.read().unwrap().model(id).map(|m| m.enabled).unwrap_or(false);
         enabled && self.availability.read().unwrap().get(id).map(|s| s == "ready").unwrap_or(true)
     }
@@ -219,6 +235,9 @@ impl Router {
         let broken = self.broken_tools();
         let k = if mode == "learned" { self.calibration(skill, &models) } else { 1.0 };
         let mut out = vec![];
+        let fast_free = self.scheduler.fast_machine_free();
+        // With only other machines in use, "slower than this computer" means nothing.
+        let compare_speed = self.cfg.read().unwrap().local_gpu;
         for m in &models {
             if vram::estimate(m, None).total > self.scheduler.budget_for(&m.id) || !self.usable(&m.id) {
                 continue;
@@ -238,6 +257,18 @@ impl Router {
                 if broken.contains(&m.id) {
                     score -= BROKEN_TOOLS_PENALTY;
                     note.push_str(", tool calls failed the model check");
+                }
+                let speed = self.scheduler.speed_of(&m.id);
+                if compare_speed && speed < 0.99 {
+                    if fast_free {
+                        score -= (1.0 - speed) * SLOW_PENALTY;
+                        note.push_str(", slower machine (used when the fast GPU is busy)");
+                    } else {
+                        note.push_str(", on the slower machine while the fast GPU is busy");
+                    }
+                } else if compare_speed && !fast_free {
+                    score -= BUSY_PENALTY;
+                    note.push_str(", its GPU is busy");
                 }
                 let swap = self.scheduler.swap_cost(&m.id);
                 score -= swap * SWAP_PENALTY;

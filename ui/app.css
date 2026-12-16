@@ -566,3 +566,8 @@ body.ade #termClose, body.ade #termNewShell, body.ade #termNewChat, body.ade #vi
 .ade-side[hidden] { display: none; }
 .ade-classic { margin-top: auto; align-self: flex-start; padding-left: 0; }
 @media (max-width: 760px) { .ade-side { width: 180px; } body.ade .term { left: 180px; } }
+
+.rent-help { margin: var(--s3) 0; }
+.rent-help summary { cursor: pointer; }
+.rent-help .cmd { white-space: pre-wrap; word-break: break-all; background: #0f1838; padding: var(--s2); border: 1px solid var(--rule); font-size: var(--t-xs); }
+.machine-list .speed { margin-top: var(--s2); max-width: 280px; }

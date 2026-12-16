@@ -6,6 +6,10 @@
 //! address and token: Lobe adds that machine's Ollama as a backend, adds the
 //! models it already has as lobes, and gives the machine its own VRAM budget,
 //! so a vision model can run on the Mac while the coder runs on the 3090.
+//!
+//! A machine can be slower than this one (`speed`, set for old datacenter
+//! GPUs such as a K80 on a VPS): the brain uses it while the fast GPU is
+//! busy. scripts/gpu-node.sh sets up a VPS or rented GPU (ollama37 on a K80) over Tailscale.
 
 use crate::engine::Engine;
 use anyhow::{anyhow, bail, Result};
@@ -70,7 +74,11 @@ pub async fn add(engine: &Arc<Engine>, node_url: &str, token: &str) -> Result<Va
     let ram = s["hw"]["ram_total_gb"].as_f64().unwrap_or(0.0);
     // Without an NVIDIA GPU (a Mac, say), models live in shared memory: use most of it.
     let vram = gpu["vram_total_gb"].as_f64().filter(|v| *v > 0.0).unwrap_or((ram * 0.7).floor());
-    let ollama_url = format!("http://{host}:11434");
+    // The node says where its Ollama answers (it may listen only on the
+    // Tailscale address); otherwise the usual port on the node's address.
+    let ollama_port = s["ollama_url"].as_str().and_then(|u| u.rsplit(':').next()).and_then(|p| p.trim_end_matches('/').parse::<u16>().ok()).unwrap_or(11434);
+    let ollama_url = format!("http://{host}:{ollama_port}");
+    let speed = gpu["name"].as_str().and_then(old_gpu_speed);
     let installed: Vec<String> = s["ollama_models"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(String::from)).collect();
     let backend_id = format!("{id}-ollama");
     let preset: Value = serde_json::from_str(crate::setup::PRESET)?;
@@ -92,7 +100,10 @@ pub async fn add(engine: &Arc<Engine>, node_url: &str, token: &str) -> Result<Va
     let workspace = engine.cfg.read().unwrap().workspace.clone();
     let text = std::fs::read_to_string(&path).map_err(|_| anyhow!("Lobe has no config file yet. Run the setup first."))?;
     let mut raw: Value = serde_json::from_str(&text)?;
-    let machine = json!({"id": id, "name": name, "vram_gb": vram, "node_url": node_url, "token": token.trim()});
+    let mut machine = json!({"id": id, "name": name, "vram_gb": vram, "node_url": node_url, "token": token.trim()});
+    if let Some(sp) = speed {
+        machine["speed"] = json!(sp);
+    }
     let arr = |raw: &mut Value, k: &str| -> Vec<Value> { raw[k].as_array().cloned().unwrap_or_default() };
     let mut machines = arr(&mut raw, "machines");
     machines.retain(|m| m["id"] != id.as_str());
@@ -111,9 +122,23 @@ pub async fn add(engine: &Arc<Engine>, node_url: &str, token: &str) -> Result<Va
     engine.reload(cfg);
     engine.refresh_availability().await;
     Ok(json!({
-        "id": id, "name": name, "vram_gb": vram, "gpu": gpu["name"], "models": models.iter().map(|m| m["id"].clone()).collect::<Vec<_>>(),
+        "id": id, "name": name, "vram_gb": vram, "gpu": gpu["name"], "speed": speed, "models": models.iter().map(|m| m["id"].clone()).collect::<Vec<_>>(),
         "ollama_reachable": !installed.is_empty() || s["ollama_up"] == true,
     }))
+}
+
+/// Old datacenter GPUs, next to an RTX 3090 for running models: the brain
+/// gives them work when the fast GPU is busy. (You can change `speed` for
+/// the machine in lobe.config.json.)
+pub fn old_gpu_speed(name: &str) -> Option<f64> {
+    let n = name.to_uppercase();
+    if ["K80", "K40", "K20", "K10"].iter().any(|k| n.contains(k)) {
+        Some(0.2)
+    } else if ["M40", "M60", "M10", "M4 ", "P4 ", "P40", "P100"].iter().any(|k| n.contains(k) || n.ends_with(k.trim())) {
+        Some(if n.contains('P') { 0.4 } else { 0.3 })
+    } else {
+        None
+    }
 }
 
 pub fn remove(engine: &Arc<Engine>, id: &str) -> Result<()> {
@@ -129,6 +154,10 @@ pub fn remove(engine: &Arc<Engine>, id: &str) -> Result<()> {
     if let Some(a) = raw["models"].as_array_mut() {
         a.retain(|m| !backends.iter().any(|b| m["backend"] == b.as_str()));
     }
+    // With no other machine left, models run on this computer again.
+    if raw["machines"].as_array().map(|a| a.is_empty()).unwrap_or(true) && raw["local_gpu"] == false {
+        raw["local_gpu"] = json!(true);
+    }
     std::fs::write(&path, serde_json::to_string_pretty(&raw)? + "\n")?;
     engine.reload(crate::Config::load(&path, Some(&workspace))?);
     engine.machine_stats.lock().unwrap().remove(id);
@@ -141,15 +170,30 @@ pub fn status(engine: &Engine) -> Value {
     let st = engine.machine_stats.lock().unwrap().clone();
     let mut out = vec![json!({
         "id": "local", "name": "This computer", "vram_gb": engine.scheduler.budget(), "used_gb": engine.scheduler.used(), "online": true,
-        "gpu": engine.monitor.last()["gpu"],
+        "gpu": engine.monitor.last()["gpu"], "runs_models": cfg.local_gpu,
+        "models_run_on": match (cfg.local_gpu, cfg.remote_gpus && !cfg.machines.is_empty()) { (true, true) => "both", (false, _) => "elsewhere", _ => "here" },
     })];
     for m in &cfg.machines {
         let s = st.get(&m.id).cloned().unwrap_or(json!({}));
         out.push(json!({
             "id": m.id, "name": m.name, "vram_gb": m.vram_gb, "used_gb": engine.scheduler.used_on(&m.id),
-            "online": s["online"], "error": s["error"], "gpu": s["stats"]["hw"]["gpu"], "node": m.node_url,
+            "online": s["online"], "error": s["error"], "gpu": s["stats"]["hw"]["gpu"], "node": m.node_url, "speed": m.speed.unwrap_or(1.0),
             "models": cfg.models.iter().filter(|x| cfg.backends.iter().any(|b| b.id == x.backend && b.machine.as_deref() == Some(m.id.as_str()))).map(|x| x.id.clone()).collect::<Vec<_>>(),
         }));
     }
     json!(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_gpus_are_marked_slower() {
+        assert_eq!(old_gpu_speed("2× Tesla K80"), Some(0.2));
+        assert_eq!(old_gpu_speed("Tesla P40"), Some(0.4));
+        assert_eq!(old_gpu_speed("Tesla M40 24GB"), Some(0.3));
+        assert_eq!(old_gpu_speed("NVIDIA GeForce RTX 3090"), None);
+        assert_eq!(old_gpu_speed("NVIDIA GeForce RTX 4060"), None);
+    }
 }

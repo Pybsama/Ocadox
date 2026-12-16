@@ -38,6 +38,11 @@ pub struct MachineSpec {
     /// `lobe node` on that machine, for live GPU stats (optional).
     pub node_url: Option<String>,
     pub token: Option<String>,
+    /// How fast its GPU is next to this computer's (1.0 the same, 0.25 a
+    /// quarter as fast). The brain sends work to a slower machine when this
+    /// one is busy, not before. Unset means as fast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -512,6 +517,12 @@ pub struct Config {
     pub offline: bool,
     /// Other computers whose GPUs Lobe can use. Backends name theirs with `machine`.
     pub machines: Vec<MachineSpec>,
+    /// Run models on this computer too. Off, only your other machines run
+    /// models (a rented GPU, say), and this computer's GPU stays free.
+    pub local_gpu: bool,
+    /// Run models on your other machines (VPS, rented GPU). Off, they're
+    /// kept but only this computer runs models.
+    pub remote_gpus: bool,
     /// Where `lobe bench share --send` posts results: a board you or a
     /// friend host with `lobe board-server`. Empty: nothing is sent.
     pub leaderboard_url: String,
@@ -575,6 +586,8 @@ impl Default for Config {
             parallel_steps: 2,
             offline: false,
             machines: vec![],
+            local_gpu: true,
+            remote_gpus: true,
             leaderboard_url: String::new(),
             default_style: "agent".into(),
             attempts: 2,

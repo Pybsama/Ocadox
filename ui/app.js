@@ -401,6 +401,7 @@
   }
   function renderMachines(list) {
     if (!list) return;
+    const local = list.find(m => m.id === 'local');
     $('machineList').innerHTML = list.map(m => {
       const pct = m.vram_gb ? Math.min(100, (m.used_gb || 0) / m.vram_gb * 100) : 0;
       const gpu = m.gpu && m.gpu.name ? m.gpu.name : (m.id === 'local' ? 'No NVIDIA GPU' : 'GPU unknown');
@@ -409,6 +410,13 @@
         <p><b>${esc(m.name || m.id)}</b> <span class="hint">${esc(gpu)}${live}${m.online === false ? '. Offline: ' + esc(m.error || 'not answering') : ''}</span></p>
         <div class="mbar"><span style="width:${pct.toFixed(0)}%"></span></div>
         <p class="hint">Lobe is using ${(m.used_gb || 0).toFixed(1)} of ${(+m.vram_gb || 0).toFixed(1)} GB${m.models ? `. ${m.models.length} model${m.models.length === 1 ? '' : 's'}` : ''}</p>
+        ${m.id === 'local' && list.length > 1 ? `<label class="field runs-on"><span>Models run on</span><select data-runs-on>
+            ${[['both', 'This computer and my other machines'], ['elsewhere', 'Only my VPS or rented GPUs'], ['here', 'Only this computer']].map(([v, l]) => `<option value="${v}" ${m.models_run_on === v ? 'selected' : ''}>${l}</option>`).join('')}
+          </select></label>
+          <p class="hint">${m.models_run_on === 'elsewhere' ? "Your models run on your other machines, and this computer's GPU stays free. Your code stays here." : m.models_run_on === 'here' ? 'Your other machines are kept, but not used.' : 'The brain uses every machine, each for what it does best.'}</p>` : ''}
+        ${m.id !== 'local' && local && local.models_run_on === 'both' ? `<label class="field speed"><span>Speed next to this computer</span><select data-speed="${esc(m.id)}">
+          ${[[1, 'As fast'], [0.5, 'Half as fast'], [0.3, 'About a third'], [0.2, 'About a fifth (Tesla K80)'], [0.1, 'Much slower']].map(([v, l]) => `<option value="${v}" ${Math.abs((m.speed || 1) - v) < 0.01 ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></label>${(m.speed || 1) < 0.99 ? '<p class="hint">The brain gives it work while this computer\'s GPU is busy.</p>' : ''}` : ''}
         ${m.id !== 'local' ? `<button class="btn btn-quiet" type="button" data-rm-machine="${esc(m.id)}">Remove</button>` : ''}
       </li>`;
     }).join('');
@@ -1714,6 +1722,19 @@
     $('machineList').addEventListener('click', async ev => {
       const b = ev.target.closest('[data-rm-machine]');
       if (b) renderMachines(await tryApi('removeMachine', b.dataset.rmMachine));
+    });
+    $('machineList').addEventListener('change', async ev => {
+      const t = ev.target;
+      if (t.matches('[data-runs-on]')) {
+        const r = await tryApi('setModelsRunOn', t.value);
+        if (!r) { tryApi('machines').then(renderMachines); return; }
+        renderMachines(r);
+        toast({ elsewhere: "Your models now run on your VPS or rented GPUs. This computer's GPU is free.", here: 'Your models now run only on this computer.', both: 'Your models run on every machine.' }[t.value]);
+        refreshSoon();
+      } else if (t.matches('[data-speed]')) {
+        const r = await tryApi('setMachineSpeed', t.dataset.speed, +t.value);
+        if (r) renderMachines(r);
+      }
     });
     $('phoneBtn').addEventListener('click', async () => renderPhone(await tryApi('phone', $('phoneOut').hidden)));
     $('offlineOn').addEventListener('change', async () => { const r = await tryApi('setOffline', $('offlineOn').checked); if (r) { renderNet(r); toast(r.offline ? 'Offline mode is on.' : 'Offline mode is off.'); refreshSoon(); } });
