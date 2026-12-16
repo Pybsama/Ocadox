@@ -496,6 +496,20 @@ table.cmp td.bad { color: var(--bone-dim); }
 .term-head { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s3); border-bottom: 1px solid var(--rule); }
 .term-head select { background: var(--field); color: var(--bone); border: 1px solid var(--rule); font: inherit; font-size: var(--t-s); padding: 2px var(--s1); }
 .term-status { flex: 1; font-size: var(--t-xs); color: var(--bone-dim); }
+.run-term { margin: 0 0 var(--s2); padding-left: 0; font-size: var(--t-s); }
+.term-tabs { display: flex; gap: 2px; overflow-x: auto; max-width: 50%; }
+.term-tab { background: transparent; color: var(--bone-dim); border: 1px solid transparent; border-bottom: 0; font: inherit; font-size: var(--t-s); padding: 3px var(--s2); cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.term-tab.on { color: var(--bone); border-color: var(--rule); background: #0a1130; }
+.term-tab:focus-visible { outline: 2px solid var(--hot-1); outline-offset: -2px; }
+.term-tab .term-x { opacity: .6; padding: 0 2px; }
+.term-tab .term-x:hover { opacity: 1; color: var(--hot-1); }
+.term-tab.done { font-style: italic; }
+.term.pty-on { grid-template-rows: auto 1fr; }
+.term.pty-on .term-out, .term.pty-on .term-in { display: none; }
+.term-ptys { display: none; min-height: 0; }
+.term.pty-on .term-ptys { display: block; position: relative; background: #0a1130; }
+.term-pty { position: absolute; inset: 0; padding: 4px 0 0 var(--s2); }
+.term-pty[hidden] { display: none; }
 .term-out { margin: 0; padding: var(--s2) var(--s3); overflow: auto; font: 13px/1.45 var(--code); color: var(--bone); white-space: pre-wrap; word-break: break-word; }
 .term-out .term-cmd { color: var(--hot-1); }
 .term-out .term-err { color: #ffb3a6; }
@@ -528,3 +542,26 @@ table.cmp td.bad { color: var(--bone-dim); }
 .copy-bar:empty { display: none; }
 
 .worker-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+/* ---- terminal view: the CLI fills the window, chats and tasks down the side ---- */
+.ade-side { position: fixed; left: 0; top: var(--top-h, 70px); bottom: 0; width: 260px; z-index: 31; overflow-y: auto; background: #0c1433; border-right: 1px solid var(--rule); padding: var(--s3); }
+.ade-new { display: flex; gap: var(--s2); margin-bottom: var(--s4); }
+.ade-new .btn { flex: 1; }
+.ade-head { font-size: var(--t-xs); font-weight: 500; color: var(--bone-dim); margin: var(--s3) 0 var(--s1); }
+.ade-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.ade-item { width: 100%; text-align: left; background: transparent; border: 1px solid transparent; color: var(--bone); padding: 6px var(--s2); cursor: pointer; display: grid; gap: 2px; }
+.ade-item:hover { background: #121c44; }
+.ade-item.on { border-color: var(--rule-strong); background: #121c44; }
+.ade-item small { color: var(--bone-dim); font-size: var(--t-xs); }
+.ade-item .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--bone-dim); vertical-align: middle; }
+.ade-item[data-state="running"] .dot, .ade-item[data-state="planning"] .dot { background: var(--hot-1); }
+.ade-item[data-state="done"] .dot { background: #6fd39a; }
+.ade-item[data-state="failed"] .dot, .ade-item[data-state="stopped"] .dot { background: #ff8b7a; }
+.ade-hint { color: var(--bone-dim); font-size: var(--t-xs); margin-top: var(--s3); }
+body.ade .layout, body.ade .composer, body.ade .paused-banner { visibility: hidden; }
+body.ade .term { top: var(--top-h, 70px); left: 260px; height: auto; box-shadow: none; border-top: 0; }
+body.ade #termClose, body.ade #termNewShell, body.ade #termNewChat, body.ade #viewBtn { display: none; }
+.ade-side { display: flex; flex-direction: column; }
+.ade-side[hidden] { display: none; }
+.ade-classic { margin-top: auto; align-self: flex-start; padding-left: 0; }
+@media (max-width: 760px) { .ade-side { width: 180px; } body.ade .term { left: 180px; } }

@@ -543,7 +543,11 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
                     Ok(()) => {
                         let secs = (n("timeout").unwrap_or(120_000) / 1000).clamp(1, 600);
                         let before = if run.scope.is_empty() { Default::default() } else { crate::folders::snapshot(&root).await };
+                        // The task's terminal tab shows the agent's commands as they run.
+                        engine.bus.emit(json!({"type": "agentShell", "runId": run.id, "command": s("command"), "dir": dir}));
+                        let began = std::time::Instant::now();
                         let mut out = run_command(run, &s("command"), &dir, secs).await;
+                        engine.bus.emit(json!({"type": "agentShell", "runId": run.id, "output": out.chars().take(20_000).collect::<String>(), "seconds": began.elapsed().as_secs()}));
                         let undone = crate::folders::undo_outside(&root, &run.scope, &before).await;
                         if !undone.is_empty() {
                             out.push_str(&format!("\n\nUndone, because they're outside this task's folder ({}): {}.", crate::folders::describe(&run.scope), undone.join(", ")));

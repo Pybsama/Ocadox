@@ -29,7 +29,7 @@ impl Bus {
             o.entry("at").or_insert(json!(crate::now_secs()));
         }
         let t = e["type"].as_str().unwrap_or("");
-        if t != "token" && t != "hw" {
+        if t != "token" && t != "hw" && t != "pty" {
             let mut r = self.recent.lock().unwrap();
             // Screenshots are big; late joiners get the review without the picture.
             let mut kept = e.clone();

@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "runInfo", "mcpSearch", "mcpInstall", "connectionUrl", "connectionLogin", "connections", "connectionAdd", "connectionRemove", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "redo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "termOpen", "termWrite", "termResize", "termClose", "termList", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
 ];
 
 /// How to start a run.
@@ -875,6 +875,17 @@ impl Engine {
             "termStart" => crate::terminal::start(self, &s(0), Some(s(1).as_str())).await,
             "termInput" => crate::terminal::input(&s(0), &s(1)).await.map(|_| Value::Null),
             "termStop" => crate::terminal::stop(&s(0)).await.map(|_| Value::Null),
+            "termOpen" => {
+                let n = |i: usize, d: u64| args.get(i).and_then(Value::as_u64).unwrap_or(d).min(1000) as u16;
+                crate::pty::open(self, &s(0), Some(s(1).as_str()), n(2, 100), n(3, 30))
+            }
+            "termWrite" => crate::pty::input(&s(0), &s(1)).map(|_| Value::Null),
+            "termResize" => {
+                let n = |i: usize| args.get(i).and_then(Value::as_u64).unwrap_or(0).min(1000) as u16;
+                crate::pty::resize(&s(0), n(1), n(2)).map(|_| Value::Null)
+            }
+            "termClose" => crate::pty::close(&s(0)).map(|_| Value::Null),
+            "termList" => Ok(crate::pty::list()),
             "commitMessage" => {
                 let r = self.run(&s(0))?;
                 let ws = self.cfg.read().unwrap().workspace.clone();

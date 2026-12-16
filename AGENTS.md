@@ -23,7 +23,7 @@ any agent (Lobe itself included) changing this repository.
 ## Rules
 
 - **Local models only.** Never add a call to a cloud AI service. Model servers must pass `net::is_local`.
-- **Plain HTML, CSS and JavaScript** in `ui/` and `editors/`. No frameworks, bundlers or npm packages.
+- **Plain HTML, CSS and JavaScript** in `ui/` and `editors/`. No frameworks, bundlers or npm packages. The one exception is xterm.js (MIT), copied into `ui/vendor/xterm/` (never from a CDN) for the terminal tabs, and loaded only when a terminal opens.
 - **Words people see are plain and specific**: sentence case, say what happens ("Save agent", not "Submit"), errors say what to do next.
 - **Keep the build clean**: `cargo clippy --all-targets -- -D warnings` must pass. No `unwrap()` on anything a user can cause; return an `anyhow` error with a plain message.
 - **Every new behaviour gets a test**, in the module's `#[cfg(test)] mod tests` or in `crates/lobe-core/tests/`. Demo models (`demo_cfg`) let a test run a whole task without a GPU.

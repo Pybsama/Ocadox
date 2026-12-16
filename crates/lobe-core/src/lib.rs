@@ -55,6 +55,7 @@ pub mod orchestrator;
 pub mod pack;
 pub mod patch;
 pub mod proc;
+pub mod pty;
 pub mod repair;
 pub mod run;
 pub mod runstore;

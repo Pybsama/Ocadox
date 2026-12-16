@@ -49,6 +49,9 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("fonts/schibsted-grotesk-latin-400-normal.woff2", "font/woff2", include_bytes!("../../../ui/fonts/schibsted-grotesk-latin-400-normal.woff2")),
     ("fonts/schibsted-grotesk-latin-500-normal.woff2", "font/woff2", include_bytes!("../../../ui/fonts/schibsted-grotesk-latin-500-normal.woff2")),
     ("fonts/schibsted-grotesk-latin-700-normal.woff2", "font/woff2", include_bytes!("../../../ui/fonts/schibsted-grotesk-latin-700-normal.woff2")),
+    ("vendor/xterm/xterm.js", "text/javascript", include_bytes!("../../../ui/vendor/xterm/xterm.js")),
+    ("vendor/xterm/addon-fit.js", "text/javascript", include_bytes!("../../../ui/vendor/xterm/addon-fit.js")),
+    ("vendor/xterm/xterm.css", "text/css", include_bytes!("../../../ui/vendor/xterm/xterm.css")),
 ];
 
 fn random_token(n: usize) -> String {

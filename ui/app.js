@@ -70,6 +70,7 @@
     let st;
     try { st = await Lobe.call('state'); } catch (e) { toast(e.message); return; }
     S.state = st;
+    if (typeof renderAde === 'function') renderAde();
     renderRunTabs();
     $('offlineBadge').hidden = !st.offline;
     if (st.setup_needed && !S.setupShown) { S.setupShown = true; openSetup(); }
@@ -232,6 +233,7 @@
     if (!run) return;
     // Follow-ups carry a note for the models; show only what you typed.
     $('runTask').textContent = run.task.split('\n\n(This follows up')[0];
+    $('runTermBtn').hidden = !!run.replay || ['merged', 'discarded'].includes(run.state);
     $('runState').textContent = (RUN_TEXT[run.state] || '') + (run.detail ? ` ${run.detail}` : '');
     renderSteps();
     const finished = ['done', 'failed', 'stopped'].includes(run.state);
@@ -774,10 +776,17 @@
         renderSteps();
         break;
       case 'check':
+        agentShellEvent({ runId: e.runId, command: e.command, label: 'check', output: e.output, seconds: null, ok: e.ok });
         activity(e.ok ? 'a-pass' : 'a-fail', `<b>Check ${e.ok ? 'passed' : 'failed'}</b> ${esc(e.command)}${e.ok ? '' : '<br>' + esc(e.output.slice(-300))}`);
         break;
       case 'term':
         termEvent(e);
+        break;
+      case 'pty':
+        ptyEvent(e);
+        break;
+      case 'agentShell':
+        agentShellEvent(e);
         break;
       case 'app-update':
         $('updateBtn').hidden = false;
@@ -1057,8 +1066,165 @@
       const runs = (S.state && S.state.runs || []).filter(r => r.root && !['merged', 'discarded'].includes(r.state) && !r.replay);
       sel.innerHTML = '<option value="">In your project</option>' + runs.slice(-5).reverse().map(r => `<option value="${esc(r.id)}">In the run “${esc(r.task.split('\n')[0].slice(0, 40))}”</option>`).join('');
       sel.value = [...sel.options].some(o => o.value === cur) ? cur : '';
-      $('termCmd').focus();
+      if (P.on && P.tabs.get(P.on)) requestAnimationFrame(() => { ptyFit(P.tabs.get(P.on)); P.tabs.get(P.on).term.focus(); });
+      else $('termCmd').focus();
     }
+  }
+
+  // Real terminals (tabs beside "Commands"). xterm.js only loads the first
+  // time one opens, so the app is exactly as before until then.
+  const P = { tabs: new Map(), on: '', loading: null, early: {} };
+  function loadXterm() {
+    if (window.Terminal && window.FitAddon) return Promise.resolve();
+    if (P.loading) return P.loading;
+    const css = document.createElement('link');
+    css.rel = 'stylesheet'; css.href = 'vendor/xterm/xterm.css';
+    document.head.appendChild(css);
+    const js = src => new Promise((ok, fail) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => fail(new Error(`Couldn't load ${src}`)); document.head.appendChild(s); });
+    P.loading = js('vendor/xterm/xterm.js').then(() => js('vendor/xterm/addon-fit.js'));
+    return P.loading;
+  }
+  function ptyShow(id) {
+    P.on = id || '';
+    $('term').classList.toggle('pty-on', !!P.on);
+    for (const b of $('termTabs').querySelectorAll('.term-tab')) {
+      const on = (b.dataset.tab || '') === P.on;
+      b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on));
+    }
+    for (const [tid, tab] of P.tabs) tab.box.hidden = tid !== P.on;
+    const tab = P.tabs.get(P.on);
+    $('termClear').hidden = false;
+    if (tab) { requestAnimationFrame(() => { ptyFit(tab); tab.term.focus(); }); }
+    else $('termCmd').focus();
+    renderAde();
+  }
+  function ptyFit(tab) {
+    if (!tab || tab.box.hidden || !tab.box.clientWidth) return;
+    try { tab.fit.fit(); } catch (_) { return; }
+    if (tab.id && !tab.done && (tab.cols !== tab.term.cols || tab.rows !== tab.term.rows)) {
+      tab.cols = tab.term.cols; tab.rows = tab.term.rows;
+      api('termResize', tab.id, tab.cols, tab.rows).catch(() => {});
+    }
+  }
+  async function ptyOpen(what, runId) {
+    if (!(window.Lobe && window.Lobe.isDesktop) && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') { toast('Terminals only open on this computer.'); return; }
+    toggleTerm(true);
+    try { await loadXterm(); } catch (err) { toast(err.message); return; }
+    const box = document.createElement('div');
+    box.className = 'term-pty';
+    $('termPtys').appendChild(box);
+    $('term').classList.add('pty-on');
+    const term = new (window.Terminal.Terminal || window.Terminal)({
+      cursorBlink: true, fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--code').trim() || 'monospace', fontSize: 13, scrollback: 5000, allowProposedApi: false,
+      theme: { background: '#0a1130', foreground: '#ece6da', cursor: '#ff8a5c', selectionBackground: '#33407a' },
+    });
+    const fit = new (window.FitAddon.FitAddon || window.FitAddon)();
+    term.loadAddon(fit);
+    term.open(box);
+    try { fit.fit(); } catch (_) {}
+    let r;
+    try { r = await api('termOpen', what, runId || '', term.cols, term.rows); }
+    catch (err) { term.dispose(); box.remove(); if (!P.tabs.size) $('term').classList.remove('pty-on'); toast(err.message || String(err)); return; }
+    const tab = { id: r.id, run: r.run || '', title: r.title, term, fit, box, cols: term.cols, rows: term.rows, done: false };
+    P.tabs.set(r.id, tab);
+    // Keys go out one batch at a time, so they can't arrive out of order.
+    tab.queue = ''; tab.sending = false;
+    const flush = async () => {
+      if (tab.sending || !tab.queue || tab.done) return;
+      tab.sending = true;
+      while (tab.queue && !tab.done) {
+        const d = tab.queue; tab.queue = '';
+        try { await api('termWrite', tab.id, d); } catch (_) { break; }
+      }
+      tab.sending = false;
+    };
+    term.onData(d => { tab.queue += d; flush(); });
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'term-tab'; b.setAttribute('role', 'tab'); b.dataset.tab = r.id; b.title = r.cwd || '';
+    b.innerHTML = `<span>${esc(r.title)}</span><span class="term-x" role="button" aria-label="Close ${esc(r.title)}" data-close="${esc(r.id)}">×</span>`;
+    $('termTabs').appendChild(b);
+    if (tab.run) term.write(`\x1b[2mThis terminal is in the task's own copy. The commands its agents run show up here too.\x1b[0m\r\n`);
+    for (const e of (P.early[r.id] || [])) ptyEvent(e);
+    delete P.early[r.id];
+    ptyShow(r.id);
+  }
+  function ptyClose(id) {
+    const tab = P.tabs.get(id);
+    if (!tab) return;
+    if (!tab.done) api('termClose', id).catch(() => {});
+    tab.term.dispose(); tab.box.remove();
+    P.tabs.delete(id);
+    const b = $('termTabs').querySelector(`[data-tab="${CSS.escape(id)}"]`);
+    if (b) b.remove();
+    if (P.on === id) ptyShow([...P.tabs.keys()].pop() || '');
+    renderAde();
+  }
+  function ptyEvent(e) {
+    const tab = P.tabs.get(e.id);
+    if (!tab) { (P.early[e.id] = P.early[e.id] || []).push(e); return; }
+    if (e.data) tab.term.write(e.data);
+    if ('exit' in e) {
+      tab.done = true;
+      tab.term.write(`\r\n\x1b[2m[Closed${e.exit != null ? `, exit ${e.exit}` : ''}. Close the tab or open a new terminal.]\x1b[0m\r\n`);
+      const b = $('termTabs').querySelector(`[data-tab="${CSS.escape(e.id)}"]`);
+      if (b) b.classList.add('done');
+      renderAde();
+    }
+  }
+  // The agent's own commands, shown in that task's terminal tabs.
+  function agentShellEvent(e) {
+    for (const tab of P.tabs.values()) {
+      if (tab.run !== e.runId || tab.done) continue;
+      if (e.command != null) tab.term.write(`\r\n\x1b[38;5;209m▸ ${e.label || 'agent ran'}: ${e.command.replace(/\r?\n/g, '\r\n  ')}\x1b[0m\r\n`);
+      if (e.output != null) tab.term.write(`\x1b[2m${e.output.replace(/\r?\n/g, '\r\n')}\x1b[0m\r\n` + (e.ok === false ? '\x1b[31m(failed)\x1b[0m\r\n' : e.ok ? '\x1b[32m(passed)\x1b[0m\r\n' : e.seconds != null ? `\x1b[2m(${e.seconds}s)\x1b[0m\r\n` : ''));
+    }
+  }
+  window.addEventListener('resize', () => { setTopH(); ptyFit(P.tabs.get(P.on)); });
+
+  // Terminal view: like other ADEs, `lobe chat` fills the window with chats
+  // and tasks down the side. The classic view is one click away and stays the
+  // default until you switch.
+  function setTopH() { const h = document.querySelector('.top'); if (h) document.documentElement.style.setProperty('--top-h', h.offsetHeight + 'px'); }
+  function adeOn() { return document.body.classList.contains('ade'); }
+  function setView(ade) {
+    document.body.classList.toggle('ade', ade);
+    $('adeSide').hidden = !ade;
+    try { localStorage.setItem('lobe.view', ade ? 'terminal' : 'classic'); } catch (_) {}
+    setTopH();
+    if (ade) {
+      toggleTerm(true);
+      renderAde();
+      if (![...P.tabs.values()].some(t => !t.done)) ptyOpen('chat', '');
+      else ptyShow(P.on || [...P.tabs.keys()].pop());
+    } else {
+      toggleTerm(false);
+    }
+  }
+  function adeTasks() { return (S.state && S.state.runs || []).filter(r => !['merged', 'discarded'].includes(r.state) && !r.replay).slice(-30).reverse(); }
+  function renderAde() {
+    if (!adeOn()) return;
+    const cur = P.tabs.get(P.on);
+    const item = (key, title, sub, state, on) => `<li><button type="button" class="ade-item${on ? ' on' : ''}" data-ade="${esc(key)}" data-state="${esc(state || '')}"><span><span class="dot" aria-hidden="true"></span>${esc(title)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button></li>`;
+    const proj = [...P.tabs.values()].filter(t => !t.run);
+    $('adeProject').innerHTML = proj.length
+      ? proj.map(t => item('tab:' + t.id, t.title, t.done ? 'closed' : t.title.startsWith('lobe chat') ? 'chat with your models' : 'terminal', t.done ? 'stopped' : 'running', cur === t)).join('')
+      : item('new:chat', 'lobe chat', 'start a chat in your project', '', false);
+    const tasks = adeTasks();
+    $('adeTasks').innerHTML = tasks.map(r => {
+      const open = [...P.tabs.values()].find(t => t.run === r.id && !t.done);
+      return item('run:' + r.id, r.task.split('\n')[0].slice(0, 48), RUN_TEXT[r.state] || r.state, r.state, !!open && cur === open);
+    }).join('');
+    $('adeHint').hidden = tasks.length > 0;
+  }
+  function adeClick(key) {
+    const [kind, id] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+    if (kind === 'tab') ptyShow(id);
+    else if (kind === 'new') ptyOpen(id, '');
+    else if (kind === 'run') {
+      const open = [...P.tabs.values()].find(t => t.run === id && !t.done);
+      if (open) ptyShow(open.id); else ptyOpen('shell', id);
+    }
+    renderAde();
   }
 
   function renderAttach() {
@@ -1317,8 +1483,26 @@
     $('stopBtn').addEventListener('click', () => api('stopRun', S.runId));
     $('termBtn').addEventListener('click', () => toggleTerm());
     $('termClose').addEventListener('click', () => toggleTerm(false));
-    $('termClear').addEventListener('click', () => { $('termOut').textContent = ''; });
-    document.addEventListener('keydown', ev => { if (ev.ctrlKey && ev.key === '`') { ev.preventDefault(); toggleTerm(); } });
+    $('termClear').addEventListener('click', () => { const tab = P.tabs.get(P.on); if (tab) tab.term.clear(); else $('termOut').textContent = ''; });
+    $('termNewShell').addEventListener('click', () => ptyOpen('shell', $('termWhere').value));
+    $('viewBtn').addEventListener('click', () => setView(true));
+    $('adeClassic').addEventListener('click', () => setView(false));
+    $('adeChat').addEventListener('click', () => ptyOpen('chat', ''));
+    $('adeShell').addEventListener('click', () => ptyOpen('shell', ''));
+    $('adeSide').addEventListener('click', ev => { const b = ev.target.closest('[data-ade]'); if (b) adeClick(b.dataset.ade); });
+    try { if (localStorage.getItem('lobe.view') === 'terminal') setTimeout(() => setView(true), 0); } catch (_) {}
+    $('termNewChat').addEventListener('click', () => ptyOpen('chat', $('termWhere').value));
+    $('runTermBtn').addEventListener('click', () => { if (S.runId) ptyOpen('shell', S.runId); });
+    $('termTabs').addEventListener('click', ev => {
+      const x = ev.target.closest('[data-close]');
+      if (x) { ev.stopPropagation(); ptyClose(x.dataset.close); return; }
+      const b = ev.target.closest('.term-tab');
+      if (b) ptyShow(b.dataset.tab || '');
+    });
+    document.addEventListener('keydown', ev => {
+      if (ev.ctrlKey && ev.shiftKey && (ev.key === '~' || ev.code === 'Backquote')) { ev.preventDefault(); ptyOpen('shell', $('termWhere').value); return; }
+      if (ev.ctrlKey && ev.key === '`') { ev.preventDefault(); if (adeOn()) setView(false); else toggleTerm(); }
+    }, true);
     $('termForm').addEventListener('submit', async ev => {
       ev.preventDefault();
       const v = $('termCmd').value;

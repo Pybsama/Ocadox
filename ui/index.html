@@ -34,7 +34,7 @@
     </div>
     <div class="top-actions">
       <button class="btn btn-quiet" id="pauseBtn" type="button">Pause models</button>
-      <button class="btn btn-quiet" id="termBtn" type="button" aria-expanded="false" aria-controls="term" title="Ctrl+`">Terminal</button>
+      <button class="btn btn-quiet" id="termBtn" type="button" aria-expanded="false" aria-controls="term" title="Ctrl+` · new terminal: Ctrl+Shift+`">Terminal</button>
       <button class="btn btn-quiet" id="improveBtn" type="button" aria-expanded="false" aria-controls="improve">Improve</button>
       <button class="btn btn-quiet" id="limitsBtn" type="button" aria-expanded="false" aria-controls="limits">Limits</button>
     </div>
@@ -52,6 +52,7 @@
       <div id="runBody" hidden>
         <p class="run-task" id="runTask"></p>
         <p class="run-state" id="runState"></p>
+        <button class="btn btn-quiet run-term" id="runTermBtn" type="button" hidden title="A terminal in this task's copy. The commands its agents run show up there as they run.">Open its terminal</button>
         <div class="plan-review" id="planReview" hidden>
           <h3 class="sub-title">Check the plan</h3>
           <p class="hint">Edit, remove or add steps, then start. Or tell the planner what to change.</p>
@@ -569,14 +570,34 @@
     <p class="toast" id="toast" role="status" hidden></p>
   </footer>
 
+  <aside class="ade-side" id="adeSide" hidden aria-label="Chats and tasks">
+    <div class="ade-new">
+      <button class="btn btn-hot" id="adeChat" type="button">New chat</button>
+      <button class="btn" id="adeShell" type="button">New terminal</button>
+    </div>
+    <h2 class="ade-head">Project</h2>
+    <ul class="ade-list" id="adeProject"></ul>
+    <h2 class="ade-head">Tasks</h2>
+    <ul class="ade-list" id="adeTasks"></ul>
+    <button class="btn btn-quiet ade-classic" id="adeClassic" type="button" title="Back to the brain, the run panel and the composer">Classic view</button>
+    <p class="ade-hint" id="adeHint">Tasks you start from a chat show up here, each in its own copy of the project. Open one to watch the commands its agents run and to type in its copy.</p>
+  </aside>
+
   <section class="term" id="term" hidden aria-label="Terminal">
     <div class="term-head">
+      <div class="term-tabs" id="termTabs" role="tablist" aria-label="Terminals">
+        <button type="button" role="tab" class="term-tab on" id="termTabCmd" data-tab="" aria-selected="true">Commands</button>
+      </div>
       <label for="termWhere" class="visually-hidden">Run commands in</label>
       <select id="termWhere"><option value="">In your project</option></select>
+      <button class="btn btn-quiet" id="termNewShell" type="button" title="A real terminal (your shell) in the chosen folder">New terminal</button>
+      <button class="btn btn-quiet" id="termNewChat" type="button" title="The full-screen Lobe chat, in a tab here">lobe chat</button>
       <span class="term-status" id="termStatus" aria-live="polite"></span>
+      <button class="btn btn-quiet" id="viewBtn" type="button" title="The CLI fills the window, with your chats and tasks down the side">Terminal view</button>
       <button class="btn btn-quiet" id="termClear" type="button">Clear</button>
       <button class="btn btn-quiet" id="termClose" type="button">Close</button>
     </div>
+    <div class="term-ptys" id="termPtys"></div>
     <pre class="term-out" id="termOut" tabindex="0"></pre>
     <form class="term-in" id="termForm">
       <span class="term-prompt" aria-hidden="true" id="termPrompt">$</span>

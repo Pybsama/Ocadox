@@ -2196,3 +2196,31 @@ async fn undo_then_redo_brings_the_step_back() {
     run.sandbox.checkpoint("new work").await;
     assert_eq!(e.call("redo", vec![json!(run.id)]).await.unwrap()["ok"], false);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_tabs_are_real_terminals() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    let mut rx = e.bus.subscribe();
+    let r = e.call("termOpen", vec![json!("shell"), json!(""), json!(80), json!(24)]).await.unwrap();
+    let id = r["id"].as_str().unwrap().to_string();
+    assert!(e.call("termList", vec![]).await.unwrap().as_array().unwrap().iter().any(|t| t["id"] == id.as_str()));
+    // A real terminal: the shell knows it's on one.
+    e.call("termWrite", vec![json!(id), json!("[ -t 1 ] && echo lobe-tty-$((40+2))\n")]).await.unwrap();
+    let mut seen = String::new();
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !seen.contains("lobe-tty-42") && tokio::time::Instant::now() < until {
+        if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
+            if ev["type"] == "pty" && ev["id"] == id.as_str() {
+                seen.push_str(ev["data"].as_str().unwrap_or(""));
+            }
+        }
+    }
+    assert!(seen.contains("lobe-tty-42"), "got: {seen}");
+    e.call("termResize", vec![json!(id), json!(120), json!(40)]).await.unwrap();
+    e.call("termClose", vec![json!(id)]).await.unwrap();
+    assert!(e.call("termWrite", vec![json!(id), json!("x")]).await.is_err());
+    assert!(e.call("termOpen", vec![json!("nope"), json!("")]).await.is_err());
+    assert!(e.call("termOpen", vec![json!("shell"), json!("no-such-task")]).await.is_err());
+}

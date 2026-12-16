@@ -455,7 +455,15 @@ After you merge, the fast model reads what's staged and writes a commit message:
 
 ### Terminal
 
-*Terminal* in the header (or Ctrl+\`) opens a command pane at the bottom: run `git status`, your tests or a dev server in your project or in a run's copy of it. Output keeps its colours, ↑ and ↓ go through history, and Ctrl+C stops the command. Commands you type here are yours, so they skip agent approval and the sandbox. It isn't available over phone access. It isn't a full terminal emulator, so use your own terminal for full-screen programs like vim.
+*Terminal* in the header (or Ctrl+\`) opens a panel at the bottom. It starts on **Commands**, the quick pane: run `git status`, your tests or a dev server in your project or in a task's copy, with colours kept, ↑ and ↓ for history and Ctrl+C to stop.
+
+Next to it you can open real terminals as tabs: **New terminal** (or Ctrl+Shift+\`) opens your shell (PowerShell on Windows), and **lobe chat** opens the full-screen terminal app inside Lobe with the same models and settings. They're real terminals, so vim, htop, dev servers and `lobe chat` all work. Pick where they open with the menu beside the tabs: your project or one of your tasks.
+
+**A task's own terminal.** *Open its terminal* (under a task's status) opens a terminal in that task's copy of the project. Everything its agents run, and each check, shows up there as it happens, and you can type your own commands in the same copy.
+
+**Terminal view.** Like other ADEs: *Terminal view* in the panel makes the terminal fill the window, with your chats and terminals down the side and every task under them; click a task to open its terminal. It opens on `lobe chat`. *Classic view* at the bottom of the side brings back the brain and composer, and Lobe remembers which you used last. Until you switch, the app looks exactly as before.
+
+Commands and terminals here are yours, so they skip agent approval and the sandbox. They only open on this computer, not over phone access. The terminal tabs use xterm.js, shipped inside Lobe (MIT licence) and loaded only when you open one.
 
 ### Runs survive restarts
 
