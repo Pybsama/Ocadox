@@ -93,7 +93,8 @@ pub fn tailscale_ip() -> Option<std::net::IpAddr> {
 /// The link a phone opens: your home address, plus your Tailscale address
 /// (`away=`) so the Lobe phone app can reach you when you're out.
 pub fn phone_link(port: u16, token: &str) -> Option<String> {
-    let home = lan_ip();
+    // On a VPS the "home" address is its public one: phones use Tailscale there.
+    let home = lan_ip().filter(|ip| crate::net::is_local(&ip.to_string()));
     let away = tailscale_ip();
     let first = home.filter(|h| Some(*h) != away).or(away)?;
     let mut url = format!("http://{first}:{port}/?t={token}");
@@ -142,14 +143,17 @@ pub async fn serve_local(engine: Arc<Engine>) -> Result<u16> {
 }
 
 /// `lobe serve`: local only, or on your network with `lan`.
-pub async fn serve(engine: Arc<Engine>, port: u16, lan: bool) -> Result<()> {
+/// `bind`: listen only on this address (a VPS: its Tailscale address) instead
+/// of every address (with `lan`) or 127.0.0.1.
+pub async fn serve(engine: Arc<Engine>, port: u16, lan: bool, bind: Option<String>) -> Result<()> {
     let token = if lan { lan_token(&engine) } else { random_token(24) };
     let ws = engine.cfg.read().unwrap().workspace.clone();
     // Editors (the VS Code extension) find the server and token here.
     let info = engine.cfg.read().unwrap().state_dir().join("serve.json");
     let _ = std::fs::write(&info, serde_json::to_string_pretty(&json!({"url": format!("http://127.0.0.1:{port}"), "port": port, "token": token, "pid": std::process::id()})).unwrap_or_default());
     let state = AppState { engine, token: token.clone(), lan };
-    let bind = if lan { "0.0.0.0" } else { "127.0.0.1" };
+    let bind = bind.unwrap_or_else(|| if lan { "0.0.0.0".into() } else { "127.0.0.1".into() });
+    let bind = bind.as_str();
     let listener = tokio::net::TcpListener::bind((bind, port)).await.map_err(|e| anyhow::anyhow!("Couldn't listen on {bind}:{port}: {e}"))?;
     println!("Lobe is running in browser mode.\nOpen: http://127.0.0.1:{port}/?t={token}\nWorkspace: {ws}");
     if lan {

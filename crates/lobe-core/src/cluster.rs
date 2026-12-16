@@ -130,6 +130,13 @@ pub async fn add(engine: &Arc<Engine>, node_url: &str, token: &str) -> Result<Va
 /// Old datacenter GPUs, next to an RTX 3090 for running models: the brain
 /// gives them work when the fast GPU is busy. (You can change `speed` for
 /// the machine in lobe.config.json.)
+/// A Kepler GPU (Tesla K80, K40, ...): ggml (Ollama, stable-diffusion.cpp)
+/// can still be built for it, current PyTorch can't use it.
+pub fn kepler(name: &str) -> bool {
+    let n = name.to_uppercase();
+    ["K80", "K40", "K20", "K10"].iter().any(|k| n.contains(&format!("TESLA {k}")) || n.contains(&format!(" {k}")) || n.starts_with(k))
+}
+
 pub fn old_gpu_speed(name: &str) -> Option<f64> {
     let n = name.to_uppercase();
     if ["K80", "K40", "K20", "K10"].iter().any(|k| n.contains(k)) {
@@ -195,5 +202,7 @@ mod tests {
         assert_eq!(old_gpu_speed("Tesla M40 24GB"), Some(0.3));
         assert_eq!(old_gpu_speed("NVIDIA GeForce RTX 3090"), None);
         assert_eq!(old_gpu_speed("NVIDIA GeForce RTX 4060"), None);
+        assert!(kepler("2× Tesla K80") && kepler("Tesla K40m"));
+        assert!(!kepler("NVIDIA GeForce RTX 3090") && !kepler("Tesla P40") && !kepler("NVIDIA A100-SXM4-80GB"));
     }
 }

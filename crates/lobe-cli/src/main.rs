@@ -19,7 +19,8 @@
 //!   lobe map [--focus="text"]       the ranked project outline models see
 //!   lobe find "what it does"        search code by meaning;  lobe symbol <name>: definitions and uses
 //!   lobe learn "lesson"             teach Lobe a rule for this project (lobe learn --list)
-//!   lobe serve [--port=7878] [--lan]  open the UI in your browser; --lan for your phone (prints a QR code)
+//!   lobe serve [--port=7878] [--lan] [--bind=tailscale]  the UI in your browser; --lan for your phone, --bind=tailscale on a VPS
+//!   lobe pair [--port=7879]          the link and QR code for the Lobe phone app
 //!
 //! Add --demo to any command to use a simulated GPU and scripted models.
 
@@ -459,7 +460,21 @@ async fn real_main() -> Result<()> {
             engine.start();
             // The one that's always on answers your messages.
             lobe_core::messages::start(engine.clone());
-            lobe_core::server::serve(engine, port, a.flags.contains_key("lan")).await?;
+            let bind = tailscale_or(a.flags.get("bind"))?;
+            // Listening on Tailscale means phones can reach it: the phone token, too.
+            let lan = a.flags.contains_key("lan") || bind.is_some();
+            lobe_core::server::serve(engine, port, lan, bind).await?;
+        }
+        "pair" => {
+            // The link and code for the Lobe phone app (or a browser), for a
+            // Lobe that's serving with --lan or --bind (a VPS, say).
+            let cfg = load_cfg(&a)?;
+            let port: u16 = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7879);
+            let engine = Engine::new(cfg, false);
+            let token = lobe_core::server::lan_token(&engine);
+            let url = lobe_core::server::phone_link(port, &token).ok_or_else(|| anyhow::anyhow!("This machine has no home-network or Tailscale address. Install Tailscale and run `tailscale up`."))?;
+            println!("Scan this with the Lobe phone app (or open {url}):\n{}", lobe_core::server::qr_text(&url));
+            println!("Anyone with this link can drive Lobe, so keep it private. Delete .lobe/lan-token to make a new one.");
         }
         "run" => run(&a).await?,
         "chat" | "tui" => chat(&a).await?,
@@ -509,7 +524,9 @@ async fn real_main() -> Result<()> {
         "pack" => {
             let cfg = load_cfg(&a)?;
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
-            let parts = lobe_core::pack::Parts { adapters: !a.flags.contains_key("no-adapters"), ..lobe_core::pack::Parts::all() };
+            // --no-lineup: what the brain learned, without your model list
+            // (moving to a machine with a different GPU, like a K80 VPS).
+            let parts = lobe_core::pack::Parts { adapters: !a.flags.contains_key("no-adapters"), lineup: !a.flags.contains_key("no-lineup"), ..lobe_core::pack::Parts::all() };
             match a.pos.first().map(String::as_str) {
                 Some("export") => {
                     let r = lobe_core::pack::export(&engine, a.pos.get(1).map(String::as_str).unwrap_or(""), a.flags.get("description").map(String::as_str).unwrap_or(""), parts)?;
@@ -534,7 +551,7 @@ async fn real_main() -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&r)?);
                     }
                 }
-                _ => bail!("Usage: lobe pack export [name] [--description=...] [--no-adapters]   |   lobe pack show|import <file.lobepack> [--yes]"),
+                _ => bail!("Usage: lobe pack export [name] [--description=...] [--no-adapters] [--no-lineup]   |   lobe pack show|import <file.lobepack> [--yes] [--no-lineup]"),
             }
         }
         "compare" => {
@@ -583,13 +600,7 @@ async fn real_main() -> Result<()> {
             let port: u16 = a.flags.get("port").and_then(|p| p.parse().ok()).unwrap_or(7880);
             let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
             // --bind=tailscale listens only on this machine's Tailscale address (for a VPS).
-            let bind = a.flags.get("bind").map(|b| {
-                if b == "tailscale" {
-                    lobe_core::server::tailscale_ip().map(|i| i.to_string()).ok_or_else(|| anyhow::anyhow!("This machine has no Tailscale address. Install Tailscale and run `tailscale up` first."))
-                } else {
-                    Ok(b.clone())
-                }
-            }).transpose()?;
+            let bind = tailscale_or(a.flags.get("bind"))?;
             let opts = lobe_core::server::NodeOpts { bind, ollama: a.flags.get("ollama").cloned() };
             lobe_core::server::node(port, std::path::Path::new(&home).join(".lobe-node-token"), opts).await?;
         }
@@ -619,11 +630,27 @@ async fn real_main() -> Result<()> {
                 println!("  {} at {} ({} models)", b["kind"].as_str().unwrap_or(""), b["url"].as_str().unwrap_or(""), b["models"].as_array().map(|m| m.len()).unwrap_or(0));
             }
             println!("\n{}", color("1", "Models that fit"));
-            let lineup = s["lineup"].as_array().cloned().unwrap_or_default();
+            let mut lineup = s["lineup"].as_array().cloned().unwrap_or_default();
+            // --only-pulled: just the models already downloaded (a slow GPU,
+            // or a server where you picked the models yourself).
+            if a.flags.contains_key("only-pulled") {
+                let have = s["pulled_fit"].as_array().cloned().unwrap_or_default();
+                if have.is_empty() {
+                    anyhow::bail!("None of the models Lobe knows are downloaded here (or they don't fit this GPU). Pull some first (ollama pull qwen3:14b), or run lobe setup without --only-pulled.");
+                }
+                lineup = have
+                    .into_iter()
+                    .map(|mut m| {
+                        m["pulled"] = serde_json::json!(true);
+                        m
+                    })
+                    .collect();
+            }
             for m in &lineup {
                 println!("  {:<20} {:<24} {:>5.1} GB  best at {:<7} {}", m["id"].as_str().unwrap_or(""), m["model"].as_str().unwrap_or(""), m["file_gb"].as_f64().unwrap_or(0.0), m["best"].as_str().unwrap_or(""), if m["pulled"] == true { color("32", "downloaded") } else { color("33", "to download") });
             }
-            println!("\nTo download: about {} GB.", s["download_gb"]);
+            let to_get: f64 = lineup.iter().filter(|m| m["pulled"] != true).filter_map(|m| m["file_gb"].as_f64()).sum();
+            println!("\nTo download: about {:.0} GB.", to_get);
             if !a.flags.contains_key("yes") {
                 print!("Write lobe.config.json with these and download what's missing? [y/N] ");
                 use std::io::Write;
@@ -762,7 +789,7 @@ async fn real_main() -> Result<()> {
             println!(
                 "Lobe: a local-model brain that splits work across specialist models.
 
-  lobe setup                      find your GPU, pick models that fit, download them, write the config
+  lobe setup [--only-pulled]      find your GPU, pick models that fit, download them, write the config
   lobe setup power                let the governor set the GPU power cap (asks for admin/root once)
   lobe node [--port=7880]         run on another computer to lend its GPU to your main Lobe
             [--bind=tailscale]    listen only on its Tailscale address (a VPS)
@@ -833,6 +860,8 @@ async fn real_main() -> Result<()> {
   lobe find \"what it does\"        search code by meaning
   lobe symbol <name>              where something is defined and used
   lobe serve [--port=7878]        open the UI in your browser
+  lobe serve --bind=tailscale     on a VPS: run Lobe all the time, reached only over Tailscale
+  lobe pair [--port=7879]         the link and QR code for the Lobe phone app
 
   Add --demo to any command to try it with a simulated GPU and scripted models.
   Desktop app: lobe-app [--demo]"
@@ -1858,4 +1887,16 @@ async fn power_cap_offer(yes: bool) {
         Ok(m) => println!("  {}", color("32", &m)),
         Err(e) => println!("  {}", color("33", &e.to_string())),
     }
+}
+
+/// `--bind=tailscale` is this machine's Tailscale address; anything else as given.
+fn tailscale_or(flag: Option<&String>) -> anyhow::Result<Option<String>> {
+    flag.map(|b| {
+        if b == "tailscale" {
+            lobe_core::server::tailscale_ip().map(|i| i.to_string()).ok_or_else(|| anyhow::anyhow!("This machine has no Tailscale address. Install Tailscale and run `tailscale up` first."))
+        } else {
+            Ok(b.clone())
+        }
+    })
+    .transpose()
 }

@@ -67,7 +67,14 @@ async fn run_env(argv: &[&str], cwd: Option<&Path>, env: &[(&str, String)], secs
 }
 
 fn hf_env(engine: &Engine) -> Vec<(&'static str, String)> {
-    vec![("HF_HOME", dir(engine).join("hf").to_string_lossy().into_owned())]
+    let mut env = vec![("HF_HOME", dir(engine).join("hf").to_string_lossy().into_owned())];
+    // Current PyTorch has no Kepler kernels (a Tesla K80 on a VPS): run the
+    // voice and music models on the processor there instead of failing.
+    let gpu = engine.monitor.last()["gpu"]["name"].as_str().unwrap_or("").to_string();
+    if crate::cluster::kepler(&gpu) {
+        env.push(("CUDA_VISIBLE_DEVICES", String::new()));
+    }
+    env
 }
 
 // ---------------------------------------------------------------- what's set up

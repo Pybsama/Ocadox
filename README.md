@@ -761,6 +761,23 @@ With both, a machine's `speed` (1.0 is as fast as this computer) keeps work on y
 
 **A Tesla K80.** Current Ollama doesn't support the K80, so on a K80 the script runs [ollama37](https://github.com/dogkeeper886/ollama37) instead, a fork of Ollama that does (same API), in Docker with NVIDIA's container toolkit and the 470 Tesla driver, the K80's last. Its two 12 GB GPUs count as 24 GB; a model that fits in 12 GB runs faster than one split across both. It pulls `qwen3:14b` and `qwen3.5:9b`.
 
+### Lobe on the VPS, all the time (works with your PC off)
+
+To keep making things with your PC shut down, run Lobe itself on the server too. Your projects then live there (sync them with your PC through git), and you use it from the Lobe phone app, a browser, or your PC, over Tailscale. The brain, governor, workers, routines and Telegram all run there, with the models on its GPU.
+
+```bash
+# On your PC first, so the server's brain starts with what yours has learned:
+lobe pack export my-brain --no-adapters      # then copy my-brain.lobepack to the server
+
+# On the server, as root:
+curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/scripts/gpu-node.sh \
+  | SERVER=1 REPO=https://github.com/you/your-project PACK=/root/my-brain.lobepack sh
+```
+
+It does everything above, then clones the project (or starts an empty one), runs `lobe setup --only-pulled` there (just the models on that GPU), imports the pack's learned scores, lessons and commands (`--no-lineup` leaves your 3090's model list behind), and runs `lobe serve --bind=tailscale` as a service that restarts with the server. It ends by printing the code to scan with the Lobe phone app; `lobe pair` prints it again any time.
+
+**Everything on a K80.** The language models run on it through ollama37. Images do too: on a K80 the script builds stable-diffusion.cpp for it (CUDA 11.4, the K80's architecture) in ollama37's build image and points Lobe at it (`IMAGES=0` skips this); expect minutes per image. Voices and music use PyTorch, which no longer supports the K80, so Lobe runs them on the server's processor there instead (slower, and music wants plenty of memory).
+
 ### Offline mode you can verify
 
 Models are always local. Offline mode covers everything else: turn it on in Limits, with `lobe offline on`, or with `"offline": true` in the config, and Lobe refuses any connection outside your network (GitHub, MCP servers that need the web), and agent commands run with networking off. The panel lists every connection Lobe has made since it started, which backends are local, and anything that would break the promise, so you can check rather than trust it.

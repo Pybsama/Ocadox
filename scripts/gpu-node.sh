@@ -22,6 +22,16 @@
 #   TS_AUTHKEY=tskey-...   sign in to Tailscale without a browser (needed in a pod)
 #   MODELS="a b"           models to pull (default: picked for the GPU; "" pulls none)
 #   NODE_PORT=7880         the node's port
+#
+# Lobe itself on the server, all the time (SERVER=1): so it keeps working
+# with your PC off. Your projects live on the server then (sync through git);
+# use it from the Lobe phone app, a browser, or your PC, over Tailscale.
+#   SERVER=1               also run Lobe here (a VPS, not a pod)
+#   REPO=https://github.com/you/project   clone this as the project (else an empty one)
+#   PACK=/root/my-brain.lobepack   what your PC's brain learned (lobe pack export
+#                          my-brain --no-adapters on the PC, then copy it here)
+#   LOBE_PORT=7879         Lobe's port
+#   IMAGES=0               on a K80, skip building the K80 version of the image maker
 set -eu
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -212,6 +222,107 @@ else
 fi
 for i in $(seq 1 20); do [ -s /root/.lobe-node-token ] && break; sleep 1; done
 TOKEN="$(cat /root/.lobe-node-token 2>/dev/null || echo "see the node's log")"
+
+# 6. Lobe itself, all the time (SERVER=1) ------------------------------------
+if [ "${SERVER:-}" = 1 ]; then
+  [ "$KIND" = server ] || fail "Lobe all the time needs a VPS (with systemd), not a pod that stops."
+  LOBE_PORT="${LOBE_PORT:-7879}"
+  need git || apt_install git
+  [ -n "$(git config --global user.name || true)" ] || git config --global user.name "Lobe on $(hostname)"
+  [ -n "$(git config --global user.email || true)" ] || git config --global user.email "lobe@$(hostname)"
+  if [ -n "${REPO:-}" ]; then
+    WS="${WORKSPACE:-/root/lobe/projects/$(basename "$REPO" .git)}"
+    [ -d "$WS/.git" ] || { say "Cloning $REPO"; git clone "$REPO" "$WS"; }
+  else
+    WS="${WORKSPACE:-/root/lobe/projects/main}"
+    if [ ! -d "$WS/.git" ]; then
+      mkdir -p "$WS" && git -C "$WS" init -q && echo "# main" > "$WS/README.md" && git -C "$WS" add . && git -C "$WS" commit -qm "Start"
+    fi
+  fi
+  say "Setting up Lobe in $WS, with the models on this GPU"
+  ( cd "$WS" && OLLAMA_HOST="http://$LISTEN:11434" "$LOBE" setup --yes --only-pulled --workspace="$WS" ) || fail "lobe setup didn't finish. Run it again by hand: cd $WS && OLLAMA_HOST=http://$LISTEN:11434 lobe setup"
+  if [ -n "${PACK:-}" ]; then
+    if [ -f "$PACK" ]; then
+      say "Bringing over what your PC's brain learned"
+      "$LOBE" pack import "$PACK" --yes --no-lineup --no-adapters --workspace="$WS" >/dev/null && echo "Imported scores, lessons and commands from $PACK."
+    else
+      echo "PACK=$PACK isn't a file here; skipping it."
+    fi
+  fi
+  # Images on the K80: stable-diffusion.cpp built for it (CUDA 11.4, arch 37)
+  # in ollama37's build image, with the CUDA libraries it needs beside it.
+  # (Voices and music use PyTorch, which no longer supports the K80: Lobe
+  # runs those on this server's processor instead.)
+  if [ "$IS_K80" = yes ] && [ "${IMAGES:-1}" = 1 ]; then
+    SD=/opt/lobe-sd-k80
+    if [ ! -x "$SD/sd-cli-k80" ]; then
+      say "Building stable-diffusion.cpp for the K80, for images (this takes a while)"
+      mkdir -p "$SD"
+      docker run --rm -v "$SD:/out" dogkeeper886/ollama37-builder:latest bash -lc '
+        set -e
+        command -v git >/dev/null || { (dnf -y install git || yum -y install git || (apt-get update && apt-get install -y git)) >/dev/null; }
+        git clone --recursive --depth 1 https://github.com/leejet/stable-diffusion.cpp /src
+        cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF
+        cmake --build /b -j"$(nproc)"
+        bin=$(ls /b/bin/sd-cli /b/bin/sd 2>/dev/null | head -1)
+        cp "$bin" /out/sd-cli
+        for lib in $(ldd /out/sd-cli | awk "/cublas|cudart/ {print \$3}"); do cp -L "$lib" /out/; done
+      ' || echo "Couldn't build it for the K80; images won't run on this server. Everything else does."
+      if [ -x "$SD/sd-cli" ]; then
+        printf '#!/bin/sh\nLD_LIBRARY_PATH=%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} exec %s/sd-cli "$@"\n' "$SD" "$SD" > "$SD/sd-cli-k80"
+        chmod +x "$SD/sd-cli-k80"
+      fi
+    fi
+    if [ -x "$SD/sd-cli-k80" ] && "$SD/sd-cli-k80" --help 2>&1 | grep -qi "usage"; then
+      need python3 || apt_install python3
+      # Point Lobe at it, and give a slow card more time per image.
+      python3 - "$WS/lobe.config.json" "$SD/sd-cli-k80" <<'PY'
+import json, sys
+p, b = sys.argv[1], sys.argv[2]
+c = json.load(open(p))
+m = c.setdefault("media", {})
+m["bin"] = b
+m["timeout_secs"] = max(int(m.get("timeout_secs", 1800)), 5400)
+json.dump(c, open(p, "w"), indent=2)
+PY
+      echo "Images will run on the K80 (slowly: expect minutes per image)."
+    fi
+  fi
+
+  cat > /etc/systemd/system/lobe.service <<EOF
+[Unit]
+Description=Lobe (runs all the time; use it from your phone or browser over Tailscale)
+After=network-online.target tailscaled.service docker.service ollama.service lobe-node.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+Environment=HOME=/root
+Environment=OLLAMA_HOST=http://$LISTEN:11434
+WorkingDirectory=$WS
+ExecStartPre=/bin/sh -c 'for i in \$(seq 1 60); do tailscale ip -4 >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
+ExecStart=$LOBE serve --bind=tailscale --port=$LOBE_PORT --workspace=$WS
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable lobe >/dev/null
+  systemctl restart lobe
+  for i in $(seq 1 20); do curl -fs "http://$LISTEN:$LOBE_PORT/" >/dev/null && break; sleep 1; done
+  say "Lobe runs here now, all the time"
+  ( cd "$WS" && "$LOBE" pair --port="$LOBE_PORT" --workspace="$WS" ) || true
+  cat <<EOF
+
+Scan that with the Lobe phone app (or open the link in a browser on any of
+your Tailscale devices). It keeps working with your PC off: tasks, workers,
+routines and Telegram all run here. Your project is in $WS; push and pull
+with git to sync it with your PC (give it access first, e.g. gh auth login).
+More projects: clone them under /root/lobe/projects and run
+  lobe serve --bind=tailscale --port=<another port> --workspace=<folder>
+EOF
+fi
 
 say "Done. This GPU is ready to run your Lobe models."
 cat <<EOF
