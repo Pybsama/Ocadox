@@ -272,13 +272,22 @@ async fn install_program(engine: &Engine, http: &reqwest::Client, root: &Path) -
         let _ = std::fs::remove_file(&zip);
     }
     let Some(b) = find_file(&bin_dir, exe()) else { bail!("The download didn't contain {}.", exe()) };
+    make_runnable(b.parent().unwrap_or(&bin_dir))
+}
+
+/// Zip files don't keep the "can run" bit on macOS and Linux, so set it on
+/// everything next to the program (it loads libraries from there too).
+/// Windows needs nothing.
+fn make_runnable(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for e in std::fs::read_dir(b.parent().unwrap())?.flatten() {
+        for e in std::fs::read_dir(dir)?.flatten() {
             let _ = std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o755));
         }
     }
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 

@@ -41,9 +41,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
       - name: Build CLI and desktop app
         run: cargo build -p lobe-cli -p lobe-app
+      - name: Clippy (warnings that only show up on this system)
+        run: cargo clippy -p lobe-core -p lobe-cli -p lobe-app --all-targets -- -D warnings
       - name: Demo run in the terminal
         shell: pwsh
         run: |
@@ -65,9 +68,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
       - name: Build CLI and desktop app
         run: cargo build -p lobe-cli -p lobe-app
+      - name: Clippy (warnings that only show up on this system)
+        run: cargo clippy -p lobe-core -p lobe-cli -p lobe-app --all-targets -- -D warnings
       - name: Engine unit tests
         run: cargo test -p lobe-core --lib
       - name: Open the app and run a task in it (demo models)
