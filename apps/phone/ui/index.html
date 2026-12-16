@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Lobe</title>
+  <link rel="stylesheet" href="phone.css">
+</head>
+<body>
+  <main class="wrap">
+    <header class="head">
+      <img src="icon-192.png" alt="" width="40" height="40">
+      <h1>Lobe</h1>
+    </header>
+
+    <section id="pcsBox" hidden>
+      <h2>Your computers</h2>
+      <ul class="pcs" id="pcs"></ul>
+    </section>
+
+    <section class="add">
+      <h2 id="addTitle">Pair with your PC</h2>
+      <p class="hint" id="addHint">On your PC, open Lobe, go to Limits &gt; Phone access and turn it on. Then scan the code it shows.</p>
+      <button class="btn hot" id="scan" type="button">Scan the code</button>
+      <form id="pasteForm" class="paste">
+        <label for="paste">Or paste the link from your PC</label>
+        <input id="paste" type="url" inputmode="url" autocomplete="off" placeholder="http://192.168.1.20:7879/?t=…">
+        <button class="btn" type="submit">Add this PC</button>
+      </form>
+    </section>
+
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+
+    <details class="help">
+      <summary>Using it away from home</summary>
+      <p>Install Tailscale on your PC and this phone and sign in to both. Then turn phone access off and on again on your PC and scan its code again: the app learns your Tailscale address too, and uses it whenever your home network isn't there.</p>
+    </details>
+    <p class="hint small">Everything runs on your PC with your own models. This app only shows it, on your network, and nothing goes through a cloud service. Press back to come here from your PC's Lobe.</p>
+  </main>
+  <script src="phone.js"></script>
+</body>
+</html>

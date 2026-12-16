@@ -1541,7 +1541,16 @@ impl Engine {
             let qr = url.as_deref().map(crate::server::qr_svg);
             #[cfg(not(feature = "server"))]
             let qr: Option<String> = None;
-            json!({"on": url.is_some(), "url": url, "qr": qr})
+            // The Tailscale address on its own, for using it away from home.
+            #[cfg(feature = "server")]
+            let away = url.as_deref().and_then(|u| {
+                let port = u.split("://").nth(1)?.split('/').next()?.rsplit(':').next()?.to_string();
+                let token = u.split("t=").nth(1)?.split('&').next()?.to_string();
+                crate::server::tailscale_ip().map(|a| format!("http://{a}:{port}/?t={token}"))
+            });
+            #[cfg(not(feature = "server"))]
+            let away: Option<String> = None;
+            json!({"on": url.is_some(), "url": url, "qr": qr, "away": away})
         };
         match want {
             None => Ok(status(cur)),

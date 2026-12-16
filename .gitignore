@@ -4,3 +4,5 @@
 /src-tauri/gen/
 __pycache__/
 *.pyc
+/apps/phone/src-tauri/target/
+/apps/phone/src-tauri/gen/

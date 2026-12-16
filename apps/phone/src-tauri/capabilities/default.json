@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The pairing screen: notifications and the QR scanner.",
+  "windows": ["main"],
+  "permissions": ["core:default", "notification:default", "barcode-scanner:default"]
+}

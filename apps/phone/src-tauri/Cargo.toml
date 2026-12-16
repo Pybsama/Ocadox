@@ -1,0 +1,29 @@
+# The Lobe phone app (Android): pairs with Lobe on your PC and shows it, with
+# notifications. Its own workspace, so the desktop build never needs it;
+# CI builds it with the Android tools. See apps/phone/README.md.
+[package]
+name = "lobe-phone"
+version = "0.3.1"
+edition = "2021"
+license = "MIT"
+description = "The Lobe phone app: Lobe on your PC, from your phone."
+
+[lib]
+name = "lobe_phone_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2"
+tauri-plugin-barcode-scanner = "2"
+
+[workspace]
+
+# The nightly APK is a debug build (so it installs without a release key);
+# keep it small and quick anyway.
+[profile.dev]
+opt-level = "s"
+debug = false

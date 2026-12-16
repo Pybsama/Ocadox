@@ -71,6 +71,7 @@ jobs:
             - macOS: the `.dmg`
             - Linux: the `.AppImage`, `.deb` or `.rpm`
             - VS Code: `lobe-vscode.vsix` (Extensions > ... > Install from VSIX)
+            - Android: `lobe-phone.apk` (the Lobe phone app; pairs with Lobe on your PC). On your phone, open this page, download it and allow installing from your browser.
             - The `lobe` command alone: `curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | sh` (macOS, Linux) or `irm https://raw.githubusercontent.com/kennethyork/Lobe/main/install.ps1 | iex` (Windows)
           prerelease: true
           releaseDraft: false
@@ -155,3 +156,47 @@ jobs:
           # The app jobs make the release; wait for it.
           for i in $(seq 1 60); do gh release view nightly -R ${{ github.repository }} >/dev/null 2>&1 && break; sleep 30; done
           gh release upload nightly dist/* --clobber -R ${{ github.repository }}
+
+  android:
+    needs: start
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.start.outputs.sha }}" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: android-actions/setup-android@v3
+      - name: Android NDK
+        run: |
+          sdkmanager --install "ndk;27.2.12479018" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "apps/phone/src-tauri -> target" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Signing key (the same one every night, if it's set up)
+        env:
+          KEY: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
+        run: |
+          # With the ANDROID_DEBUG_KEYSTORE secret (a base64 debug.keystore),
+          # each nightly installs over the last. Without it, Gradle makes a new
+          # key, and you uninstall the old app before installing a new one.
+          if [ -n "$KEY" ]; then mkdir -p ~/.android && echo "$KEY" | base64 -d > ~/.android/debug.keystore; fi
+      - name: Build the APK
+        working-directory: apps/phone
+        run: |
+          npm install -g @tauri-apps/cli@^2
+          tauri android init --ci
+          tauri icon ../../ui/icon-512.png
+          tauri android build --debug --apk --target aarch64 --ci
+          apk="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)"
+          ls -la "$apk"
+          cp "$apk" "$GITHUB_WORKSPACE/lobe-phone.apk"
+      - name: Add it to the nightly
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for i in $(seq 1 60); do gh release view nightly -R ${{ github.repository }} >/dev/null 2>&1 && break; sleep 30; done
+          gh release upload nightly lobe-phone.apk --clobber -R ${{ github.repository }}

@@ -475,6 +475,10 @@ Every run is saved in `.lobe/runs/` as it goes. Close Lobe and open it again, an
 
 Turn on *Phone access* in Limits (or `lobe serve --lan`) and scan the QR code with your phone. You get the full app on your home network: start a task, approve a command, review and merge while you're away from the desk. It's a pairing link with a long token, it only answers devices on your own network, and the token is kept in `.lobe/lan-token`, so you can add the page to your home screen and it keeps working. Nothing goes through a cloud relay.
 
+**Away from home: Tailscale.** Install [Tailscale](https://tailscale.com) on your PC and your phone and sign in to both (it's a private network between your own devices). Lobe finds your PC's Tailscale address on its own: Limits > Phone access shows it, and the code you scan carries it too. Lobe's models and code stay on your PC either way.
+
+**The Lobe phone app (Android).** `lobe-phone.apk` in the [nightly build](https://github.com/kennethyork/Lobe/releases/tag/nightly) pairs by scanning the same code, remembers your PCs, tries your home network first and Tailscale second, and sends a notification when a task finishes, stops with an error, waits for you, or wants to run a command. See [apps/phone](apps/phone/README.md).
+
 ### Project instructions and lessons
 
 Lobe reads `AGENTS.md` (the format most coding agents share), plus nested `AGENTS.md` files in folders a step works in. Without one, it uses `CLAUDE.md`, `.cursorrules`, `.clinerules`, `.windsurfrules` or `.github/copilot-instructions.md`, so a project set up for another tool works as is.

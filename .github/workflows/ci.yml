@@ -28,13 +28,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
+        with: { workspaces: ". -> target\napps/phone/src-tauri -> target" }
       - name: Tauri system libraries
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev xvfb
       - name: Build desktop app
         run: cargo build -p lobe-app
       - name: Open the app and run a task in it (demo models)
         run: xvfb-run -a python3 scripts/app-smoke.py target/debug/lobe-app
+      - name: The phone app still builds (the APK itself is built nightly)
+        run: cargo clippy --manifest-path apps/phone/src-tauri/Cargo.toml -- -D warnings
 
   windows:
     runs-on: windows-latest

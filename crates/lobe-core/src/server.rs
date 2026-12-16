@@ -76,6 +76,33 @@ pub fn lan_ip() -> Option<std::net::IpAddr> {
     s.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
 }
 
+/// This machine's Tailscale address, if Tailscale is running. Asks the
+/// system which address it would use to reach Tailscale's own DNS server
+/// (100.100.100.100), which only goes through the Tailscale network; no
+/// packets are sent.
+pub fn tailscale_ip() -> Option<std::net::IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("100.100.100.100:53").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    match ip {
+        std::net::IpAddr::V4(v) if v.octets()[0] == 100 && (64..128).contains(&v.octets()[1]) => Some(ip),
+        _ => None,
+    }
+}
+
+/// The link a phone opens: your home address, plus your Tailscale address
+/// (`away=`) so the Lobe phone app can reach you when you're out.
+pub fn phone_link(port: u16, token: &str) -> Option<String> {
+    let home = lan_ip();
+    let away = tailscale_ip();
+    let first = home.filter(|h| Some(*h) != away).or(away)?;
+    let mut url = format!("http://{first}:{port}/?t={token}");
+    if let Some(a) = away.filter(|a| *a != first) {
+        url.push_str(&format!("&away={a}"));
+    }
+    Some(url)
+}
+
 /// A QR code for `text`, as SVG (for the app) or as text for the terminal.
 pub fn qr_svg(text: &str) -> String {
     qrcode::QrCode::new(text.as_bytes()).map(|c| c.render::<qrcode::render::svg::Color>().min_dimensions(200, 200).dark_color(qrcode::render::svg::Color("#10183a")).light_color(qrcode::render::svg::Color("#ffffff")).build()).unwrap_or_default()
@@ -126,10 +153,13 @@ pub async fn serve(engine: Arc<Engine>, port: u16, lan: bool) -> Result<()> {
     let listener = tokio::net::TcpListener::bind((bind, port)).await.map_err(|e| anyhow::anyhow!("Couldn't listen on {bind}:{port}: {e}"))?;
     println!("Lobe is running in browser mode.\nOpen: http://127.0.0.1:{port}/?t={token}\nWorkspace: {ws}");
     if lan {
-        match lan_ip() {
-            Some(ip) => {
-                let url = format!("http://{ip}:{port}/?t={token}");
-                println!("\nOn your phone (same Wi-Fi or Tailscale), scan this or open {url}\n{}", qr_text(&url));
+        match phone_link(port, &token) {
+            Some(url) => {
+                println!("\nOn your phone (same Wi-Fi or Tailscale), scan this with the Lobe app or the camera, or open {url}\n{}", qr_text(&url));
+                match tailscale_ip() {
+                    Some(a) => println!("Away from home: http://{a}:{port}/?t={token} (Tailscale)"),
+                    None => println!("To use it away from home, install Tailscale on this computer and your phone."),
+                }
                 println!("Anyone with this link can drive Lobe, so keep it private. Delete .lobe/lan-token to make a new one.");
             }
             None => println!("Couldn't find this machine's network address. Use its IP with port {port} and ?t={token}."),
@@ -145,8 +175,7 @@ pub async fn serve(engine: Arc<Engine>, port: u16, lan: bool) -> Result<()> {
 pub async fn start_lan(engine: Arc<Engine>, port: u16) -> Result<(String, tokio::task::AbortHandle)> {
     let token = lan_token(&engine);
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.map_err(|e| anyhow::anyhow!("Couldn't listen on port {port}: {e}"))?;
-    let ip = lan_ip().map(|i| i.to_string()).unwrap_or_else(|| "this-computer".into());
-    let url = format!("http://{ip}:{port}/?t={token}");
+    let url = phone_link(port, &token).unwrap_or_else(|| format!("http://this-computer:{port}/?t={token}"));
     let state = AppState { engine, token, lan: true };
     let h = tokio::spawn(async move {
         let _ = axum::serve(listener, router(state).into_make_service_with_connect_info::<std::net::SocketAddr>()).await;
@@ -160,7 +189,7 @@ async fn host_guard(State(s): State<AppState>, req: axum::extract::Request, next
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     let name = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host).to_lowercase();
     let bare = name.trim_matches(['[', ']']);
-    let own = lan_ip().map(|ip| ip.to_string() == bare).unwrap_or(false);
+    let own = lan_ip().map(|ip| ip.to_string() == bare).unwrap_or(false) || tailscale_ip().map(|ip| ip.to_string() == bare).unwrap_or(false);
     let ok = ["127.0.0.1", "localhost", "[::1]"].contains(&name.as_str()) || (s.lan && (own || crate::net::is_local(bare)));
     if !ok {
         return (StatusCode::FORBIDDEN, "Forbidden host").into_response();
@@ -326,4 +355,19 @@ pub async fn board_server(port: u16, data: std::path::PathBuf) -> Result<()> {
     println!("Leaderboard on http://0.0.0.0:{port}  (data: {})", data.display());
     axum::serve(listener, board_router(data)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod phone_link_tests {
+    use super::*;
+
+    #[test]
+    fn the_phone_link_carries_the_token_and_tailscale_when_there() {
+        let Some(url) = phone_link(7879, "tok123") else { return };
+        assert!(url.starts_with("http://") && url.contains(":7879/?t=tok123"));
+        match tailscale_ip() {
+            Some(a) if !url.contains(&a.to_string()) => assert!(url.ends_with(&format!("&away={a}"))),
+            _ => assert!(!url.contains("&away=")),
+        }
+    }
 }

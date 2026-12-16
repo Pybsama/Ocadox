@@ -420,7 +420,12 @@
     if (!p) return;
     $('phoneBtn').textContent = p.on ? 'Turn off phone access' : 'Turn on phone access';
     $('phoneOut').hidden = !p.on;
-    if (p.on) { $('phoneQr').innerHTML = p.qr || ''; $('phoneUrl').textContent = p.url; }
+    if (p.on) {
+      $('phoneQr').innerHTML = p.qr || ''; $('phoneUrl').textContent = p.url;
+      $('phoneAway').innerHTML = p.away
+        ? `Away from home, over Tailscale: <code>${esc(p.away)}</code>. The Lobe app picks this up from the code on its own.`
+        : 'To use it away from home, install Tailscale on this computer and your phone, sign in to both, and open this again.';
+    }
   }
 
   // ---- setup wizard ---------------------------------------------------------------------------
@@ -662,6 +667,10 @@
           $('scanActive').innerHTML = '';
         }
         if (e.state === 'failed' && e.detail) activity('a-error', `<b>Run failed</b> ${esc(e.detail)}`);
+        if (['done', 'failed', 'review'].includes(e.state)) {
+          const task = (e.task || (S.run && S.run.id === e.runId && S.run.task) || '').split('\n')[0];
+          phoneNotify(`run:${e.runId}:${e.state}`, e.state === 'done' ? 'Lobe finished a task' : e.state === 'failed' ? 'A Lobe task stopped with an error' : 'Lobe is waiting for you', task);
+        }
         renderRun();
         refreshSoon();
         break;
@@ -853,6 +862,7 @@
         if (e.level === 'error') notice(e.text);
         break;
       case 'approval':
+        phoneNotify(`approval:${e.id}`, 'Lobe wants to run a command', e.command);
         showApproval(e);
         break;
       case 'approval-done':
@@ -884,6 +894,17 @@
   }
 
   // ---- approvals ----------------------------------------------------------------
+  // In the Lobe phone app: a notification when a task finishes, fails, or
+  // needs you. Events from before the page opened (replayed on connect) are
+  // only noted, so nothing old pops up.
+  const PN = { quietUntil: Date.now() + 4000, seen: new Set() };
+  function phoneNotify(key, title, body) {
+    if (!(window.Lobe && Lobe.isPhoneApp) || PN.seen.has(key)) return;
+    PN.seen.add(key);
+    if (Date.now() < PN.quietUntil) return;
+    Lobe.notify(title, (body || '').slice(0, 140));
+  }
+
   function showApproval(p) {
     S.pendingApproval = p;
     $('approvalCmd').textContent = p.command;
@@ -2031,6 +2052,8 @@
       again?.querySelector('[data-w="memory"]').click();
     }
   });
+  // Terminals only work on the computer Lobe runs on, so a phone doesn't offer them.
+  if (!Lobe.isDesktop && !['127.0.0.1', 'localhost'].includes(location.hostname)) $('termBtn').hidden = true;
   if (Lobe.isDesktop) {
     $('termBox').hidden = false;
     $('termOpen').addEventListener('click', () => Lobe.openTerminal().then(() => { $('termNote').textContent = ''; }).catch(e => { $('termNote').textContent = String(e.message || e); }));

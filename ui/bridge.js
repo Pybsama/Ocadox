@@ -17,7 +17,13 @@
   }
 
   const tauri = window.__TAURI__;
-  const isDesktop = !!(tauri && tauri.core);
+  // The desktop app serves this page itself (tauri://localhost, or
+  // http://tauri.localhost on Windows). The Lobe phone app also has Tauri,
+  // but shows this page from your PC over the network: it talks to Lobe
+  // like a browser does, and uses Tauri only for notifications.
+  const own = location.protocol === 'tauri:' || location.hostname === 'tauri.localhost';
+  const isDesktop = !!(tauri && tauri.core) && own;
+  const isPhoneApp = !!(tauri && tauri.core) && !own;
   let token = '';
 
   if (!isDesktop) {
@@ -76,6 +82,21 @@
     openFolder: (path) => tauri.core.invoke('open_folder', { path }),
     // The corner chat (desktop only).
     isDesktop,
+    isPhoneApp,
+    // A notification on the phone (the Lobe phone app only).
+    notify: async (title, body) => {
+      if (!isPhoneApp) return;
+      try {
+        const n = tauri.notification;
+        if (n) {
+          let ok = await n.isPermissionGranted();
+          if (!ok) ok = (await n.requestPermission()) === 'granted';
+          if (ok) n.sendNotification({ title, body });
+        } else {
+          await tauri.core.invoke('plugin:notification|notify', { options: { title, body } });
+        }
+      } catch (_) { /* notifications are a nicety */ }
+    },
     miniOpen: (open) => tauri.core.invoke('mini_open', { open }),
     miniDrag: () => tauri.core.invoke('mini_drag'),
     onMiniShrink: (f) => tauri.event.listen('mini-shrink', () => f()),

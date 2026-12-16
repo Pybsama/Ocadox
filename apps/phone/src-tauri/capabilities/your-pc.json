@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "your-pc",
+  "description": "Lobe's page from your PC (home network or Tailscale addresses only) may show notifications, and nothing else.",
+  "windows": ["main"],
+  "remote": {
+    "urls": [
+      "http://192.168.*:*/*",
+      "http://10.*:*/*",
+      "http://172.*:*/*",
+      "http://100.*:*/*",
+      "http://*.local:*/*",
+      "http://*.ts.net:*/*"
+    ]
+  },
+  "permissions": ["notification:default"]
+}
