@@ -223,6 +223,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .field > span { display: flex; justify-content: space-between; font-weight: 500; }
 .field output { font-weight: 400; color: var(--hot-1); }
 .field small { color: var(--bone-dim); font-size: var(--t-xs); }
+.cap-allow { justify-self: start; padding-left: 0; font-size: var(--t-s); }
 .field input[type="range"] { accent-color: var(--hot-2); width: 100%; }
 .field input[type="text"] { background: var(--field); border: 1px solid var(--rule-strong); border-radius: 3px; padding: 6px 8px; }
 

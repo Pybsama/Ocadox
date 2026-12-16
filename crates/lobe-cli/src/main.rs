@@ -1,6 +1,7 @@
 //! `lobe` – command line and browser mode.
 //!
 //!   lobe setup                      find your GPU, pick models that fit, download them, write the config
+//!   lobe setup power                let the governor set the GPU power cap (asks for admin/root once)
 //!   lobe node [--port=7880]         run on another computer to lend its GPU to your main Lobe
 //!   lobe init                       create lobe.config.json here
 //!   lobe models                     list models with VRAM estimates
@@ -583,6 +584,15 @@ async fn real_main() -> Result<()> {
             let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
             lobe_core::server::node(port, std::path::Path::new(&home).join(".lobe-node-token")).await?;
         }
+        "setup" if a.pos.first().map(String::as_str) == Some("power") => {
+            // Let Lobe set the GPU power cap from now on (admin/root, asked once).
+            let st = lobe_core::hw::powercap::status().await;
+            if st["supported"] != true {
+                println!("{}", st["how"].as_str().unwrap_or(""));
+                return Ok(());
+            }
+            println!("{}", lobe_core::hw::powercap::allow(true).await?);
+        }
         "setup" => {
             let cfg = load_cfg(&a)?;
             let engine = Engine::new(cfg, a.flags.contains_key("demo"));
@@ -633,6 +643,7 @@ async fn real_main() -> Result<()> {
             printer.abort();
             println!("\nChecking the models (lobe doctor)…");
             lobe_core::doctor::run(&engine, &[], |r| println!("  {} {}", if r["ok"] == true { color("32", "✓") } else { color("33", "!") }, r["model"].as_str().unwrap_or(""))).await?;
+            power_cap_offer(a.flags.contains_key("yes")).await;
             println!("\nDone. Start Lobe with `lobe serve` (or the desktop app) in your project.");
         }
         "docs" => {
@@ -688,6 +699,7 @@ async fn real_main() -> Result<()> {
                 "Lobe: a local-model brain that splits work across specialist models.
 
   lobe setup                      find your GPU, pick models that fit, download them, write the config
+  lobe setup power                let the governor set the GPU power cap (asks for admin/root once)
   lobe node [--port=7880]         run on another computer to lend its GPU to your main Lobe
   lobe pack export|show|import    share your setup (lineup, scores, lessons, commands, brief, adapters)
   lobe compare [--with=aider,opencode] [--agent-NAME='cmd {{task}}'] [--suite=dir] [--tasks=N] [--minutes=15]
@@ -1744,4 +1756,35 @@ pub fn receipt_line(r: &serde_json::Value) -> String {
         r["cloud_input_per_mtok"], r["cloud_output_per_mtok"],
         r["cloud_cost"].as_f64().unwrap_or(0.0)
     )
+}
+
+/// At the end of `lobe setup`: offer to let Lobe set the GPU power cap, which
+/// needs an administrator (Windows) or root (Linux) once.
+async fn power_cap_offer(yes: bool) {
+    let st = lobe_core::hw::powercap::status().await;
+    if st["supported"] != true || st["ready"] == true {
+        return;
+    }
+    println!("\n{}", color("1", "GPU power cap"));
+    println!("  The governor can cap your GPU's power (Limits, or /limit power 250 in lobe chat).");
+    println!("  {}", st["how"].as_str().unwrap_or(""));
+    if yes {
+        // Never ask for admin rights unattended.
+        println!("{}", color("2", "  Allow it with: lobe setup power"));
+        return;
+    }
+    {
+        print!("Allow it now? [y/N] ");
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let mut l = String::new();
+        if std::io::stdin().read_line(&mut l).is_err() || !matches!(l.trim().to_lowercase().as_str(), "y" | "yes") {
+            println!("{}", color("2", "  Skipped. Allow it later with: lobe setup power"));
+            return;
+        }
+    }
+    match lobe_core::hw::powercap::allow(true).await {
+        Ok(m) => println!("  {}", color("32", &m)),
+        Err(e) => println!("  {}", color("33", &e.to_string())),
+    }
 }

@@ -1,7 +1,8 @@
 //! Hardware limits.
 //!
 //!  - VRAM budget: the scheduler never loads past it.
-//!  - GPU power cap: nvidia-smi -pl (needs root or a sudoers rule).
+//!  - GPU power cap: nvidia-smi -pl, through powercap.rs (root on Linux, an
+//!    administrator on Windows; `lobe setup power` allows it once).
 //!  - Temperature limit: new model work waits while the GPU is too hot.
 //!  - Pause when running: new model work waits while a game or renderer runs.
 //!  - Manual pause.
@@ -41,7 +42,7 @@ impl Governor {
         });
         if let Some(w) = self.limits.lock().unwrap().gpu_power_limit_w {
             let me = self.clone();
-            tokio::spawn(async move { me.apply_power_limit(w).await });
+            tokio::spawn(async move { me.apply_power_limit(Some(w)).await });
         }
     }
 
@@ -87,10 +88,9 @@ impl Governor {
         }
         let after = self.limits.lock().unwrap().gpu_power_limit_w;
         if after != before {
-            if let Some(w) = after {
-                let me = self.clone();
-                tokio::spawn(async move { me.apply_power_limit(w).await });
-            }
+            // A new cap, or none: none puts the GPU back to its default.
+            let me = self.clone();
+            tokio::spawn(async move { me.apply_power_limit(after).await });
         }
         self.evaluate();
     }
@@ -170,17 +170,10 @@ impl Governor {
         }
     }
 
-    async fn apply_power_limit(&self, watts: f64) {
-        if proc::which("nvidia-smi").is_none() {
-            self.bus.log("warn", "The GPU power cap needs nvidia-smi, which isn't installed.");
-            return;
-        }
-        let w = format!("{}", watts as u64);
-        let r = proc::run_str(&["sudo", "-n", "nvidia-smi", "-pl", &w], None, 10).await;
-        if r.code != 0 {
-            self.bus.log("warn", format!("Couldn't set the GPU power cap to {w} W. It needs root: add a sudoers rule for nvidia-smi -pl, or run it once yourself."));
-        } else {
-            self.bus.log("info", format!("GPU power cap set to {w} W."));
+    async fn apply_power_limit(&self, watts: Option<f64>) {
+        match super::powercap::set(watts).await {
+            Ok(m) => self.bus.log("info", m),
+            Err(e) => self.bus.log("warn", e.to_string()),
         }
     }
 }

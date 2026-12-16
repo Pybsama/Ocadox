@@ -218,10 +218,32 @@
     $('oConc').textContent = f.max_concurrency.value;
   }
 
+  // The GPU power cap needs admin or root once; this shows whether Lobe has it.
+  async function powerCap() {
+    const st = await api('powerCapStatus').catch(() => null);
+    if (!st) return;
+    $('capHow').textContent = st.supported && !st.ready && !st.mac ? 'Setting it needs an administrator (Windows) or root (Linux), once.' : st.how;
+    $('capAllow').hidden = st.ready || !st.supported;
+    $('setupPowerPart').hidden = st.ready || !st.supported || !!(S.setup && S.setup.demo);
+    return st;
+  }
+  async function allowPowerCap(btn, note) {
+    btn.disabled = true;
+    const was = btn.textContent;
+    btn.textContent = 'Waiting for permission…';
+    try {
+      const r = await api('allowPowerCap');
+      (note ? (note.textContent = r.message) : toast(r.message));
+    } catch (e) {
+      (note ? (note.textContent = e.message || String(e)) : toast(e.message || String(e)));
+    }
+    btn.disabled = false; btn.textContent = was;
+    powerCap();
+  }
   function openLimits(open) {
     $('limits').hidden = !open;
     $('limitsBtn').setAttribute('aria-expanded', String(open));
-    if (open) { fillLimits(S.state.governor.limits); loadNet(); $('limitsForm').vram_budget_gb.focus(); }
+    if (open) { fillLimits(S.state.governor.limits); loadNet(); powerCap(); $('limitsForm').vram_budget_gb.focus(); }
     else $('limitsBtn').focus();
   }
 
@@ -413,6 +435,7 @@
       ? s.backends.map(b => `<li>${esc(b.kind)} at ${esc(b.url)}: ${b.models.length} model${b.models.length === 1 ? '' : 's'} downloaded</li>`).join('')
       : '<li>No model server is running. <a href="https://ollama.com/download" target="_blank" rel="noopener">Install Ollama</a>, start it, then press <b>Look again</b>.</li>';
     $('setupModelsPart').hidden = !s.backends.some(b => b.kind === 'ollama');
+    powerCap();
     $('setupModels').innerHTML = s.lineup.map(m => `<li><label class="check"><input type="checkbox" checked data-setup="${esc(m.id)}" data-gb="${m.file_gb || 0}" data-pulled="${m.pulled}" data-name="${esc(m.model)}">
       <b>${esc(m.id)}</b> <span class="hint">${esc(m.model)}, ${(m.file_gb || 0).toFixed(1)} GB, best at ${esc(SKILL_NAMES[m.best] || m.best)}${m.resident ? ', always loaded' : ''}. ${m.pulled ? 'Downloaded.' : 'Needs downloading.'}</span></label></li>`).join('');
     setupTotal();
@@ -1723,6 +1746,8 @@
       if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) $('promptForm').requestSubmit();
     });
     $('pauseBtn').addEventListener('click', () => api('setGovernor', { paused: !S.state.governor.manual }).then(refresh));
+    $('capAllow').addEventListener('click', () => allowPowerCap($('capAllow')));
+    $('setupCapAllow').addEventListener('click', () => allowPowerCap($('setupCapAllow'), $('setupCapNote')));
     $('limitsBtn').addEventListener('click', () => { $('improve').hidden = true; openLimits($('limits').hidden); });
     $('improveBtn').addEventListener('click', () => openImprove($('improve').hidden));
     $('improveClose').addEventListener('click', () => openImprove(false));

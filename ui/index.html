@@ -214,7 +214,8 @@
       <label class="field">
         <span>GPU power cap <output id="oPower"></output></span>
         <input type="range" name="gpu_power_limit_w" min="0" max="450" step="10">
-        <small>0 means no cap. Setting a cap needs root (nvidia-smi -pl).</small>
+        <small>0 means no cap. <span id="capHow">Setting it needs an administrator (Windows) or root (Linux), once. On a Mac, a cap turns on Low Power Mode.</span></small>
+        <button class="btn btn-quiet cap-allow" id="capAllow" type="button" hidden>Allow Lobe to set it</button>
       </label>
       <label class="field">
         <span>Pause above <output id="oTemp"></output></span>
@@ -503,6 +504,12 @@
       <p id="setupHw" class="hint">Looking…</p>
       <ul id="setupBackends" class="setup-list"></ul>
       <button class="btn btn-quiet" id="setupRescan" type="button">Look again</button>
+    </section>
+    <section class="setup-part" id="setupPowerPart" hidden>
+      <h3 class="sub-title">GPU power cap</h3>
+      <p class="hint">The governor can cap your GPU's power, so long runs stay cooler and quieter. Setting it needs an administrator (Windows) or root (Linux). Allow it once and Lobe sets it from then on, without asking again.</p>
+      <button class="btn" id="setupCapAllow" type="button">Allow Lobe to set the power cap</button>
+      <p class="hint" id="setupCapNote" role="status"></p>
     </section>
     <section class="setup-part" id="setupModelsPart" hidden>
       <h3 class="sub-title">Models that fit</h3>

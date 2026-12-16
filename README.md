@@ -25,7 +25,7 @@ It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HT
   - LoRA adapters on llama-server are switched in milliseconds instead of reloading the model.
 - **Hardware governor.**
   - VRAM budget.
-  - GPU power cap (`nvidia-smi -pl`, Nvidia only).
+  - GPU power cap (`nvidia-smi -pl` on NVIDIA cards; setting it to 0 puts the card back to its default). Macs have no NVIDIA GPU, so there a cap turns on Low Power Mode and 0 turns it off. It needs an administrator on Windows and root on Linux and macOS, so `lobe setup` (and the setup in the app) offers to allow it once; `lobe setup power` or Limits > *Allow Lobe to set it* does it later. On Windows that's a scheduled task, "Lobe GPU power cap", that runs as administrator and only ever runs `nvidia-smi -pl` with a number; on Linux and macOS it's a small root-owned helper (`/usr/local/sbin/lobe-gpu-power`, which only takes a wattage, or on/off for Low Power Mode) and a sudoers rule for just that helper. Lobe itself doesn't run as administrator.
   - Pause above a GPU temperature.
   - Pause while chosen programs run (games, renders).
   - Manual pause.
