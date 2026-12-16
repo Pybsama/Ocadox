@@ -1,6 +1,6 @@
 name: Nightly
 # After CI passes on main, build the desktop app for Windows, macOS and Linux
-# and the VS Code extension, and put them in the "nightly" pre-release on
+# the `lobe` command and the VS Code extension, and put them in the "nightly" pre-release on
 # GitHub (replacing the last one), so the newest working build is always a
 # download away. Each build is opened and runs a demo task before it's
 # uploaded. Real versions still come from pushing a tag (release.yml).
@@ -71,6 +71,7 @@ jobs:
             - macOS: the `.dmg`
             - Linux: the `.AppImage`, `.deb` or `.rpm`
             - VS Code: `lobe-vscode.vsix` (Extensions > ... > Install from VSIX)
+            - The `lobe` command alone: `curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | sh` (macOS, Linux) or `irm https://raw.githubusercontent.com/kennethyork/Lobe/main/install.ps1 | iex` (Windows)
           prerelease: true
           releaseDraft: false
           args: ${{ matrix.args }} --config src-tauri/release.conf.json
@@ -101,3 +102,56 @@ jobs:
           # The app jobs make the release; wait for it.
           for i in $(seq 1 60); do gh release view nightly -R ${{ github.repository }} >/dev/null 2>&1 && break; sleep 30; done
           gh release upload nightly editors/vscode/lobe-vscode.vsix --clobber -R ${{ github.repository }}
+
+  cli:
+    needs: start
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.start.outputs.sha }}" }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.target }}" }
+      - name: Build lobe
+        run: cargo build --release -p lobe-cli --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          mkdir dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/${{ matrix.target }}/release/lobe.exe dist/
+            (cd dist && 7z a ../lobe-${{ matrix.target }}.zip lobe.exe >/dev/null)
+          else
+            cp target/${{ matrix.target }}/release/lobe dist/
+            tar -C dist -czf lobe-${{ matrix.target }}.tar.gz lobe
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lobe-${{ matrix.target }}
+          path: lobe-${{ matrix.target }}.*
+
+  cli-upload:
+    needs: [cli]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Checksums
+        run: cd dist && sha256sum lobe-* > SHA256SUMS && cat SHA256SUMS
+      - name: Add them to the nightly
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The app jobs make the release; wait for it.
+          for i in $(seq 1 60); do gh release view nightly -R ${{ github.repository }} >/dev/null 2>&1 && break; sleep 30; done
+          gh release upload nightly dist/* --clobber -R ${{ github.repository }}

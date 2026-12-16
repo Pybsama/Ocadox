@@ -1,6 +1,6 @@
 # Installs the `lobe` command on Windows.
 #   irm https://raw.githubusercontent.com/kennethyork/Lobe/main/install.ps1 | iex
-# Options: $env:LOBE_VERSION = "v0.3.0" to pin a version.
+# Options: $env:LOBE_VERSION = "v0.3.0" to pin a version (or "nightly").
 $ErrorActionPreference = "Stop"
 
 $repo = "kennethyork/Lobe"
@@ -12,7 +12,15 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ("lobe-" + [Guid]::NewGuid())
 New-Item -ItemType Directory $tmp | Out-Null
 try {
     Write-Host "Downloading $asset"
-    Invoke-WebRequest "$base/$asset" -OutFile (Join-Path $tmp $asset) -UseBasicParsing
+    try {
+        Invoke-WebRequest "$base/$asset" -OutFile (Join-Path $tmp $asset) -UseBasicParsing
+    } catch {
+        if ($env:LOBE_VERSION) { throw }
+        # No release yet: use the nightly, the newest build of main that passed every check.
+        $base = "https://github.com/$repo/releases/download/nightly"
+        Write-Host "There's no release yet, so this installs the nightly build."
+        Invoke-WebRequest "$base/$asset" -OutFile (Join-Path $tmp $asset) -UseBasicParsing
+    }
     Invoke-WebRequest "$base/SHA256SUMS" -OutFile (Join-Path $tmp "SHA256SUMS") -UseBasicParsing
 
     $line = Get-Content (Join-Path $tmp "SHA256SUMS") | Where-Object { $_ -match " $([regex]::Escape($asset))$" }

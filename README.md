@@ -64,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | 
 irm https://raw.githubusercontent.com/kennethyork/Lobe/main/install.ps1 | iex           # Windows
 ```
 
-Both check the download's checksum before installing. Then run `lobe setup` in a project.
+Both check the download's checksum before installing, and use the nightly build until there's a release (`LOBE_VERSION=nightly` asks for it outright). Then run `lobe setup` in a project, and `lobe chat` for the full-screen terminal app.
 
 ## Try it in two minutes (no GPU needed)
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the `lobe` command on macOS or Linux.
 #   curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | sh
-# Options (environment): LOBE_VERSION=v0.3.0 to pin a version,
+# Options (environment): LOBE_VERSION=v0.3.0 to pin a version (or nightly),
 # LOBE_DIR=/somewhere/bin to choose where it goes (default ~/.local/bin).
 set -eu
 
@@ -33,7 +33,15 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "Downloading $asset"
-curl -fsSL "$base/$asset" -o "$tmp/$asset"
+if ! curl -fsSL "$base/$asset" -o "$tmp/$asset" 2>/dev/null; then
+  if [ -n "${LOBE_VERSION:-}${LOBE_BASE_URL:-}" ]; then
+    echo "Couldn't download $base/$asset" >&2; exit 1
+  fi
+  # No release yet: use the nightly, the newest build of main that passed every check.
+  base="https://github.com/$repo/releases/download/nightly"
+  echo "There's no release yet, so this installs the nightly build."
+  curl -fsSL "$base/$asset" -o "$tmp/$asset"
+fi
 curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS"
 
 expected="$(grep " $asset\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)"
