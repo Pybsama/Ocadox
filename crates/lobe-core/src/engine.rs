@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "runInfo", "mcpSearch", "mcpInstall", "connectionUrl", "connectionLogin", "connections", "connectionAdd", "connectionRemove", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "redo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "setLocalGpu", "setModelsRunOn", "setMachineSpeed", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "termOpen", "termWrite", "termResize", "termClose", "termList", "powerCapStatus", "allowPowerCap", "vpsList", "vpsKey", "vpsAdd", "vpsRemove", "vpsCheck", "vpsSetup", "vpsStatus", "vpsModel", "vpsService", "vpsLogs", "vpsPush", "vpsPull", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "setLocalGpu", "setModelsRunOn", "setMachineSpeed", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "termOpen", "termWrite", "termResize", "termClose", "termList", "powerCapStatus", "allowPowerCap", "threads", "thread", "runFile", "threadSend", "threadRename", "threadDelete", "vpsList", "vpsKey", "vpsAdd", "vpsRemove", "vpsCheck", "vpsSetup", "vpsStatus", "vpsModel", "vpsService", "vpsLogs", "vpsPush", "vpsPull", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
 ];
 
 /// How to start a run.
@@ -961,6 +961,34 @@ impl Engine {
             }
             "termClose" => crate::pty::close(&s(0)).map(|_| Value::Null),
             "termList" => Ok(crate::pty::list()),
+            "runFile" => {
+                // A picture, sound or video a run made (/image, /voice, ...), to show
+                // in a chat. Only media, only from inside that run's copy of the project.
+                let r = self.run(&s(0))?;
+                let root = std::fs::canonicalize(r.sandbox.root()).map_err(|_| anyhow!("That run's files are gone."))?;
+                let asked = std::path::PathBuf::from(s(1));
+                let p = std::fs::canonicalize(if asked.is_absolute() { asked } else { root.join(asked) }).map_err(|_| anyhow!("There's no such file."))?;
+                if !p.starts_with(&root) {
+                    bail!("That file isn't part of this run.");
+                }
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                let mime = match ext.as_str() {
+                    "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", "gif" => "image/gif",
+                    "mp3" => "audio/mpeg", "wav" => "audio/wav", "ogg" => "audio/ogg", "m4a" => "audio/mp4", "flac" => "audio/flac",
+                    "mp4" => "video/mp4", "webm" => "video/webm",
+                    _ => bail!("Only pictures, sounds and videos can be shown here."),
+                };
+                let bytes = std::fs::read(&p)?;
+                if bytes.len() > 25_000_000 {
+                    bail!("That file is too big to show here ({} MB). Open it on the computer.", bytes.len() / 1_000_000);
+                }
+                Ok(json!({"mime": mime, "name": p.file_name().map(|n| n.to_string_lossy().to_string()), "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes)}))
+            }
+            "threads" => Ok(crate::threads::list(self)),
+            "thread" => crate::threads::get(self, &s(0)),
+            "threadSend" => crate::threads::send(self, &s(0), &s(1), &s(2), args.get(3).unwrap_or(&Value::Null)).await,
+            "threadRename" => crate::threads::rename(self, &s(0), &s(1)).map(|_| json!({"ok": true})),
+            "threadDelete" => crate::threads::delete(self, &s(0)).map(|_| json!({"ok": true})),
             "vpsList" => {
                 let running = self.vps_jobs.lock().unwrap().clone();
                 Ok(json!(crate::vps::list().into_iter().map(|v| {

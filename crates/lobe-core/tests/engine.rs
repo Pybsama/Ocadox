@@ -852,6 +852,70 @@ async fn models_can_run_only_on_a_vps() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chats_remember_the_conversation() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto"}, "look": {"enabled": false}, "checker": {"commands": []}})), true);
+    e.start();
+    let wait = |id: String| {
+        let e = e.clone();
+        async move {
+            for _ in 0..600 {
+                let t = e.call("thread", vec![json!(id)]).await.unwrap();
+                let last = t["turns"].as_array().unwrap().last().cloned().unwrap();
+                if last["answer"].is_string() && !matches!(last["state"].as_str(), Some("queued" | "planning" | "running" | "checking" | "fixing")) {
+                    return t;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("the chat didn't finish");
+        }
+    };
+    // A new chat, then a second question in it.
+    let r = e.call("threadSend", vec![json!(""), json!("What does this project do?"), json!("ask")]).await.unwrap();
+    let tid = r["thread"].as_str().unwrap().to_string();
+    assert_eq!(r["title"], "What does this project do?");
+    let t = wait(tid.clone()).await;
+    assert!(t["turns"][0]["answer"].as_str().map(|a| !a.is_empty()).unwrap_or(false), "{t}");
+    let r2 = e.call("threadSend", vec![json!(tid), json!("And how is it tested?"), json!("ask")]).await.unwrap();
+    let run = e.call("state", vec![]).await.unwrap()["runs"].as_array().unwrap().iter().find(|x| x["id"] == r2["runId"]).cloned().unwrap();
+    assert!(run["task"].as_str().unwrap().contains("Our conversation so far") && run["task"].as_str().unwrap().contains("You: What does this project do?"), "{run}");
+    let t = wait(tid.clone()).await;
+    assert_eq!(t["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(t["turns"][1]["text"], "And how is it tested?");
+
+    // Work, then more work on it: the second continues the first.
+    let d1 = e.call("threadSend", vec![json!(tid), json!("add a greeting module"), json!("do")]).await.unwrap();
+    let t = wait(tid.clone()).await;
+    assert!(matches!(t["turns"][2]["state"].as_str(), Some("done" | "review")), "{t}");
+    let d2 = e.call("threadSend", vec![json!(tid), json!("now add a farewell too"), json!("do")]).await.unwrap();
+    assert_ne!(d1["runId"], d2["runId"]);
+    let run = e.call("state", vec![]).await.unwrap()["runs"].as_array().unwrap().iter().find(|x| x["id"] == d2["runId"]).cloned().unwrap();
+    assert_eq!(run["source"], "follow-up", "{run}");
+    wait(tid.clone()).await;
+
+    // Pictures a run made can be shown in the chat; nothing else can be read.
+    let rid = d2["runId"].as_str().unwrap();
+    let run = e.call("state", vec![]).await.unwrap()["runs"].as_array().unwrap().iter().find(|x| x["id"] == rid).cloned().unwrap();
+    let root = std::path::PathBuf::from(run["root"].as_str().unwrap());
+    std::fs::write(root.join("dot.png"), [0x89, b'P', b'N', b'G']).unwrap();
+    let f = e.call("runFile", vec![json!(rid), json!("dot.png")]).await.unwrap();
+    assert_eq!((f["mime"].as_str(), f["data"].as_str()), (Some("image/png"), Some("iVBORw==")));
+    assert!(e.call("runFile", vec![json!(rid), json!("README.md")]).await.is_err());
+    assert!(e.call("runFile", vec![json!(rid), json!("../../../../etc/hostname.png")]).await.is_err());
+
+    // The list, renaming, deleting.
+    let list = e.call("threads", vec![]).await.unwrap();
+    assert_eq!(list[0]["id"], tid.as_str());
+    assert_eq!(list[0]["turns"], 4);
+    e.call("threadRename", vec![json!(tid), json!("Greetings")]).await.unwrap();
+    assert_eq!(e.call("thread", vec![json!(tid)]).await.unwrap()["title"], "Greetings");
+    assert!(e.call("thread", vec![json!("../etc")]).await.is_err());
+    assert!(e.call("threadSend", vec![json!(tid), json!("x"), json!("dance")]).await.is_err());
+    e.call("threadDelete", vec![json!(tid)]).await.unwrap();
+    assert!(e.call("threads", vec![]).await.unwrap().as_array().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn independent_steps_run_in_parallel() {
     let ws = tmp_repo();
     let e = Engine::new(

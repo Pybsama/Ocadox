@@ -473,7 +473,14 @@ Every run is saved in `.lobe/runs/` as it goes. Close Lobe and open it again, an
 
 ### Phone access
 
-Turn on *Phone access* in Limits (or `lobe serve --lan`) and scan the QR code with your phone. You get the full app on your home network: start a task, approve a command, review and merge while you're away from the desk. It's a pairing link with a long token, it only answers devices on your own network, and the token is kept in `.lobe/lan-token`, so you can add the page to your home screen and it keeps working. Nothing goes through a cloud relay.
+Turn on *Phone access* in Limits (or `lobe serve --lan`) and scan the QR code with your phone. On a phone you get Lobe as a chat (`/m`), in the same look as the desktop app:
+
+- **Chats that remember.** Each chat keeps its conversation, so a follow-up question sees what came before. The menu lists your chats; tap the title to rename or delete one. They're kept with the project in `.lobe/threads/`.
+- **Ask, Do or Plan.** *Ask* answers, streaming as the model writes. *Do* changes the project in its own copy and shows the steps as they run, then what changed, with Merge, See changes and Drop; a second Do in the same chat carries on with that work. *Plan* shows the steps and waits for Start.
+- **The brain strip.** The bar under the title has one segment per model, sized by its memory: blue while it's loaded, lit in the scanner's yellow-to-red while it works. Tap it for which model the brain picks for each skill.
+- **Pictures, commands, approvals.** Attach photos for the vision model, type `/` for your commands (`/image`, `/voice`...; what they make shows in the chat), and allow or deny a command right where it asks.
+
+The full app is one tap away in the menu (*Open the full Lobe*). Start a task, approve a command, review and merge while you're away from the desk. It's a pairing link with a long token, it only answers devices on your own network, and the token is kept in `.lobe/lan-token`, so you can add the page to your home screen and it keeps working. Nothing goes through a cloud relay.
 
 **Away from home: Tailscale.** Install [Tailscale](https://tailscale.com) on your PC and your phone and sign in to both (it's a private network between your own devices). Lobe finds your PC's Tailscale address on its own: Limits > Phone access shows it, and the code you scan carries it too. Lobe's models and code stay on your PC either way.
 

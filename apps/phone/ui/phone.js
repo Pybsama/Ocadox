@@ -70,7 +70,7 @@
     for (const base of [pc.home, pc.away].filter(Boolean)) {
       if (await reachable(base)) {
         sessionStorage.setItem('lobe-opened', '1');
-        location.href = `${base}/?t=${encodeURIComponent(pc.token)}`;
+        location.href = `${base}/m?t=${encodeURIComponent(pc.token)}`;
         return;
       }
     }

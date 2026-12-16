@@ -1,6 +1,14 @@
 (function () {
   'use strict';
 
+  // A phone browser gets the chat (/m), unless you chose the full Lobe there.
+  try {
+    if (!Lobe.isDesktop && location.protocol.startsWith('http') && matchMedia('(max-width: 640px) and (pointer: coarse)').matches && sessionStorage.getItem('lobe-full') !== '1') {
+      location.replace('/m');
+      return;
+    }
+  } catch (_) { /* stay on the full Lobe */ }
+
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const SKILLS = ['plan', 'code', 'reason', 'write', 'vision', 'fast'];

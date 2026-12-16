@@ -43,6 +43,9 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("mini.html", "text/html; charset=utf-8", include_bytes!("../../../ui/mini.html")),
     ("mini.css", "text/css", include_bytes!("../../../ui/mini.css")),
     ("mini.js", "text/javascript", include_bytes!("../../../ui/mini.js")),
+    ("m.html", "text/html; charset=utf-8", include_bytes!("../../../ui/m.html")),
+    ("m.css", "text/css", include_bytes!("../../../ui/m.css")),
+    ("m.js", "text/javascript", include_bytes!("../../../ui/m.js")),
     ("manifest.webmanifest", "application/manifest+json", include_bytes!("../../../ui/manifest.webmanifest")),
     ("icon-192.png", "image/png", include_bytes!("../../../ui/icon-192.png")),
     ("icon-512.png", "image/png", include_bytes!("../../../ui/icon-512.png")),
@@ -118,6 +121,8 @@ fn router(state: AppState) -> Router {
         .route("/events", get(events))
         .route("/api/{method}", post(api))
         .route("/", get(|| async { file("index.html") }))
+        // Lobe as a phone chat (the phone app opens this).
+        .route("/m", get(|| async { file("m.html") }))
         .route("/{*path}", get(|Path(p): Path<String>| async move { file(&p) }))
         .layer(axum::middleware::from_fn_with_state(state.clone(), host_guard))
         .with_state(state)
