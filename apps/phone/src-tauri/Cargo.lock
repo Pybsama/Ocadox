@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "ocadox-phone"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "tauri",
  "tauri-build",
