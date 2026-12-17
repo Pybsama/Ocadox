@@ -227,8 +227,12 @@ fi
 # is an older Ollama and may not run the newest models).
 if [ -z "${MODELS+set}" ]; then
   if [ "$IS_K80" = yes ]; then
-    # Each fits one of the K80's two 12 GB GPUs, so two run at once.
-    MODELS="qwen3:14b deepseek-r1:14b phi4:14b qwen3.5:9b|qwen3:8b qwen3-vl:8b|gemma4:e4b granite4.2:3b|lfm3:1.7b"
+    # All 24 GB: the big ones are split across the K80's two 12 GB GPUs, and
+    # are mixture-of-experts models where they can be (only a few billion
+    # weights work per word, which is what keeps a K80 quick enough). The
+    # smaller ones fit one GPU, so two run at once. The most useful come
+    # first, in case the disk fills up.
+    MODELS="qwen3-coder:30b|glm-4.7-flash|qwen3:14b gpt-oss:20b|magistral:24b|deepseek-r1:14b qwen3:14b qwen3.5:9b|qwen3:8b granite4.2:3b|lfm3:1.7b qwen3-vl:8b|gemma4:e4b gemma4:26b|mistral-small3.2:24b deepseek-r1:14b"
   elif [ "$VRAM_MB" -ge 40000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b gemma4:26b deepseek-r1:14b qwen3-vl:8b qwen3.5:9b granite4.2:3b"
   elif [ "$VRAM_MB" -ge 22000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b deepseek-r1:14b qwen3-vl:8b qwen3.5:9b granite4.2:3b"
   elif [ "$VRAM_MB" -ge 14000 ]; then MODELS="qwen3:14b gpt-oss:20b deepseek-r1:14b qwen3-vl:8b qwen3.5:9b granite4.2:3b"
@@ -255,6 +259,7 @@ if has_server ollama; then
     done_slot=""
     for m in $(echo "$slot" | tr '|' ' '); do
       say "Pulling $m (this can take a while)"
+      case " $GOT " in *" $m "*) done_slot=yes; break ;; esac
       if try_model "$m"; then GOT="$GOT $m"; done_slot=yes; break; fi
       echo "Couldn't use $m here."
     done
@@ -270,7 +275,8 @@ fi
 if has_server llamacpp; then
   [ "$KIND" = server ] || fail "llama.cpp here needs Docker or a build, which a pod can't do. Use SERVERS=ollama in a pod."
   if [ -z "${LLAMACPP_MODELS:-}" ]; then
-    if [ "$VRAM_MB" -ge 22000 ] && [ "$IS_K80" != yes ]; then LLAMACPP_MODELS="unsloth/Qwen3-32B-GGUF/Qwen3-32B-Q4_K_M.gguf"
+    if [ "$IS_K80" = yes ]; then LLAMACPP_MODELS="unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+    elif [ "$VRAM_MB" -ge 22000 ]; then LLAMACPP_MODELS="unsloth/Qwen3-32B-GGUF/Qwen3-32B-Q4_K_M.gguf"
     else LLAMACPP_MODELS="unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf"
     fi
   fi

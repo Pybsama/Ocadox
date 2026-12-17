@@ -348,7 +348,7 @@ mod ollama_host_tests {
             .lines()
             .filter_map(|l| {
                 let l = l.trim();
-                let vram = if l.starts_with("MODELS=\"qwen3:14b deepseek") { 22.35 } else if l.contains("-ge 40000 ]; then MODELS=") { 44.0 } else if l.contains("-ge 22000 ]; then MODELS=") { 24.0 } else if l.contains("-ge 14000 ]; then MODELS=") { 16.0 } else if l.starts_with("else MODELS=") { 12.0 } else { return None };
+                let vram = if l.starts_with("MODELS=\"qwen3-coder:30b") { 22.35 } else if l.contains("-ge 40000 ]; then MODELS=") { 44.0 } else if l.contains("-ge 22000 ]; then MODELS=") { 24.0 } else if l.contains("-ge 14000 ]; then MODELS=") { 16.0 } else if l.starts_with("else MODELS=") { 12.0 } else { return None };
                 Some((l.split("MODELS=\"").nth(1)?.split('"').next()?, vram))
             })
             .collect();
@@ -366,6 +366,11 @@ mod ollama_host_tests {
                 assert!(got.iter().any(|m| m.skills.get(s).copied().unwrap_or(0.0) > 0.0), "{s} has no lobe on {vram} GB: {first:?}");
             }
             assert!(got.len() >= 4, "only {} lobes on {vram} GB", got.len());
+            if vram == 22.35 {
+                // The K80 uses its whole 24 GB: big models split over both GPUs.
+                let big: Vec<&str> = got.iter().filter(|m| m.file_gb.unwrap_or(0.0) > 12.0).map(|m| m.id.as_str()).collect();
+                assert!(big.len() >= 3, "the K80 should get models over 12 GB: {:?}", got.iter().map(|m| (&m.id, m.ctx)).collect::<Vec<_>>());
+            }
         }
     }
 
