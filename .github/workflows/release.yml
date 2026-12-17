@@ -70,22 +70,23 @@ jobs:
             echo "::error::The tag ${{ github.ref_name }} doesn't match the version in Cargo.toml ($v). Set the version with scripts/bump.sh."
             exit 1
           fi
-          state=$(gh release view "$tag" -R ${{ github.repository }} --json isDraft -q '.isDraft' 2>/dev/null || echo none)
-          if [ "$state" = "false" ]; then
+          repo=${{ github.repository }}
+          if [ "$(gh api "repos/$repo/releases/tags/$tag" -q .draft 2>/dev/null)" = "false" ]; then
             echo "$tag is already released; nothing to do. (Change the version to make a new release.)"
             echo "go=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$state" = "true" ]; then
+          for old in $(gh api "repos/$repo/releases?per_page=100" -q ".[] | select(.draft and .tag_name == \"$tag\") | .id"); do
             echo "Removing an unfinished draft of $tag from an earlier try."
-            gh release delete "$tag" --yes -R ${{ github.repository }}
-          fi
+            gh api -X DELETE "repos/$repo/releases/$old"
+          done
           prev=$(git tag --list 'v*' --sort=-v:refname | grep -v "^$tag$" | head -1 || true)
           echo "prev=$prev" >> "$GITHUB_OUTPUT"
           echo "Releasing $tag from $sha${prev:+ (previous: $prev)}."
           # One draft for all the builds to add to (made here, so parallel builds don't make several).
-          gh release create "$tag" --draft --target "$sha" --title "Ocadox $tag" --notes "Building…" -R ${{ github.repository }}
-          id=$(gh api "repos/${{ github.repository }}/releases?per_page=30" -q "map(select(.draft and .tag_name == \"$tag\"))[0].id")
+          id=$(gh api -X POST "repos/$repo/releases" -f tag_name="$tag" -f target_commitish="$sha" -f name="Ocadox $tag" -f body="Building…" -F draft=true -q .id)
+          test -n "$id" || { echo "::error::Couldn't make the draft release."; exit 1; }
+          echo "Draft release $id."
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "go=true" >> "$GITHUB_OUTPUT"
 
@@ -158,6 +159,9 @@ jobs:
             [ -n "$v" ] && { echo "$k<<__END__"; echo "$v"; echo "__END__"; } >> "$GITHUB_ENV"
           done
           echo "The Mac app will be signed."
+      - name: The draft release to add to
+        shell: bash
+        run: test -n "${{ needs.start.outputs.id }}" && echo "Release ${{ needs.start.outputs.id }}" || { echo "::error::No draft release id from the start job."; exit 1; }
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -317,5 +321,11 @@ jobs:
         run: |
           tag="${{ needs.start.outputs.tag }}"
           gh release upload "$tag" dist/* --clobber -R ${{ github.repository }}
+          # Every installer must be there before anyone can download it.
+          names=$(gh api "repos/${{ github.repository }}/releases/${{ needs.start.outputs.id }}" -q '.assets[].name')
+          echo "$names"
+          for want in '\.msi$' '-setup\.exe$' '\.dmg$' '\.AppImage$' '\.deb$' 'ocadox-phone\.apk$' 'ocadox-vscode\.vsix$' '^SHA256SUMS$'; do
+            echo "$names" | grep -qE "$want" || { echo "::error::The release is missing a file matching $want, so it stays a draft."; exit 1; }
+          done
           gh release edit "$tag" --notes-file notes.md --draft=false --latest -R ${{ github.repository }}
           echo "Published: https://github.com/${{ github.repository }}/releases/tag/$tag"
