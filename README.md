@@ -6,7 +6,7 @@ It runs on Nvidia cards (Windows and Linux), Apple Silicon Macs (unified memory)
 
 It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HTML, CSS and JavaScript interface (no frontend framework, no bundler). The same engine also runs headless in your browser or terminal through the `ocadox` command.
 
-![A run in progress: the reasoner ocadox is working, the coder is unloaded, and a command waits for approval](docs/screenshot-run.png)
+![A run in progress: the reasoner lobe is working, the coder is unloaded, and a command waits for approval](docs/screenshot-run.png)
 
 ## What it does
 
@@ -302,7 +302,7 @@ It borrows OpenCode's keys, so they'll feel familiar, and it all runs on your ow
 
 - **Every push** runs CI on Linux, Windows and macOS: the engine tests and clippy, the desktop app built and then opened with the demo models to answer a question and finish a task through its local port (`scripts/app-smoke.py`), the `ocadox` command's demo run, the VS Code extension packaged, and a check that the version matches everywhere.
 - **Nightly:** when CI passes on main, the app is built for all three systems, each build is opened and runs a demo task, and the installers and the VS Code extension (`ocadox-vscode.vsix`) replace the last ones in the `nightly` pre-release on GitHub. That's the newest working build, without building it yourself.
-- **Releases:** `scripts/bump.sh 0.4.0 --push` sets the version in Cargo.toml, the app and the extension, commits, tags `v0.4.0` and pushes. That builds the installers, the `ocadox` command for each system and the extension into a draft release; check it and press Publish. Signing and self-updating installed apps need the keys listed at the top of `.github/workflows/release.yml`; without them the builds are unsigned and don't update themselves.
+- **Releases, on their own:** `scripts/bump.sh 0.4.0 --push` sets the version everywhere (Cargo, the desktop and phone apps, the VS Code extension), commits and pushes to main. When CI passes on that commit, the Release workflow tags `v0.4.0`, builds the installers, the `ocadox` command for each system, the extension and the phone app, opens each desktop build and runs a demo task in it, and publishes the release with notes made from the commits since the last one. It's only published once every part is up; pushes that don't change the version just update the nightly. Signing and self-updating installed apps need the keys listed at the top of `.github/workflows/release.yml`; without them the builds are unsigned and don't update themselves.
 
 ## The corner chat
 
@@ -825,7 +825,7 @@ On Windows, copy `scripts\Ocadox-dev.bat` to your desktop and double-click it. E
 
 ## Releasing
 
-Push a tag like `v0.3.0` (matching the version in `Cargo.toml` and `src-tauri/tauri.conf.json`). The Release workflow builds installers for Windows, macOS (Apple Silicon and Intel) and Linux, plus the `ocadox` command for each, into a draft release for you to check and publish. To make installed apps update themselves, generate an updater key once:
+Run `scripts/bump.sh <version> --push` (for example `scripts/bump.sh 0.5.0 --push`). Once CI passes on main, the Release workflow tags the version, builds everything, checks the desktop builds and publishes the release; nothing to press. Pushing a tag `v<version>` by hand, or *Run workflow* on the Release workflow, does the same. To make installed apps update themselves, generate an updater key once:
 
 ```bash
 npx @tauri-apps/cli signer generate -w ~/.tauri/ocadox.key
@@ -837,7 +837,7 @@ The site in `site/` is published to GitHub Pages by the Site workflow once Pages
 
 ## How a run works
 
-1. **Plan.** The planning ocadox reads the task and the repo map, and returns up to 8 steps with kinds, files and dependencies.
+1. **Plan.** The planning lobe reads the task and the repo map, and returns up to 8 steps with kinds, files and dependencies.
 2. **Route.** Each ready step is routed. Steps whose model is already in VRAM go first.
 3. **Work.** The lobe loops on tool calls (`read`, `glob`, `grep`, `edit`, `write`, `shell`, `subagent` and the rest, plus MCP tools) until it finishes the step. A coding step that says it's done has to pass the checks first. Each finished step is a git checkpoint.
 4. **Check.** Your checker commands run. On failure, the brain plans a fix with the error in hand, up to `max_retries` times.

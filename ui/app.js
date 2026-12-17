@@ -141,7 +141,7 @@
       return;
     }
     const ready = st.models.filter(usable).length;
-    $('ocadoxsCount').textContent = `${ready} of ${st.models.length} available`;
+    $('lobesCount').textContent = `${ready} of ${st.models.length} available`;
     const models = [...st.models].sort((a, b) => lobeOrder(a) - lobeOrder(b));
     $('lobes').innerHTML = models.map(m => {
       const avail = !usable(m) && !m.loaded ? m.availability : null;

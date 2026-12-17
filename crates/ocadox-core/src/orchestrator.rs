@@ -1,8 +1,8 @@
 //! The brain.
 //!
-//!   1. The planning ocadox splits the task into steps, each tagged with the kind
+//!   1. The planning lobe splits the task into steps, each tagged with the kind
 //!      of skill it needs (code, reason, vision, fast).
-//!   2. Ready steps are routed to the best ocadox. Steps whose ocadox is already in
+//!   2. Ready steps are routed to the best lobe. Steps whose lobe is already in
 //!      VRAM go first, so models swap as rarely as possible.
 //!   3. Each finished step is a checkpoint.
 //!   4. The checker runs your test/lint commands. If they fail, the error goes
@@ -455,7 +455,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
             return Ok(done);
         }
 
-        // Route all ready steps, then take one whose ocadox is already loaded.
+        // Route all ready steps, then take one whose lobe is already loaded.
         let mut routed = vec![];
         for s in ready.drain(..) {
             let r = engine.router.route_with(&s.kind, &run.pins)?;

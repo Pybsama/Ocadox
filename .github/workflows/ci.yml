@@ -20,8 +20,9 @@ jobs:
           cargo_v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           app_v=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
           ext_v=$(python3 -c "import json;print(json.load(open('editors/vscode/package.json'))['version'])")
-          echo "Cargo $cargo_v, app $app_v, VS Code $ext_v"
-          test "$cargo_v" = "$app_v" && test "$cargo_v" = "$ext_v" || { echo "The versions don't match. Set them all with scripts/bump.sh <version>."; exit 1; }
+          phone_v=$(python3 -c "import json;print(json.load(open('apps/phone/src-tauri/tauri.conf.json'))['version'])")
+          echo "Cargo $cargo_v, app $app_v, VS Code $ext_v, phone $phone_v"
+          test "$cargo_v" = "$app_v" && test "$cargo_v" = "$ext_v" && test "$cargo_v" = "$phone_v" || { echo "The versions don't match. Set them all with scripts/bump.sh <version>."; exit 1; }
 
   desktop:
     runs-on: ubuntu-latest

@@ -1,8 +1,19 @@
 name: Release
-# Push a tag like v0.3.0 (matching the version in Cargo.toml and
-# src-tauri/tauri.conf.json) to build installers and the `ocadox` command for
-# Windows, macOS and Linux. They go into a draft release: check it, then
-# press Publish on GitHub.
+# Continuous delivery. When CI passes on main and the version in Cargo.toml
+# hasn't been released yet, this builds everything, checks it and publishes
+# release v<version>:
+#   - the desktop app for Windows, macOS (Apple Silicon and Intel) and Linux,
+#     each opened and run on a demo task before it ships
+#   - the `ocadox` command for each system, with SHA256SUMS
+#   - the VS Code extension (ocadox-vscode.vsix)
+#   - the Android phone app (ocadox-phone.apk)
+# Make a new version with `scripts/bump.sh 0.4.0 --push`. Pushes that don't
+# change the version only update the nightly (nightly.yml). Pushing a tag
+# v<version> by hand, or "Run workflow" here, works too.
+#
+# The release is built as a draft and only published once every part is up,
+# so nobody downloads a half-finished one. If a part fails, the draft stays
+# for you to look at, and re-running the workflow starts it again.
 #
 # Optional repository settings (Settings > Secrets and variables > Actions):
 #   variable TAURI_UPDATER_PUBKEY, secret TAURI_SIGNING_PRIVATE_KEY
@@ -11,8 +22,14 @@ name: Release
 #   secrets APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
 #     APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID: signed and notarized Mac app.
 #   secrets WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD: signed Windows installer.
+#   secret ANDROID_DEBUG_KEYSTORE: the same Android key every release, so a new
+#     phone app installs over the old one.
 # Without them the builds still work; they're just unsigned.
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   push:
     tags: ["v*"]
   workflow_dispatch:
@@ -20,8 +37,61 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  start:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.v.outputs.go }}
+      sha: ${{ steps.v.outputs.sha }}
+      tag: ${{ steps.v.outputs.tag }}
+      prev: ${{ steps.v.outputs.prev }}
+      id: ${{ steps.v.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - id: v
+        name: Is there a new version to release?
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          tag="v$v"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.ref_type }}" = "tag" ] && [ "${{ github.ref_name }}" != "$tag" ]; then
+            echo "::error::The tag ${{ github.ref_name }} doesn't match the version in Cargo.toml ($v). Set the version with scripts/bump.sh."
+            exit 1
+          fi
+          state=$(gh release view "$tag" -R ${{ github.repository }} --json isDraft -q '.isDraft' 2>/dev/null || echo none)
+          if [ "$state" = "false" ]; then
+            echo "$tag is already released; nothing to do. (Change the version to make a new release.)"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$state" = "true" ]; then
+            echo "Removing an unfinished draft of $tag from an earlier try."
+            gh release delete "$tag" --yes -R ${{ github.repository }}
+          fi
+          prev=$(git tag --list 'v*' --sort=-v:refname | grep -v "^$tag$" | head -1 || true)
+          echo "prev=$prev" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag from $sha${prev:+ (previous: $prev)}."
+          # One draft for all the builds to add to (made here, so parallel builds don't make several).
+          gh release create "$tag" --draft --target "$sha" --title "Ocadox $tag" --notes "Building…" -R ${{ github.repository }}
+          id=$(gh api "repos/${{ github.repository }}/releases?per_page=30" -q "map(select(.draft and .tag_name == \"$tag\"))[0].id")
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
   app:
+    needs: start
+    if: needs.start.outputs.go == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -37,13 +107,14 @@ jobs:
       HAS_WIN_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ needs.start.outputs.sha }}" }
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
       - name: Tauri system libraries
         if: startsWith(matrix.os, 'ubuntu')
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev patchelf xvfb
       - name: Updater settings
         shell: bash
         env:
@@ -83,18 +154,18 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           tauriScript: npx --yes @tauri-apps/cli@^2
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseName: Ocadox ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseBody: |
-            Download the app for your system below. The `ocadox-*` archives are the command-line tool alone.
-
-            One-line install of the `ocadox` command:
-            - macOS and Linux: `curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh`
-            - Windows (PowerShell): `irm https://raw.githubusercontent.com/${{ github.repository }}/main/install.ps1 | iex`
-          releaseDraft: true
+          releaseId: ${{ needs.start.outputs.id }}
           args: ${{ matrix.args }} --config src-tauri/release.conf.json --config src-tauri/sign.conf.json
+      - name: Open the built app and run a task in it (Linux)
+        if: startsWith(matrix.os, 'ubuntu')
+        run: xvfb-run -a python3 scripts/app-smoke.py target/release/ocadox-app
+      - name: Open the built app and run a task in it (Windows)
+        if: matrix.os == 'windows-latest'
+        run: python scripts/app-smoke.py target\release\ocadox-app.exe
 
   cli:
+    needs: start
+    if: needs.start.outputs.go == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -107,6 +178,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ needs.start.outputs.sha }}" }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.target }}" }
       - uses: Swatinem/rust-cache@v2
@@ -130,10 +202,12 @@ jobs:
           path: ocadox-${{ matrix.target }}.*
 
   vscode:
-    needs: app
+    needs: start
+    if: needs.start.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ needs.start.outputs.sha }}" }
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
       - name: Package the VS Code extension
@@ -141,26 +215,96 @@ jobs:
           cd editors/vscode
           cp ../../LICENSE .
           npx --yes @vscode/vsce package --no-dependencies -o ocadox-vscode.vsix
-      - name: Add it to the release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
-          if [ -z "$tag" ]; then tag=$(gh release list -R ${{ github.repository }} -L 1 --json tagName -q '.[0].tagName'); fi
-          gh release upload "$tag" editors/vscode/ocadox-vscode.vsix --clobber -R ${{ github.repository }}
+      - uses: actions/upload-artifact@v4
+        with: { name: ocadox-vscode, path: editors/vscode/ocadox-vscode.vsix }
 
-  cli-upload:
-    needs: [cli, app]
+  android:
+    needs: start
+    if: needs.start.outputs.go == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.start.outputs.sha }}" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Android SDK and NDK (already on GitHub's Ubuntu machines)
+        run: |
+          if [ -n "$ANDROID_NDK_LATEST_HOME" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+            echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          else
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" > /dev/null
+            echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "apps/phone/src-tauri -> target" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Signing key (the same one every release, if it's set up)
+        env:
+          KEY: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
+        run: |
+          if [ -n "$KEY" ]; then mkdir -p ~/.android && echo "$KEY" | base64 -d > ~/.android/debug.keystore; fi
+      - name: Build the APK
+        working-directory: apps/phone
+        run: |
+          npm install -g @tauri-apps/cli@^2
+          tauri android init --ci
+          tauri icon ../../ui/icon-512.png
+          tauri android build --debug --apk --target aarch64 --ci
+          apk="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)"
+          cp "$apk" "$GITHUB_WORKSPACE/ocadox-phone.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: ocadox-phone, path: ocadox-phone.apk }
+
+  publish:
+    needs: [start, app, cli, vscode, android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.start.outputs.sha }}
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - name: Checksums
         run: cd dist && sha256sum ocadox-* > SHA256SUMS && cat SHA256SUMS
-      - name: Add to the release
+      - name: Release notes
+        run: |
+          tag="${{ needs.start.outputs.tag }}"
+          prev="${{ needs.start.outputs.prev }}"
+          repo="${{ github.repository }}"
+          {
+            echo "Ocadox is a coding agent app that runs only on your own local models."
+            echo
+            echo "## Download"
+            echo
+            echo "- **Windows:** the \`.msi\` or \`-setup.exe\`"
+            echo "- **macOS:** the \`.dmg\` (Apple Silicon and Intel)"
+            echo "- **Linux:** the \`.AppImage\`, \`.deb\` or \`.rpm\`"
+            echo "- **Android:** \`ocadox-phone.apk\`, the phone app. On your phone, open this page, download it and allow installing from your browser. It pairs with Ocadox on your computer."
+            echo "- **VS Code:** \`ocadox-vscode.vsix\` (Extensions > ... > Install from VSIX)"
+            echo "- **The \`ocadox\` command alone:** \`curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sh\` (macOS, Linux) or \`irm https://raw.githubusercontent.com/$repo/main/install.ps1 | iex\` (Windows). The \`ocadox-*\` archives below are the same, with \`SHA256SUMS\`."
+            echo
+            echo "Each desktop build was opened and ran a demo task before it was published."
+            echo
+            echo "## What changed"
+            echo
+            if [ -n "$prev" ]; then
+              git log --no-merges --format='- %s' "$prev..HEAD" | grep -v '^- Ocadox [0-9]' || true
+              echo
+              echo "Everything: https://github.com/$repo/compare/$prev...$tag"
+            else
+              echo "The first release of Ocadox (formerly Lobe). If you used Lobe, your settings, keys and project data move to the new names the first time Ocadox runs."
+            fi
+          } > notes.md
+          cat notes.md
+      - name: Add the files and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          tag="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
-          if [ -z "$tag" ]; then tag=$(gh release list -R ${{ github.repository }} -L 1 --json tagName -q '.[0].tagName'); fi
+          tag="${{ needs.start.outputs.tag }}"
           gh release upload "$tag" dist/* --clobber -R ${{ github.repository }}
+          gh release edit "$tag" --notes-file notes.md --draft=false --latest -R ${{ github.repository }}
+          echo "Published: https://github.com/${{ github.repository }}/releases/tag/$tag"

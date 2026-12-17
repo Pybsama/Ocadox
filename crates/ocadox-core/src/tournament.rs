@@ -298,7 +298,7 @@ async fn cleanup(entries: &[(Arc<Run>, Step, Value)]) {
     }
 }
 
-/// No checks to decide: show the reasoning ocadox every finished diff.
+/// No checks to decide: show the reasoning lobe every finished diff.
 async fn judge(engine: &Arc<Engine>, run: &Arc<Run>, step: &Step, entries: &[(Arc<Run>, Step, Value)]) -> Result<(usize, String)> {
     let finished: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| e.2["finished"] == true).map(|(i, _)| i).collect();
     match finished.len() {
