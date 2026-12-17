@@ -90,6 +90,7 @@ fn load_cfg(a: &Args) -> Result<Config> {
 
 #[tokio::main]
 async fn main() {
+    ocadox_core::askpass::answer_if_asked();
     if let Err(e) = real_main().await {
         eprintln!("{}", color("31", &format!("error: {e}")));
         std::process::exit(1);
@@ -854,7 +855,7 @@ async fn real_main() -> Result<()> {
   ocadox doctor [model...]          check each model works as an agent here (context, tool calls, speed)
   ocadox tune                       write faster server settings (llama-swap, Ollama) to .ocadox/tune/
   ocadox docs [query] [--package=x]  your locked packages, or search their real APIs offline
-  ocadox vps add root@<address>     a VPS or rented GPU server (over SSH; ocadox vps key shows Ocadox's key)
+  ocadox vps add root@<address>     connect a VPS or rented GPU server over SSH (an address, or paste the ssh line your provider gave you; asks for the password once)
   ocadox vps setup [id] [--server]  set it up: driver, Tailscale, Ollama/ollama37, models; --server runs Ocadox there all the time
              [--servers='ollama llamacpp vllm'] [--models=...] [--llamacpp=owner/repo/file.gguf] [--repo=URL]
   ocadox vps status|logs [id]       its GPU, services and models; a service's log
@@ -1913,6 +1914,24 @@ fn tailscale_or(flag: Option<&String>) -> anyhow::Result<Option<String>> {
     .transpose()
 }
 
+/// Read a line without showing it (where the terminal allows).
+fn ask_secret(prompt: &str) -> anyhow::Result<String> {
+    use std::io::Write;
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    #[cfg(unix)]
+    let hide = std::process::Command::new("stty").arg("-echo").stdin(std::process::Stdio::inherit()).status().is_ok_and(|s| s.success());
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    #[cfg(unix)]
+    if hide {
+        let _ = std::process::Command::new("stty").arg("echo").stdin(std::process::Stdio::inherit()).status();
+        println!();
+    }
+    read?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
 /// `ocadox vps ...`: set up and manage a VPS or rented GPU server over SSH.
 async fn vps_cmd(a: &Args) -> anyhow::Result<()> {
     use ocadox_core::vps;
@@ -1947,17 +1966,38 @@ async fn vps_cmd(a: &Args) -> anyhow::Result<()> {
             let k = vps::key().await?;
             println!("Ocadox's SSH key. Add this line to ~/.ssh/authorized_keys on your server (or its panel's SSH keys page):\n\n{}", k["public"].as_str().unwrap_or(""));
         }
-        "add" => {
-            let port = flag("port").parse().unwrap_or(22);
-            let v = vps::add(&arg(1), &flag("user"), port, &flag("key"), &flag("name"))?;
-            let k = vps::key().await?;
-            println!("Added {} ({}@{}). Checking the login…", v.id, v.user, v.host);
-            match vps::check(&v).await {
-                Ok(c) if c["can_admin"] == true => println!("{} {} · GPU: {}", color("32", "✓ Logged in."), c["os"].as_str().unwrap_or(""), c["gpu"].as_str().filter(|g| !g.is_empty()).unwrap_or("none found yet")),
-                Ok(_) => println!("{}", color("33", "Logged in, but not as root and without passwordless sudo. Log in as root, or give the user passwordless sudo.")),
-                Err(e) => println!("{} {e}\n\nLobe's public key, for the server's ~/.ssh/authorized_keys:\n{}", color("33", "!"), k["public"].as_str().unwrap_or("")),
+        "add" | "connect" => {
+            // Whatever was pasted: an address, user@host:port, or a whole `ssh -p 2222 root@host` line.
+            let text = a.pos.get(1..).map(|p| p.join(" ")).unwrap_or_default();
+            if text.trim().is_empty() {
+                anyhow::bail!("Usage: ocadox vps add root@203.0.113.5   (or paste the ssh line your provider gave you)");
             }
-            println!("\nNext: ocadox vps setup {}   (add --server to run Ocadox there all the time)", v.id);
+            if a.flags.contains_key("user") || a.flags.contains_key("port") || a.flags.contains_key("key") {
+                vps::add(&text, &flag("user"), flag("port").parse().unwrap_or(0), &flag("key"), &flag("name"))?;
+            }
+            let mut password = std::env::var("OCADOX_VPS_PASSWORD").unwrap_or_default();
+            if a.flags.contains_key("password") && password.is_empty() {
+                password = ask_secret("Server password (used once to add Ocadox's key, not saved): ")?;
+            }
+            let mut r = vps::connect(&text, &password, &flag("name")).await?;
+            if r["need"] == "password" && password.is_empty() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                println!("{} doesn't know Ocadox's key yet.", r["vps"]["host"].as_str().unwrap_or(""));
+                password = ask_secret(&format!("Password for {}@{} (used once to add Ocadox's key, not saved; Enter to skip): ", r["vps"]["user"].as_str().unwrap_or(""), r["vps"]["host"].as_str().unwrap_or("")))?;
+                if !password.is_empty() {
+                    r = vps::connect(&text, &password, &flag("name")).await?;
+                }
+            }
+            let id = r["vps"]["id"].as_str().unwrap_or("").to_string();
+            let msg = r["message"].as_str().unwrap_or("");
+            if r["ok"] == true {
+                println!("{} {msg}", color("32", "✓"));
+                println!("\nNext: ocadox vps setup {id}   (add --server to run Ocadox there all the time)");
+            } else if r["need"] == "password" {
+                let again = if text.trim().contains(' ') { format!("\"{}\"", text.trim()) } else { text.trim().to_string() };
+                println!("{} {msg}\n\n  {}\n\nThen: ocadox vps add {again}", color("33", "!"), r["line"].as_str().unwrap_or(""));
+            } else {
+                println!("{} {msg}", color("33", "!"));
+            }
         }
         "remove" => {
             vps::remove(&need_id()?)?;

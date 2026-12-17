@@ -85,11 +85,11 @@ fn update(v: &Vps) -> Result<()> {
 
 /// Add a server (by address and SSH login), or change one.
 pub fn add(host: &str, user: &str, port: u16, key: &str, name: &str) -> Result<Vps> {
-    let host = host.trim().trim_start_matches("ssh://").to_string();
-    let (user, host) = match host.split_once('@') {
-        Some((u, h)) => (u.to_string(), h.to_string()),
-        None => (if user.trim().is_empty() { "root".to_string() } else { user.trim().to_string() }, host),
-    };
+    let t = parse_target(host);
+    let host = t.host;
+    let user = t.user.unwrap_or_else(|| if user.trim().is_empty() { "root".to_string() } else { user.trim().to_string() });
+    // A port in what was pasted wins over the default.
+    let port = t.port.filter(|_| port == 0 || port == 22).unwrap_or(port);
     if host.is_empty() || host.contains(char::is_whitespace) || host.starts_with('-') {
         bail!("Give the server's address, like 203.0.113.5 or vps.example.com.");
     }
@@ -101,8 +101,11 @@ pub fn add(host: &str, user: &str, port: u16, key: &str, name: &str) -> Result<V
     v.id = id;
     v.host = host;
     v.user = user;
-    v.port = if port == 0 { 22 } else { port };
-    v.key = key.trim().to_string();
+    // 0: no port given; keep the one it had.
+    v.port = if port != 0 { port } else if v.port != 0 { v.port } else { 22 };
+    if !key.trim().is_empty() {
+        v.key = key.trim().to_string();
+    }
     update(&v)?;
     Ok(v)
 }
@@ -115,6 +118,63 @@ pub fn remove(id: &str) -> Result<()> {
         bail!("There's no server {id}.");
     }
     save(&all)
+}
+
+/// What someone pastes for a server, read the way they meant it:
+/// `203.0.113.5`, `root@203.0.113.5`, `root@203.0.113.5:2222`,
+/// `ssh://root@host:2222`, `[2001:db8::5]:2222`, or the whole line a
+/// provider's email gives (`ssh -p 2222 root@203.0.113.5`).
+#[derive(Debug, PartialEq, Default)]
+pub struct Target {
+    pub user: Option<String>,
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+pub fn parse_target(text: &str) -> Target {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut port = None;
+    let mut user = None;
+    let mut addr = "";
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        match w {
+            "ssh" | "sudo" => {}
+            "-p" => {
+                port = words.get(i + 1).and_then(|p| p.parse().ok());
+                i += 1;
+            }
+            "-l" => {
+                user = words.get(i + 1).map(|u| u.to_string());
+                i += 1;
+            }
+            "-i" | "-o" | "-J" | "-F" => i += 1,
+            _ if w.starts_with("-p") && w[2..].parse::<u16>().is_ok() => port = w[2..].parse().ok(),
+            _ if w.starts_with('-') => {}
+            _ => addr = w,
+        }
+        i += 1;
+    }
+    let mut a = addr.trim_start_matches("ssh://").trim_end_matches('/').to_string();
+    if let Some((u, h)) = a.clone().rsplit_once('@') {
+        user = Some(u.to_string());
+        a = h.to_string();
+    }
+    if let Some(rest) = a.strip_prefix('[') {
+        // [ipv6]:port
+        if let Some((h, p)) = rest.split_once(']') {
+            port = p.trim_start_matches(':').parse().ok().or(port);
+            a = h.to_string();
+        }
+    } else if a.matches(':').count() == 1 {
+        let (h, p) = a.split_once(':').unwrap_or((&a, ""));
+        if let Ok(p) = p.parse() {
+            port = Some(p);
+            a = h.to_string();
+        }
+    }
+    Target { user: user.filter(|u| !u.is_empty()), host: a, port }
 }
 
 fn slug(s: &str) -> String {
@@ -158,12 +218,23 @@ fn no_ssh() -> anyhow::Error {
 
 /// The ssh command line for a server (everything but the remote command).
 fn ssh_args(v: &Vps) -> Result<Vec<String>> {
+    ssh_args_with(v, false)
+}
+
+/// `password`: log in with the server's password instead of a key (once, to
+/// add Ocadox's key).
+fn ssh_args_with(v: &Vps, password: bool) -> Result<Vec<String>> {
     let ssh = crate::proc::which("ssh").ok_or_else(no_ssh)?;
     std::fs::create_dir_all(ssh_dir())?;
-    let mut a = vec![
-        ssh,
-        "-o".into(),
-        "BatchMode=yes".into(),
+    let mut a = vec![ssh];
+    if password {
+        for o in ["BatchMode=no", "PubkeyAuthentication=no", "PreferredAuthentications=password,keyboard-interactive", "NumberOfPasswordPrompts=1"] {
+            a.extend(["-o".to_string(), o.to_string()]);
+        }
+    } else {
+        a.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
+    }
+    a.extend([
         "-o".into(),
         "StrictHostKeyChecking=accept-new".into(),
         "-o".into(),
@@ -174,9 +245,10 @@ fn ssh_args(v: &Vps) -> Result<Vec<String>> {
         "ServerAliveInterval=20".into(),
         "-p".into(),
         v.port.max(1).to_string(),
-    ];
+    ]);
     let own = ssh_dir().join("id_ed25519");
-    if !v.key.is_empty() {
+    if password {
+    } else if !v.key.is_empty() {
         a.extend(["-i".into(), v.key.clone()]);
     } else if own.is_file() {
         a.extend(["-i".into(), own.to_string_lossy().into_owned()]);
@@ -296,6 +368,76 @@ pub async fn check(v: &Vps) -> Result<Value> {
         "gpu": gpu.join("; "), "systemd": r.out.lines().any(|l| l.trim() == "systemd"),
         "can_admin": root || sudo,
     }))
+}
+
+/// The one line that adds Ocadox's key, for a provider's web console.
+pub fn key_line(public: &str) -> String {
+    format!("mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo {} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys", sq(public))
+}
+
+/// Log in once with the server's password and add Ocadox's key, so it never
+/// needs the password again. The password goes to ssh through Ocadox itself
+/// (see askpass.rs) and isn't kept anywhere.
+pub async fn install_key(v: &Vps, password: &str) -> Result<()> {
+    let public = key().await?["public"].as_str().unwrap_or_default().to_string();
+    if public.is_empty() {
+        bail!("Ocadox's SSH key is missing. Try again.");
+    }
+    let a = ssh_args_with(v, true)?;
+    let cmd = format!(
+        "umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && (grep -qxF {k} ~/.ssh/authorized_keys || printf '%s\\n' {k} >> ~/.ssh/authorized_keys) && echo OCADOX-KEY-OK",
+        k = sq(&public)
+    );
+    let mut c = tokio::process::Command::new(&a[0]);
+    crate::proc::no_window(&mut c);
+    c.args(&a[1..]).arg(cmd).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    crate::askpass::give(&mut c, password)?;
+    let out = tokio::time::timeout(Duration::from_secs(60), c.output()).await.map_err(|_| anyhow!("{} didn't answer in a minute.", v.host))??;
+    let said = String::from_utf8_lossy(&out.stdout);
+    if said.contains("OCADOX-KEY-OK") {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    if err.contains("Permission denied") {
+        bail!("{}@{} didn't take that password. Check it (your provider's panel can reset it), or paste this line into your provider's web console instead, then connect again.", v.user, v.host);
+    }
+    if err.trim().is_empty() {
+        bail!("Couldn't add Ocadox's key on {}: {}", v.host, plain(said.trim()));
+    }
+    bail!("{}", ssh_trouble(v, &err))
+}
+
+/// Add a server and get Ocadox logged in to it, in one go: what was pasted
+/// (an address or a whole ssh line), and the password if the server only
+/// has one so far.
+pub async fn connect(text: &str, password: &str, name: &str) -> Result<Value> {
+    let v = add(text, "", 0, "", name)?;
+    let public = key().await?["public"].as_str().unwrap_or_default().to_string();
+    let first = check(&v).await;
+    let denied = |e: &anyhow::Error| e.to_string().contains("turned down");
+    let c = match first {
+        Ok(c) => c,
+        Err(e) if denied(&e) && !password.is_empty() => {
+            if let Err(e) = install_key(&v, password).await {
+                return Ok(json!({"vps": v, "ok": false, "need": "password", "public": public, "line": key_line(&public), "message": e.to_string()}));
+            }
+            check(&v).await?
+        }
+        Err(e) if denied(&e) => {
+            return Ok(json!({
+                "vps": v, "ok": false, "need": "password", "public": public, "line": key_line(&public),
+                "message": format!("{} doesn't know Ocadox yet. Type its password (only used now, to add Ocadox's key), or paste this line into your provider's web console, then connect again.", v.host),
+            }))
+        }
+        Err(e) => return Err(e),
+    };
+    let ok = c["can_admin"] == true;
+    let message = if ok {
+        format!("Connected to {}: {}. GPU: {}.", v.id, c["os"].as_str().unwrap_or("Linux"), c["gpu"].as_str().filter(|g| !g.is_empty()).unwrap_or("none found yet"))
+    } else {
+        format!("Logged in, but {} isn't root and has no passwordless sudo. Connect as root (root@{}), or give {} passwordless sudo.", v.user, v.host, v.user)
+    };
+    Ok(json!({"vps": v, "ok": ok, "check": c, "message": message}))
 }
 
 // ---------------------------------------------------------------- setup
@@ -743,6 +885,21 @@ pub async fn pull(engine: &Arc<Engine>, v: &Vps) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_people_paste_for_a_server() {
+        use super::{parse_target, Target};
+        let t = |u: Option<&str>, h: &str, p: Option<u16>| Target { user: u.map(String::from), host: h.into(), port: p };
+        assert_eq!(parse_target("203.0.113.5"), t(None, "203.0.113.5", None));
+        assert_eq!(parse_target(" root@203.0.113.5 "), t(Some("root"), "203.0.113.5", None));
+        assert_eq!(parse_target("root@203.0.113.5:2222"), t(Some("root"), "203.0.113.5", Some(2222)));
+        assert_eq!(parse_target("ssh -p 2222 ubuntu@gpu.example.com"), t(Some("ubuntu"), "gpu.example.com", Some(2222)));
+        assert_eq!(parse_target("ssh root@203.0.113.5 -p 40022"), t(Some("root"), "203.0.113.5", Some(40022)));
+        assert_eq!(parse_target("ssh -i ~/.ssh/id_rsa -p2200 -l admin 10.0.0.9"), t(Some("admin"), "10.0.0.9", Some(2200)));
+        assert_eq!(parse_target("ssh://root@[2001:db8::5]:2222/"), t(Some("root"), "2001:db8::5", Some(2222)));
+        assert_eq!(parse_target("2001:db8::5"), t(None, "2001:db8::5", None));
+        assert!(super::key_line("ssh-ed25519 AAAA ocadox@pc").ends_with(">> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"));
+    }
+
     use super::*;
 
     #[test]

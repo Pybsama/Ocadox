@@ -1803,16 +1803,30 @@
     });
     $('vpsForm').addEventListener('submit', async ev => {
       ev.preventDefault();
-      const v = await vpsAction(() => vpsApi('vpsAdd', $('vpsHost').value.trim(), '', +$('vpsPort').value || 22, '', $('vpsName').value.trim()), 'Adding…');
-      if (!v) return;
-      $('vpsForm').reset(); $('vpsPort').value = 22;
-      const k = await vpsApi('vpsKey');
-      if (k) { $('vpsKeyText').textContent = k.public; }
+      let host = $('vpsHost').value.trim();
+      const port = +$('vpsPort').value;
+      if (port && !/(:\d+$|-p\s*\d+)/.test(host)) host = `ssh -p ${port} ${host}`;
+      const pass = $('vpsPass').value;
+      $('vpsPass').value = '';
+      const r = await vpsAction(() => vpsApi('vpsConnect', host, pass, $('vpsName').value.trim()), pass ? 'Logging in with the password and adding Ocadox\'s key…' : 'Connecting…');
+      if (!r) return;
       await loadVps();
-      const c = await vpsAction(() => vpsApi('vpsCheck', v.id), 'Checking the login…');
-      if (c && c.can_admin) { $('vpsKey').hidden = true; $('vpsNote').textContent = `Logged in to ${v.id}: ${c.os || ''}. GPU: ${c.gpu || 'none found yet'}. Set it up when you're ready.`; }
-      else if (c) { $('vpsKey').hidden = true; $('vpsNote').textContent = `Logged in, but ${v.user} isn't root and has no passwordless sudo. Use root (root@…) or give it passwordless sudo.`; }
-      else { $('vpsKey').hidden = false; }
+      $('vpsNote').textContent = r.message || '';
+      if (r.need === 'password') {
+        $('vpsKeyText').textContent = r.line;
+        $('vpsKey').hidden = false;
+        $('vpsPass').focus();
+        return;
+      }
+      $('vpsKey').hidden = true;
+      if (r.ok) {
+        $('vpsForm').reset();
+        toast(r.message);
+        // Straight on to choosing what runs there.
+        V.setupFor = r.vps.id; $('vpsDialogName').textContent = r.vps.id;
+        $('vsRepoField').hidden = !$('vsServer').checked;
+        $('vpsDialog').showModal();
+      }
     });
     $('vpsKeyCopy').addEventListener('click', async () => {
       try { await navigator.clipboard.writeText($('vpsKeyText').textContent); toast('Copied Ocadox\'s SSH key.'); } catch (_) { toast('Select the key and copy it.'); }

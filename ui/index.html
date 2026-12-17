@@ -167,18 +167,22 @@
       <ul class="machine-list" id="machineList"></ul>
       <details class="vps-box" id="vpsBox">
         <summary>Set up a VPS or rented GPU</summary>
-        <p class="hint">Ocadox logs in to your server over SSH and sets it up: the GPU driver, Tailscale, Ollama (ollama37 on a Tesla K80) and models, then adds it here. Your models are only ever reached over your own Tailscale, never the server's public address, so this computer needs Tailscale too.</p>
+        <p class="hint">Give Ocadox your server's address and password, as your provider sent them. It logs in once over SSH, adds its own key, and sets the server up: the GPU driver, Tailscale, Ollama (ollama37 on a Tesla K80) and models, then adds it here. Your models are only ever reached over your own Tailscale, never the server's public address, so this computer needs Tailscale too.</p>
         <ul class="vps-list" id="vpsList"></ul>
         <form id="vpsForm" class="vps-form">
-          <label class="field"><span>Server</span><input type="text" id="vpsHost" placeholder="root@203.0.113.5" required autocomplete="off"></label>
-          <label class="field"><span>SSH port</span><input type="number" id="vpsPort" value="22" min="1" max="65535"></label>
-          <label class="field"><span>Name (optional)</span><input type="text" id="vpsName" placeholder="k80" autocomplete="off"></label>
-          <button class="btn" type="submit">Add and check the login</button>
+          <label class="field"><span>Server</span><input type="text" id="vpsHost" placeholder="root@203.0.113.5, or paste the ssh line from your provider" required autocomplete="off" spellcheck="false"></label>
+          <label class="field"><span>Password (if it has one; used once to add Ocadox's key, never saved)</span><input type="password" id="vpsPass" autocomplete="off"></label>
+          <details class="vps-more">
+            <summary>Name and port</summary>
+            <label class="field"><span>Name (optional)</span><input type="text" id="vpsName" placeholder="k80" autocomplete="off"></label>
+            <label class="field"><span>SSH port (if it isn't in the address)</span><input type="number" id="vpsPort" placeholder="22" min="1" max="65535"></label>
+          </details>
+          <button class="btn btn-hot" type="submit">Connect</button>
         </form>
         <div class="vps-key" id="vpsKey" hidden>
-          <p class="hint">If the login fails, add Ocadox's key to the server: paste it into your VPS panel's SSH keys page, or into <code>~/.ssh/authorized_keys</code> there.</p>
+          <p class="hint">No password, or it only takes keys? Paste this line into your provider's web console (or its SSH keys page takes the key part), then press Connect again.</p>
           <pre class="cmd"><code id="vpsKeyText"></code></pre>
-          <button class="btn btn-quiet" type="button" id="vpsKeyCopy">Copy the key</button>
+          <button class="btn btn-quiet" type="button" id="vpsKeyCopy">Copy the line</button>
         </div>
         <p class="hint" id="vpsNote" role="status"></p>
       </details>

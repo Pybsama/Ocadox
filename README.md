@@ -772,8 +772,10 @@ With both, a machine's `speed` (1.0 is as fast as this computer) keeps work on y
 
 You don't have to log in to the server yourself: Limits > Machines > **Set up a VPS or rented GPU**, or `ocadox vps`, does it over SSH, with the `ssh` program your system already has (Windows 10 and later, macOS and Linux include it).
 
+**Connecting is one step.** Paste the server the way your provider sent it (`root@203.0.113.5`, `root@203.0.113.5:2222`, or the whole `ssh -p 2222 root@203.0.113.5` line) and its password, and press *Connect*. Ocadox logs in with the password once, adds its own SSH key to the server, and from then on uses the key; the password isn't saved anywhere. Then it goes straight on to choosing what runs there. If the server has no password (some providers only take keys), Ocadox shows one line to paste into the provider's web console, and *Connect* works after that.
+
 ```bash
-ocadox vps add root@203.0.113.5     # checks the login; if it's refused, add the key `ocadox vps key` shows
+ocadox vps add root@203.0.113.5     # connects; asks for the password once if the server doesn't know Ocadox's key yet
 ocadox vps setup --server           # driver (it reboots the server once and carries on), Tailscale, ollama37 on a K80, models, Ocadox all the time
 ocadox vps status                   # GPU, services, models, disk
 ocadox vps pull-model qwen3:14b     # or a GGUF for llama.cpp: unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf

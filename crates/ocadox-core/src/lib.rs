@@ -7,6 +7,7 @@
 //! through [`Engine::call`].
 
 pub mod agents;
+pub mod askpass;
 pub mod backends;
 pub mod bench;
 pub mod benchmark;
