@@ -127,6 +127,34 @@
     $('vRam').textContent = hw.ram_total_gb ? `${hw.ram_used_gb} of ${hw.ram_total_gb} GB` : '–';
   }
 
+  // Your other machines (a VPS, a rented GPU, a box at home), each on its own
+  // line under this computer's, as their node reports every few seconds.
+  function renderRemote(rows) {
+    S.remote = rows || [];
+    const box = $('vitals');
+    box.querySelectorAll('.rv').forEach(n => n.remove());
+    const multi = S.remote.length > 0;
+    box.classList.toggle('multi', multi);
+    $('vWhoLocal').hidden = !multi;
+    const gb = x => (+x || 0).toFixed(1);
+    for (const m of S.remote) {
+      const g = m.gpu || {}, hw = m.hw || {};
+      const who = `<span class="rv vital-who" title="${esc(g.name || m.id)}"><i class="dot ${m.online === false ? 'off' : m.online ? 'on' : ''}"></i>${esc(m.name || m.id)}</span>`;
+      if (m.online !== true) {
+        const why = m.online === false ? `Offline: ${m.error || 'not answering'}` : 'Connecting…';
+        box.insertAdjacentHTML('beforeend', who + `<span class="rv vital-value rv-off" title="${esc(why)}">${esc(why.length > 90 ? why.slice(0, 88) + '…' : why)}</span>`);
+        continue;
+      }
+      const vt = +g.vram_total_gb || +m.vram_gb || 0, vu = +g.vram_used_gb || 0;
+      box.insertAdjacentHTML('beforeend', who +
+        `<div class="rv vital vital-vram"><span class="vital-value">${gb(vu)} of ${gb(vt)} GB</span><span class="vram-bar" aria-hidden="true"><span class="rv-fill" style="width:${vt ? Math.min(100, vu / vt * 100).toFixed(0) : 0}%"></span></span></div>` +
+        `<span class="rv vital-value">${g.util_pct != null ? `${Math.round(g.util_pct)}%${g.temp_c != null ? ` at ${Math.round(g.temp_c)}°C` : ''}` : 'No GPU found'}</span>` +
+        `<span class="rv vital-value">${g.power_w != null ? `${Math.round(g.power_w)}${g.power_limit_w ? ` of ${Math.round(g.power_limit_w)}` : ''} W` : '–'}</span>` +
+        `<span class="rv vital-value">${hw.cpu_load != null ? `load ${(+hw.cpu_load).toFixed(1)} / ${hw.cpu_count} cores` : '–'}</span>` +
+        `<span class="rv vital-value">${hw.ram_total_gb ? `${hw.ram_used_gb} of ${hw.ram_total_gb} GB` : '–'}</span>`);
+    }
+  }
+
   // ---- lobes ------------------------------------------------------------------
   function lobeOrder(m) {
     if (m.loaded) return 0;
@@ -718,6 +746,9 @@
     switch (e.type) {
       case 'hw':
         if (S.state) { S.state.hw = e.sample; renderVitals(e.sample, S.state.vram); }
+        break;
+      case 'machines-hw':
+        renderRemote(e.machines);
         break;
       case 'governor':
       case 'availability':
@@ -2126,6 +2157,7 @@
   }
   Ocadox.on(onEvent);
   Ocadox.connect(ok => { if (!ok) toast('Lost connection to Ocadox. Reconnecting…'); });
+  tryApi('machines').then(l => { if (l) renderRemote(l.filter(m => m.id !== 'local')); });
   refresh().then(loadAgents).then(loadKeep).then(loadWorkers).then(loadMessages).then(loadConnections);
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });

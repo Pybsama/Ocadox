@@ -47,6 +47,11 @@ pub fn watch(engine: Arc<Engine>) {
                 };
                 engine.machine_stats.lock().unwrap().insert(m.id.clone(), v);
             }
+            // The app shows each one's GPU, CPU and RAM under this computer's.
+            let rows = remote_rows(&engine);
+            if !rows.is_empty() {
+                engine.bus.emit(json!({"type": "machines-hw", "machines": rows}));
+            }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
@@ -228,21 +233,33 @@ pub fn remove(engine: &Arc<Engine>, id: &str) -> Result<()> {
 /// For the app: this machine plus the others, with what Ocadox has loaded where.
 pub fn status(engine: &Engine) -> Value {
     let cfg = engine.cfg.read().unwrap().clone();
-    let st = engine.machine_stats.lock().unwrap().clone();
     let mut out = vec![json!({
         "id": "local", "name": "This computer", "vram_gb": engine.scheduler.budget(), "used_gb": engine.scheduler.used(), "online": true,
         "gpu": engine.monitor.last()["gpu"], "runs_models": cfg.local_gpu,
         "models_run_on": match (cfg.local_gpu, cfg.remote_gpus && !cfg.machines.is_empty()) { (true, true) => "both", (false, _) => "elsewhere", _ => "here" },
     })];
-    for m in &cfg.machines {
-        let s = st.get(&m.id).cloned().unwrap_or(json!({}));
-        out.push(json!({
-            "id": m.id, "name": m.name, "vram_gb": m.vram_gb, "used_gb": engine.scheduler.used_on(&m.id),
-            "online": s["online"], "error": s["error"], "gpu": s["stats"]["hw"]["gpu"], "node": m.node_url, "speed": m.speed.unwrap_or(1.0),
-            "models": cfg.models.iter().filter(|x| cfg.backends.iter().any(|b| b.id == x.backend && b.machine.as_deref() == Some(m.id.as_str()))).map(|x| x.id.clone()).collect::<Vec<_>>(),
-        }));
-    }
+    out.extend(remote_rows(engine));
     json!(out)
+}
+
+/// The other machines: their GPU, CPU and RAM as their node last reported
+/// them, and what Ocadox has loaded there.
+fn remote_rows(engine: &Engine) -> Vec<Value> {
+    let cfg = engine.cfg.read().unwrap().clone();
+    let st = engine.machine_stats.lock().unwrap().clone();
+    cfg.machines
+        .iter()
+        .map(|m| {
+            let s = st.get(&m.id).cloned().unwrap_or(json!({}));
+            let hw = &s["stats"]["hw"];
+            json!({
+                "id": m.id, "name": m.name, "vram_gb": m.vram_gb, "used_gb": engine.scheduler.used_on(&m.id),
+                "online": s["online"], "error": s["error"], "at": s["at"], "gpu": hw["gpu"], "node": m.node_url, "speed": m.speed.unwrap_or(1.0),
+                "hw": {"cpu_load": hw["cpu_load"], "cpu_count": hw["cpu_count"], "ram_used_gb": hw["ram_used_gb"], "ram_total_gb": hw["ram_total_gb"]},
+                "models": cfg.models.iter().filter(|x| cfg.backends.iter().any(|b| b.id == x.backend && b.machine.as_deref() == Some(m.id.as_str()))).map(|x| x.id.clone()).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

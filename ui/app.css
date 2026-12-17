@@ -55,6 +55,16 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .vital-label { font-size: var(--t-xs); color: var(--bone-dim); }
 .vital-value { font-weight: 500; white-space: nowrap; }
 .vital-vram { min-width: 170px; }
+/* With other machines, the vitals become a table: one line per machine. */
+.vitals.multi { display: grid; grid-template-columns: auto minmax(170px, auto) repeat(4, auto); column-gap: var(--s5); row-gap: 3px; align-items: end; }
+.vital-who { font-size: var(--t-xs); color: var(--bone-dim); white-space: nowrap; align-self: end; display: flex; align-items: center; gap: 6px; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; }
+.vitals.multi #vWhoLocal { padding-bottom: 1px; }
+.vitals .rv.vital-value { font-size: var(--t-s); }
+.vitals .rv-off { grid-column: span 5; color: var(--bone-dim); overflow: hidden; text-overflow: ellipsis; }
+.vital-who .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--rule-strong); flex: none; }
+.vital-who .dot.on { background: var(--cold); }
+.vital-who .dot.off { background: var(--hot-3); }
+.rv-fill { background: var(--cold-dim); }
 .vram-bar { position: relative; display: block; height: 4px; margin-top: 4px; background: var(--rule); }
 .vram-bar > span { position: absolute; inset: 0 auto 0 0; }
 #vVramFill { background: var(--cold-dim); }

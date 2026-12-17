@@ -160,3 +160,4 @@ textarea::placeholder { color: var(--bone-dim); }
 .toast { position: fixed; left: 50%; bottom: calc(150px + env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: 90vw; background: var(--bone); color: var(--field); padding: 9px 14px; border-radius: 10px; font-size: 14px; z-index: 40; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+.gpu b { color: var(--bone); font-weight: 500; }

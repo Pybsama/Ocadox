@@ -769,6 +769,23 @@ async fn machines_have_their_own_budgets_and_nodes_add_themselves() {
     assert!(saved["backends"].as_array().unwrap().iter().any(|b| b["machine"] == id.as_str() && b["url"] == "http://127.0.0.1:11434"));
     let st = e.call("machines", vec![]).await.unwrap();
     assert_eq!(st.as_array().unwrap().len(), 2);
+    // Its GPU, CPU and RAM come through for the top bar, every few seconds.
+    let mut ev = e.bus.subscribe();
+    e.start();
+    let row = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(x) = ev.recv().await {
+                if x["type"] == "machines-hw" {
+                    break x["machines"][0].clone();
+                }
+            }
+        }
+    })
+    .await
+    .expect("no machines-hw event");
+    assert_eq!(row["id"], id.as_str());
+    assert_eq!(row["online"], true, "{row}");
+    assert!(row["hw"]["ram_total_gb"].as_f64().unwrap_or(0.0) > 0.0 && row["hw"]["cpu_count"].as_u64().unwrap_or(0) > 0, "{row}");
     e.call("removeMachine", vec![json!(id)]).await.unwrap();
     assert_eq!(e.call("machines", vec![]).await.unwrap().as_array().unwrap().len(), 1);
 

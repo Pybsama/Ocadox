@@ -117,9 +117,20 @@
       }
     }
     const used = st.vram ? `${st.vram.used} of ${st.vram.budget} GB in use` : '';
+    let machines = [];
+    try { machines = (await Ocadox.call('machines')).filter(m => m.id !== 'local'); } catch (_) {}
+    const mline = m => {
+      if (m.online !== true) return `<p class="gpu"><b>${esc(m.name || m.id)}</b>: ${m.online === false ? 'offline' : 'connecting…'}</p>`;
+      const g = m.gpu || {}, hw = m.hw || {};
+      const bits = [g.util_pct != null ? `GPU ${Math.round(g.util_pct)}%${g.temp_c != null ? ` at ${Math.round(g.temp_c)}°C` : ''}` : 'no GPU found',
+        g.vram_total_gb ? `${(+g.vram_used_gb).toFixed(1)} of ${(+g.vram_total_gb).toFixed(1)} GB` : '',
+        hw.cpu_load != null ? `CPU load ${(+hw.cpu_load).toFixed(1)} / ${hw.cpu_count}` : '', hw.ram_total_gb ? `RAM ${hw.ram_used_gb} of ${hw.ram_total_gb} GB` : ''].filter(Boolean);
+      return `<p class="gpu"><b>${esc(m.name || m.id)}</b>: ${esc(bits.join(' · '))}</p>`;
+    };
     const hw = st.hw && st.hw.gpu ? ` · ${esc(st.hw.gpu.name || '')}` : '';
     sheet('The brain', `
-      ${used ? `<p class="gpu">${esc(used)}${hw}</p>` : ''}
+      ${used ? `<p class="gpu">${machines.length ? '<b>This computer</b>: ' : ''}${esc(used)}${hw}</p>` : ''}
+      ${machines.map(mline).join('')}
       ${Object.keys(picks).length ? `<dl class="picks">${Object.entries(picks).map(([k, p]) => `<dt>${esc(k)}</dt><dd><b>${esc(p.id)}</b></dd>`).join('')}</dl>` : ''}
       <ul class="lobe-list">${S.models.map(m => {
         const s = lobeState(m);

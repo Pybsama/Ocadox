@@ -788,6 +788,8 @@ ocadox vps pull                     # its work and what its brain learned, back 
 
 The setup shows each step as it goes, and the Tailscale sign-in link as a link (or give it a Tailscale auth key). When it finishes, Ocadox adds the server to your machines. It can run more than Ollama: `--servers="ollama llamacpp vllm"` adds llama.cpp (built for the K80 there, with llama-swap switching between its GGUF models) and vLLM (newer GPUs only); Ocadox adds each as a backend, with the scores of models it knows. Push and pull go over git through SSH, so no GitHub is needed: push refuses to overwrite changes the server's copy hasn't committed, and pull fast-forwards or leaves the server's work in the branch `vps/<name>` for you to merge. The servers are listed per computer in `~/.ocadox/vps.json`; SSH uses a key Ocadox makes (`~/.ocadox/ssh`) or yours. Setting up and managing a server only works from the computer Ocadox runs on, not over phone access.
 
+Once a server is one of your machines, it gets its own line in the top bar under this computer's: its GPU memory, how busy the GPU is and how hot, power, CPU load and RAM, updated every five seconds (or *Offline* and why). The phone chat shows the same in its brain sheet.
+
 ### Ocadox on the VPS, all the time (works with your PC off)
 
 To keep making things with your PC shut down, run Ocadox itself on the server too. Your projects then live there (sync them with your PC through git), and you use it from the Ocadox phone app, a browser, or your PC, over Tailscale. The brain, governor, workers, routines and Telegram all run there, with the models on its GPU.
