@@ -61,6 +61,31 @@ async fn nvidia() -> Value {
     parse_nvidia_all(&r.out)
 }
 
+/// When the NVIDIA driver is installed but can't reach the GPU (it dropped
+/// off the bus, overheated, lost power, or the driver doesn't match the card):
+/// what nvidia-smi said, in a sentence. None when it answers.
+pub async fn nvidia_trouble() -> Option<String> {
+    let r = proc::run_str(&["nvidia-smi", "-L"], None, 5).await;
+    if r.code == 0 && r.out.contains("GPU ") {
+        return None;
+    }
+    let said = format!("{}\n{}", r.out, r.err);
+    Some(trouble_message(&said))
+}
+
+pub fn trouble_message(said: &str) -> String {
+    let first = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no answer");
+    if said.contains("Unable to determine the device handle") || said.contains("fallen off the bus") || said.contains("Unknown Error") {
+        format!("The GPU stopped answering ({first}). It has most likely dropped off (overheating or power); restart the machine to bring it back.")
+    } else if said.contains("couldn't communicate with the NVIDIA driver") || said.contains("NVIDIA driver is not loaded") {
+        format!("The NVIDIA driver isn't running ({first}). Restart the machine; if that doesn't help, the driver needs reinstalling.")
+    } else if said.contains("No devices were found") {
+        format!("The NVIDIA driver finds no GPU ({first}). The driver may not support this card (a K80 needs the 470 driver).")
+    } else {
+        format!("nvidia-smi can't read the GPU: {first}")
+    }
+}
+
 /// Every NVIDIA GPU in the machine as one: a Tesla K80 is two 12 GB GPUs on
 /// one card, and a model can be split across both, so memory and power add
 /// up, temperature is the hottest one, and use is the average.
@@ -195,6 +220,14 @@ pub fn parse_ioreg(out: &str) -> (Option<f64>, Option<f64>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_dropped_gpu_is_said_plainly() {
+        let m = super::trouble_message("Unable to determine the device handle for GPU 0000:04:00.0: Unknown Error\n");
+        assert!(m.starts_with("The GPU stopped answering (Unable to determine") && m.contains("restart the machine"), "{m}");
+        assert!(super::trouble_message("No devices were found").contains("470 driver"));
+        assert!(super::trouble_message("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.").contains("isn't running"));
+    }
+
     use super::*;
 
     #[test]

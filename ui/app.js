@@ -14,7 +14,7 @@
   const SKILLS = ['plan', 'code', 'reason', 'write', 'vision', 'fast'];
   const SKILL_NAMES = { plan: 'Plan', code: 'Code', reason: 'Reason', write: 'Write', vision: 'Vision', fast: 'Fast' };
   const STATE_TEXT = { working: 'Working', loading: 'Loading into VRAM', resident: 'In VRAM, idle', unloaded: 'Not loaded' };
-  const AVAIL_TEXT = { missing: 'Not downloaded', offline: 'Backend offline', disabled: 'Turned off', no_tools: "Can't use tools" };
+  const AVAIL_TEXT = { missing: 'Not downloaded', offline: 'Backend offline', disabled: 'Turned off', no_tools: "Can't use tools", 'gpu-down': 'GPU stopped' };
   const usable = m => m.enabled && (m.availability === 'ready' || m.availability === 'unknown');
   const RUN_TEXT = {
     planning: 'The brain is planning…', running: 'Lobes are working…', checking: 'Running your checks…',
@@ -139,6 +139,14 @@
     const gb = x => (+x || 0).toFixed(1);
     for (const m of S.remote) {
       const g = m.gpu || {}, hw = m.hw || {};
+      S.gpuDown = S.gpuDown || {};
+      if (m.online === true && m.gpu_error) {
+        if (!S.gpuDown[m.id]) toast(`The GPU on ${m.name || m.id} stopped answering. Its models get no work until you restart it.`);
+        S.gpuDown[m.id] = true;
+        box.insertAdjacentHTML('beforeend', `<span class="rv vital-who"><i class="dot off"></i>${esc(m.name || m.id)}</span><span class="rv vital-value rv-off rv-bad" title="${esc(m.gpu_error)}">GPU stopped answering: restart ${esc(m.name || m.id)}</span>`);
+        continue;
+      }
+      if (S.gpuDown[m.id]) { delete S.gpuDown[m.id]; toast(`The GPU on ${m.name || m.id} is back.`); }
       const who = `<span class="rv vital-who" title="${esc(g.name || m.id)}"><i class="dot ${m.online === false ? 'off' : m.online ? 'on' : ''}"></i>${esc(m.name || m.id)}</span>`;
       if (m.online !== true) {
         const why = m.online === false ? `Offline: ${m.error || 'not answering'}` : 'Connecting…';
@@ -185,6 +193,7 @@
       const fix = avail === 'missing'
         ? (m.backend_kind === 'ollama' ? `Download it with <code>ollama pull ${esc(m.model)}</code> or <code>ocadox pull</code>.` : `Download ${esc(m.model)} in ${esc(m.backend)}.`)
         : avail === 'offline' ? `Start ${esc(m.backend)}, or turn this model off.`
+        : avail === 'gpu-down' ? `The GPU on ${esc(m.machine || 'its machine')} stopped answering (it most likely dropped off from heat or power), so this model gets no work. Restart that machine; it comes back on by itself once the GPU answers.`
         : avail === 'no_tools' ? 'Ocadox\'s agents work through tool calls, and this model can\'t make them, so it gets no work. If Ollama says it has no tool support, the model check can still test it with tools given as text: it comes back on if it passes.' : '';
       return `<li class="lobe" data-state="${state}">
         <div class="lobe-head"><span class="lobe-name">${esc(m.id)}</span><span class="lobe-state">${label}${m.adapter ? ' (' + esc(m.adapter) + ')' : ''}</span></div>
@@ -490,6 +499,8 @@
           <button class="btn btn-quiet" type="button" data-vps-remove="${esc(v.id)}">Remove</button>
         </div>
         ${st ? `<p class="state">GPU: ${esc(st.gpu || 'not found')} · Disk: ${esc(st.disk || '?')} · Ocadox there: ${esc(st.ocadox_version || 'not installed')}</p>
+          ${st.gpu_trouble ? `<p class="state warn">${esc(st.gpu_trouble)}</p>` : ''}
+          ${st.gpu_dropped ? `<p class="state warn">${esc(st.gpu_dropped)}</p>` : ''}
           ${svc ? `<div class="vps-svc">${svc}</div>` : ''}
           <div class="vps-models">${models || '<span class="state">No models yet.</span>'}</div>
           <form class="row" data-vps-pull-model="${esc(v.id)}"><label class="visually-hidden" for="vpm-${esc(v.id)}">Model to pull</label><input id="vpm-${esc(v.id)}" type="text" placeholder="qwen3:14b, or owner/repo/file.gguf" required><button class="btn btn-quiet" type="submit">Pull a model</button></form>` : ''}

@@ -831,6 +831,34 @@ async fn a_slow_machine_gets_work_when_the_fast_gpu_is_busy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_whose_gpu_dropped_off_gets_no_work() {
+    let ws = tmp_repo();
+    let mut cfg = demo_cfg(&ws, json!({"machines": [{"id": "k80", "vram_gb": 22.0, "speed": 0.2}], "local_gpu": false}));
+    cfg.backends.push(serde_json::from_value(json!({"id": "k80sim", "kind": "mock", "url": "mock://", "machine": "k80"})).unwrap());
+    cfg.models.push(serde_json::from_value(json!({"id": "worker@k80", "backend": "k80sim", "model": "reasoner-14b", "file_gb": 9.0, "ctx": 8192, "skills": {"reason": 60, "code": 60, "plan": 60, "write": 60, "fast": 60}})).unwrap());
+    let e = Engine::new(cfg, true);
+    e.refresh_availability().await;
+    assert_eq!(e.router.route("reason").unwrap().model, "worker@k80");
+
+    // Its node says nvidia-smi can't reach the GPU: no work goes there, and the app says why.
+    let said = ocadox_core::hw::gpu::trouble_message("Unable to determine the device handle for GPU 0000:04:00.0: Unknown Error");
+    e.machine_stats.lock().unwrap().insert("k80".into(), json!({"online": true, "stats": {"hw": {"gpu": null, "gpu_error": said}}}));
+    e.refresh_availability().await;
+    assert!(!e.router.usable("worker@k80"));
+    assert!(e.router.route("reason").is_err());
+    let st = e.call("state", vec![]).await.unwrap();
+    let m = st["models"].as_array().unwrap().iter().find(|m| m["id"] == "worker@k80").unwrap().clone();
+    assert_eq!((m["availability"].as_str(), m["machine"].as_str()), (Some("gpu-down"), Some("k80")));
+    let row = e.call("machines", vec![]).await.unwrap()[1].clone();
+    assert!(row["gpu_error"].as_str().unwrap().contains("restart the machine"), "{row}");
+
+    // It answers again: work goes back.
+    e.machine_stats.lock().unwrap().insert("k80".into(), json!({"online": true, "stats": {"hw": {"gpu": {"name": "Tesla K80"}}}}));
+    e.refresh_availability().await;
+    assert_eq!(e.router.route("reason").unwrap().model, "worker@k80");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn models_can_run_only_on_a_vps() {
     let ws = tmp_repo();
     // Without another machine there's nowhere else to run them.

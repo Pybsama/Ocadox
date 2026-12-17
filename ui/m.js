@@ -121,6 +121,7 @@
     try { machines = (await Ocadox.call('machines')).filter(m => m.id !== 'local'); } catch (_) {}
     const mline = m => {
       if (m.online !== true) return `<p class="gpu"><b>${esc(m.name || m.id)}</b>: ${m.online === false ? 'offline' : 'connecting…'}</p>`;
+      if (m.gpu_error) return `<p class="gpu"><b>${esc(m.name || m.id)}</b>: the GPU stopped answering, so it gets no work. Restart it.</p>`;
       const g = m.gpu || {}, hw = m.hw || {};
       const bits = [g.util_pct != null ? `GPU ${Math.round(g.util_pct)}%${g.temp_c != null ? ` at ${Math.round(g.temp_c)}°C` : ''}` : 'no GPU found',
         g.vram_total_gb ? `${(+g.vram_used_gb).toFixed(1)} of ${(+g.vram_total_gb).toFixed(1)} GB` : '',

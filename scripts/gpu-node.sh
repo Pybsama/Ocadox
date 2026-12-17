@@ -20,6 +20,7 @@
 #
 # Options (environment):
 #   TS_AUTHKEY=tskey-...   sign in to Tailscale without a browser (needed in a pod)
+#   K80_POWER_W=110      a K80's power cap per GPU, set at every boot (its most is 149)
 #   MODELS="a b|c"         models to pull ("b|c": b, or c if b won't run here; default: a lineup for the GPU; "" pulls none)
 #   NODE_PORT=7880         the node's port
 #   SERVERS="ollama"       model servers to run: ollama (ollama37 on a K80),
@@ -190,20 +191,31 @@ if [ "$IS_K80" = yes ]; then
   docker_gpu
   # ollama37 sees no GPU without the CUDA unified-memory device files, which
   # the 470 driver doesn't always make at boot: make them now and at every boot.
+  # And keep the card steady: persistence mode keeps the driver attached, and
+  # a power cap (K80_POWER_W per GPU, 110 W of its 149 W by default) keeps it
+  # cooler and easier on the server's power. A K80 that overheats or draws
+  # too much drops off the bus (NVIDIA error 79) until the server restarts.
+  K80_POWER_W="${K80_POWER_W:-110}"
   need nvidia-modprobe || apt_install nvidia-modprobe || true
-  nvidia-modprobe -u -c=0 2>/dev/null || true
-  cat > /etc/systemd/system/ocadox-nvidia-uvm.service <<'UNIT'
+  cat > /etc/systemd/system/ocadox-nvidia-uvm.service <<UNIT
 [Unit]
-Description=CUDA device files for ollama37 (Ocadox)
+Description=K80 ready for ollama37: CUDA device files, persistence mode, power cap (Ocadox)
 Before=docker.service
 [Service]
 Type=oneshot
 ExecStart=/bin/sh -c 'nvidia-modprobe -u -c=0 || true'
+ExecStart=/bin/sh -c 'nvidia-smi -pm 1 || true'
+ExecStart=/bin/sh -c 'nvidia-smi -pl $K80_POWER_W || true'
 [Install]
 WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
   systemctl enable ocadox-nvidia-uvm >/dev/null 2>&1 || true
+  systemctl start ocadox-nvidia-uvm >/dev/null 2>&1 || true
+  echo "K80: persistence mode on, power capped at $K80_POWER_W W per GPU (K80_POWER_W changes it)."
+  if ! nvidia-smi -L >/dev/null 2>&1; then
+    fail "The K80 isn't answering: $(nvidia-smi 2>&1 | head -1). If the kernel log says it fell off the bus (sudo dmesg | grep -i xid), restart the server and run the setup again; if it keeps happening, ask your provider about the card's cooling and power."
+  fi
   say "Starting ollama37 (Ollama for the K80, the newest build) on $LISTEN:11434 only"
   docker pull dogkeeper886/ollama37:latest
   start_ollama37() {

@@ -631,6 +631,9 @@ async fn setup_inner(engine: &Arc<Engine>, v: &Vps, opts: &SetupOpts) -> Result<
 pub async fn status(v: &Vps) -> Result<Value> {
     let script = r#"
 echo "gpu=$(nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu --format=csv,noheader,nounits 2>/dev/null | tr '\n' ';')"
+if command -v nvidia-smi >/dev/null && ! nvidia-smi -L >/dev/null 2>&1; then echo "gpu_said=$(nvidia-smi 2>&1 | head -1)"; fi
+echo "xid79=$(dmesg 2>/dev/null | grep -c 'fallen off the bus')"
+echo "pm=$(nvidia-smi --query-gpu=persistence_mode,power.limit --format=csv,noheader,nounits 2>/dev/null | head -1)"
 for s in tailscaled docker ollama ocadox-node ocadox ocadox-llama-swap; do x=$(systemctl is-enabled $s 2>/dev/null | head -1); y=$(systemctl is-active $s 2>/dev/null | head -1); [ -n "$x" ] && [ "$x" != not-found ] && echo "svc_$s=${y:-inactive}"; done
 for c in ollama37 ocadox-vllm; do x=$(docker inspect -f '{{.State.Status}}' $c 2>/dev/null | head -1); [ -n "$x" ] && echo "ctr_$c=$x"; done
 echo "disk=$(df -h / | awk 'NR==2{print $4" free of "$2}')"
@@ -651,6 +654,11 @@ ls /var/lib/ocadox-models/*.gguf 2>/dev/null | while read f; do echo "model=llam
         let val = val.trim();
         match k {
             "gpu" => out["gpu"] = json!(val.trim_end_matches(';')),
+            "gpu_said" if !val.is_empty() => out["gpu_trouble"] = json!(crate::hw::gpu::trouble_message(val)),
+            "xid79" if val.parse::<u32>().unwrap_or(0) > 0 => {
+                out["gpu_dropped"] = json!(format!("The GPU dropped off the bus since the server last started (NVIDIA error 79, {val} time(s) in the kernel log). That's usually heat or power: Ocadox caps a K80's power at every boot; if it keeps happening, ask your provider about cooling and power for the card."))
+            }
+            "pm" => out["gpu_settings"] = json!(val),
             "disk" | "ts" | "ocadox" => out[if k == "ocadox" { "ocadox_version" } else { k }] = json!(val),
             "model" => {
                 let p: Vec<&str> = val.splitn(3, ' ').collect();
@@ -892,6 +900,14 @@ pub async fn pull(engine: &Arc<Engine>, v: &Vps) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_k80_is_kept_steady_at_every_boot() {
+        let s = super::SCRIPT;
+        for part in ["nvidia-smi -pm 1", "nvidia-smi -pl $K80_POWER_W", "K80_POWER_W=\"${K80_POWER_W:-110}\"", "WantedBy=multi-user.target"] {
+            assert!(s.contains(part), "{part}");
+        }
+    }
+
     #[test]
     fn update_keeps_ollama37_on_the_newest_build() {
         let u = super::OLLAMA37_UPDATE;

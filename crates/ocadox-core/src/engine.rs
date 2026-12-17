@@ -311,10 +311,15 @@ impl Engine {
             });
         }
         let models = self.cfg.read().unwrap().models.clone();
+        // A machine whose GPU stopped answering gets no work until it's back:
+        // its models would crawl on the CPU or fail.
+        let down = crate::cluster::gpu_down(self);
         let mut next = HashMap::new();
         for m in &models {
             let s = if !m.enabled {
                 "disabled"
+            } else if down.contains(&self.scheduler.machine_of(&m.id)) {
+                "gpu-down"
             } else {
                 match listed.get(&m.backend) {
                     Some(Ok(v)) if has_model(v, &m.model) => "ready",
@@ -1488,6 +1493,7 @@ impl Engine {
                     "enabled": m.enabled,
                     "availability": avail.get(&m.id).cloned().unwrap_or_else(|| if m.enabled { "unknown".into() } else { "disabled".into() }),
                     "backend_kind": cfg.backends.iter().find(|b| b.id == m.backend).map(|b| b.kind.clone()),
+                    "machine": cfg.backends.iter().find(|b| b.id == m.backend).and_then(|b| b.machine.clone()),
                     "adapter": resident.get(&m.id).and_then(|r| r.adapter.clone()),
                     "history": self.history.for_model(&m.id),
                     "scores": self.router.scores_for(m, &cfg.models, &cfg.routing),

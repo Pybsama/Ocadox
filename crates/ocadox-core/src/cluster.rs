@@ -34,9 +34,22 @@ pub async fn stats(url: &str, token: &str) -> Result<Value> {
     Ok(r.json().await?)
 }
 
+/// Machines whose GPU stopped answering, from their node's last report.
+pub fn gpu_down(engine: &Engine) -> std::collections::HashSet<String> {
+    engine
+        .machine_stats
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, s)| s["online"] == true && s["stats"]["hw"]["gpu_error"].is_string())
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 /// Poll every machine with a node, every few seconds.
 pub fn watch(engine: Arc<Engine>) {
     tokio::spawn(async move {
+        let mut was_down = std::collections::HashSet::new();
         loop {
             let list = engine.cfg.read().unwrap().machines.clone();
             for m in list {
@@ -46,6 +59,12 @@ pub fn watch(engine: Arc<Engine>) {
                     Err(e) => json!({"online": false, "error": e.to_string(), "at": crate::now_secs()}),
                 };
                 engine.machine_stats.lock().unwrap().insert(m.id.clone(), v);
+            }
+            // A GPU stopped (or started again) answering: route around it now, not in 30 s.
+            let down = gpu_down(&engine);
+            if down != was_down {
+                was_down = down;
+                engine.refresh_availability().await;
             }
             // The app shows each one's GPU, CPU and RAM under this computer's.
             let rows = remote_rows(&engine);
@@ -255,7 +274,7 @@ fn remote_rows(engine: &Engine) -> Vec<Value> {
             json!({
                 "id": m.id, "name": m.name, "vram_gb": m.vram_gb, "used_gb": engine.scheduler.used_on(&m.id),
                 "online": s["online"], "error": s["error"], "at": s["at"], "gpu": hw["gpu"], "node": m.node_url, "speed": m.speed.unwrap_or(1.0),
-                "hw": {"cpu_load": hw["cpu_load"], "cpu_count": hw["cpu_count"], "ram_used_gb": hw["ram_used_gb"], "ram_total_gb": hw["ram_total_gb"]},
+                "hw": {"cpu_load": hw["cpu_load"], "cpu_count": hw["cpu_count"], "ram_used_gb": hw["ram_used_gb"], "ram_total_gb": hw["ram_total_gb"]}, "gpu_error": hw["gpu_error"],
                 "models": cfg.models.iter().filter(|x| cfg.backends.iter().any(|b| b.id == x.backend && b.machine.as_deref() == Some(m.id.as_str()))).map(|x| x.id.clone()).collect::<Vec<_>>(),
             })
         })

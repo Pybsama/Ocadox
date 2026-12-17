@@ -602,3 +602,5 @@ body.ade #termClose, body.ade #termNewShell, body.ade #termNewChat, body.ade #vi
 .vps-more summary { cursor: pointer; color: var(--bone-dim); font-size: var(--t-xs); }
 .vps-more[open] { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s2); }
 .vps-more[open] summary { grid-column: 1 / -1; }
+
+.vitals .rv-bad { color: var(--hot-2); }

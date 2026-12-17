@@ -63,8 +63,12 @@ impl Monitor {
             let load = if cfg!(windows) || la == 0.0 { (sys.global_cpu_usage() as f64 / 100.0 * self.cpu_count as f64 * 100.0).round() / 100.0 } else { la };
             (load, gb(used), gb(total))
         };
+        let gpu = self.gpu().await;
+        // The driver is there but the GPU doesn't answer: say why.
+        let gpu_error = if gpu.is_null() && !self.demo && self.vendor == super::gpu::Vendor::Nvidia { super::gpu::nvidia_trouble().await } else { None };
         json!({
-            "gpu": self.gpu().await,
+            "gpu": gpu,
+            "gpu_error": gpu_error,
             "cpu_load": load,
             "cpu_count": self.cpu_count,
             "ram_used_gb": used,
