@@ -71,17 +71,26 @@ jobs:
             exit 1
           fi
           repo=${{ github.repository }}
+          prev=$(git tag --list 'v*' --sort=-v:refname | grep -v "^$tag$" | head -1 || true)
+          echo "prev=$prev" >> "$GITHUB_OUTPUT"
           if [ "$(gh api "repos/$repo/releases/tags/$tag" -q .draft 2>/dev/null)" = "false" ]; then
-            echo "$tag is already released; nothing to do. (Change the version to make a new release.)"
-            echo "go=false" >> "$GITHUB_OUTPUT"
+            names=$(gh api "repos/$repo/releases/tags/$tag" -q '.assets[].name')
+            if echo "$names" | grep -qE '\.msi$' && echo "$names" | grep -qE '\.dmg$' && echo "$names" | grep -qE '\.AppImage$'; then
+              echo "$tag is already released; nothing to do. (Change the version to make a new release.)"
+              echo "go=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # Released, but an installer is missing (a build failed to upload): build again into it.
+            id=$(gh api "repos/$repo/releases/tags/$tag" -q .id)
+            echo "$tag is out but missing installers; building them into release $id."
+            echo "id=$id" >> "$GITHUB_OUTPUT"
+            echo "go=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           for old in $(gh api "repos/$repo/releases?per_page=100" -q ".[] | select(.draft and .tag_name == \"$tag\") | .id"); do
             echo "Removing an unfinished draft of $tag from an earlier try."
             gh api -X DELETE "repos/$repo/releases/$old"
           done
-          prev=$(git tag --list 'v*' --sort=-v:refname | grep -v "^$tag$" | head -1 || true)
-          echo "prev=$prev" >> "$GITHUB_OUTPUT"
           echo "Releasing $tag from $sha${prev:+ (previous: $prev)}."
           # One draft for all the builds to add to (made here, so parallel builds don't make several).
           id=$(gh api -X POST "repos/$repo/releases" -f tag_name="$tag" -f target_commitish="$sha" -f name="Ocadox $tag" -f body="Building…" -F draft=true -q .id)
