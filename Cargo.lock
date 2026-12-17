@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "ocadox-app"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "ocadox-core",
@@ -2586,7 +2586,7 @@ dependencies = [
 
 [[package]]
 name = "ocadox-cli"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -2600,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "ocadox-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "axum",
