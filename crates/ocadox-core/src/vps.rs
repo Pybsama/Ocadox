@@ -29,6 +29,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 /// The setup script, as shipped with this Ocadox.
 pub const SCRIPT: &str = include_str!("../../../scripts/gpu-node.sh");
 
+/// On a K80: the newest ollama37 build, keeping the container's settings and
+/// models (they're in the ollama-data volume). Nothing happens without it.
+const OLLAMA37_UPDATE: &str = r#"if docker inspect ollama37 >/dev/null 2>&1; then old=$(docker inspect -f '{{.Image}}' ollama37); docker pull -q dogkeeper886/ollama37:latest >/dev/null; new=$(docker image inspect -f '{{.Id}}' dogkeeper886/ollama37:latest); if [ "$old" != "$new" ]; then ip=$(docker inspect -f '{{range $p, $b := .HostConfig.PortBindings}}{{(index $b 0).HostIp}}{{end}}' ollama37); docker rm -f ollama37 >/dev/null; nvidia-modprobe -u -c=0 2>/dev/null || true; docker run -d --name ollama37 --restart unless-stopped --runtime=nvidia --gpus all -e OLLAMA_HOST=0.0.0.0:11434 -e NVIDIA_VISIBLE_DEVICES=all -v ollama-data:/root/.ollama -p "${ip:-127.0.0.1}:11434:11434" dogkeeper886/ollama37:latest >/dev/null && echo "ollama37 updated to the newest build."; else echo "ollama37 is already the newest build."; fi; fi"#;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vps {
@@ -718,7 +722,7 @@ async fn refresh_machine(engine: &Arc<Engine>, v: &Vps) {
 /// Restart a service there, or update Ocadox on it.
 pub async fn service(v: &Vps, action: &str, what: &str) -> Result<String> {
     let cmd = match (action, what) {
-        ("update", _) => "curl -fsSL https://raw.githubusercontent.com/kennethyork/Ocadox/main/install.sh | OCADOX_DIR=/usr/local/bin sh && systemctl restart ocadox-node && (systemctl is-enabled ocadox >/dev/null 2>&1 && systemctl restart ocadox || true)".to_string(),
+        ("update", _) => format!("curl -fsSL https://raw.githubusercontent.com/kennethyork/Ocadox/main/install.sh | OCADOX_DIR=/usr/local/bin sh && systemctl restart ocadox-node && (systemctl is-enabled ocadox >/dev/null 2>&1 && systemctl restart ocadox || true); {}", OLLAMA37_UPDATE),
         ("restart", "ollama37") => "docker restart ollama37".into(),
         ("restart", "vllm") => "docker restart ocadox-vllm".into(),
         ("restart", s @ ("ollama" | "ocadox" | "ocadox-node" | "ocadox-llama-swap" | "tailscaled")) => format!("systemctl restart {s}"),
@@ -730,7 +734,10 @@ pub async fn service(v: &Vps, action: &str, what: &str) -> Result<String> {
         bail!("That didn't work: {}", r.last());
     }
     Ok(match action {
-        "update" => format!("Updated Ocadox on {}.", v.id),
+        "update" => {
+            let o37 = r.out.lines().rev().find(|l| l.starts_with("ollama37 ")).map(|l| format!(" {l}")).unwrap_or_default();
+            format!("Updated Ocadox on {}.{o37}", v.id)
+        }
         "reboot" => format!("{} is restarting.", v.id),
         _ => format!("Restarted {what} on {}.", v.id),
     })
@@ -885,6 +892,16 @@ pub async fn pull(engine: &Arc<Engine>, v: &Vps) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_keeps_ollama37_on_the_newest_build() {
+        let u = super::OLLAMA37_UPDATE;
+        assert!(u.contains("docker pull -q dogkeeper886/ollama37:latest") && u.contains("-v ollama-data:/root/.ollama") && u.contains("nvidia-modprobe -u -c=0"));
+        // Same settings as the setup starts it with.
+        for part in ["--runtime=nvidia --gpus all", "-e OLLAMA_HOST=0.0.0.0:11434", "--restart unless-stopped"] {
+            assert!(u.contains(part) && super::SCRIPT.contains(part), "{part}");
+        }
+    }
+
     #[test]
     fn what_people_paste_for_a_server() {
         use super::{parse_target, Target};

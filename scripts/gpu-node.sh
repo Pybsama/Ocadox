@@ -188,15 +188,49 @@ if has_server ollama; then
 if [ "$IS_K80" = yes ]; then
   [ "$KIND" = server ] || fail "A K80 needs ollama37 in Docker, which a pod can't run. Use a VPS for a K80."
   docker_gpu
-  say "Starting ollama37 (Ollama for the K80) on $LISTEN:11434 only"
+  # ollama37 sees no GPU without the CUDA unified-memory device files, which
+  # the 470 driver doesn't always make at boot: make them now and at every boot.
+  need nvidia-modprobe || apt_install nvidia-modprobe || true
+  nvidia-modprobe -u -c=0 2>/dev/null || true
+  cat > /etc/systemd/system/ocadox-nvidia-uvm.service <<'UNIT'
+[Unit]
+Description=CUDA device files for ollama37 (Ocadox)
+Before=docker.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'nvidia-modprobe -u -c=0 || true'
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable ocadox-nvidia-uvm >/dev/null 2>&1 || true
+  say "Starting ollama37 (Ollama for the K80, the newest build) on $LISTEN:11434 only"
   docker pull dogkeeper886/ollama37:latest
-  docker rm -f ollama37 >/dev/null 2>&1 || true
-  docker run -d --name ollama37 --restart unless-stopped \
-    --runtime=nvidia --gpus all \
-    -e OLLAMA_HOST=0.0.0.0:11434 -e NVIDIA_VISIBLE_DEVICES=all \
-    -v ollama-data:/root/.ollama \
-    -p "$LISTEN:11434:11434" \
-    dogkeeper886/ollama37:latest
+  start_ollama37() {
+    docker rm -f ollama37 >/dev/null 2>&1 || true
+    docker run -d --name ollama37 --restart unless-stopped \
+      --runtime=nvidia --gpus all \
+      -e OLLAMA_HOST=0.0.0.0:11434 -e NVIDIA_VISIBLE_DEVICES=all \
+      -v ollama-data:/root/.ollama \
+      -p "$LISTEN:11434:11434" \
+      dogkeeper886/ollama37:latest >/dev/null
+  }
+  # Ollama logs "inference compute ... library=cuda" for each GPU it can use.
+  sees_gpus() {
+    for i in $(seq 1 20); do
+      n=$(docker logs ollama37 2>&1 | grep -c 'inference compute.*library=cuda' || true)
+      [ "${n:-0}" -gt 0 ] && { echo "ollama37 sees $n GPU(s)."; return 0; }
+      sleep 1
+    done
+    return 1
+  }
+  start_ollama37
+  if ! sees_gpus; then
+    echo "ollama37 doesn't see the K80 yet; making the CUDA device files and trying again."
+    nvidia-modprobe -u -c=0 2>/dev/null || true
+    start_ollama37
+    sees_gpus || fail "ollama37 started but can't use the K80, so models would run on the CPU. Check nvidia-smi works, then: docker logs ollama37"
+  fi
   PULL="docker exec ollama37 ollama pull"
 else
   if ! need ollama; then
@@ -232,7 +266,7 @@ if [ -z "${MODELS+set}" ]; then
     # weights work per word, which is what keeps a K80 quick enough). The
     # smaller ones fit one GPU, so two run at once. The most useful come
     # first, in case the disk fills up.
-    MODELS="qwen3-coder:30b|glm-4.7-flash|qwen3:14b gpt-oss:20b|magistral:24b|deepseek-r1:14b qwen3:14b qwen3.5:9b|qwen3:8b granite4.2:3b|lfm3:1.7b qwen3-vl:8b|gemma4:e4b gemma4:26b|mistral-small3.2:24b deepseek-r1:14b"
+    MODELS="qwen3-coder:30b|glm-4.7-flash|qwen3:14b|gpt-oss:20b gpt-oss:20b|magistral:24b|deepseek-r1:14b qwen3:14b|qwen3.5:9b qwen3.5:9b|qwen3:8b granite4.2:3b|lfm3:1.7b qwen3-vl:8b|gemma4:e4b gemma4:26b|mistral-small3.2:24b deepseek-r1:14b"
   elif [ "$VRAM_MB" -ge 40000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b gemma4:26b deepseek-r1:14b qwen3-vl:8b qwen3.5:9b granite4.2:3b"
   elif [ "$VRAM_MB" -ge 22000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b deepseek-r1:14b qwen3-vl:8b qwen3.5:9b granite4.2:3b"
   elif [ "$VRAM_MB" -ge 14000 ]; then MODELS="qwen3:14b gpt-oss:20b deepseek-r1:14b qwen3-vl:8b qwen3.5:9b granite4.2:3b"
