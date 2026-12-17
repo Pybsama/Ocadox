@@ -1,13 +1,13 @@
 (function () {
   'use strict';
 
-  // A phone browser gets the chat (/m), unless you chose the full Lobe there.
+  // A phone browser gets the chat (/m), unless you chose the full Ocadox there.
   try {
-    if (!Lobe.isDesktop && location.protocol.startsWith('http') && matchMedia('(max-width: 640px) and (pointer: coarse)').matches && sessionStorage.getItem('lobe-full') !== '1') {
+    if (!Ocadox.isDesktop && location.protocol.startsWith('http') && matchMedia('(max-width: 640px) and (pointer: coarse)').matches && sessionStorage.getItem('ocadox-full') !== '1') {
       location.replace('/m');
       return;
     }
-  } catch (_) { /* stay on the full Lobe */ }
+  } catch (_) { /* stay on the full Ocadox */ }
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -47,7 +47,7 @@
   };
 
   // ---------------------------------------------------------------------------
-  // Toasts that come from Lobe rather than from something you just clicked:
+  // Toasts that come from Ocadox rather than from something you just clicked:
   // held back while a quiet task runs.
   function notice(msg) {
     if (S.quietRuns && S.quietRuns.size) return;
@@ -62,7 +62,7 @@
   }
 
   async function api(method, ...args) {
-    try { return await Lobe.call(method, ...args); }
+    try { return await Ocadox.call(method, ...args); }
     catch (e) { toast(e.message); throw e; }
   }
 
@@ -76,7 +76,7 @@
 
   async function refresh() {
     let st;
-    try { st = await Lobe.call('state'); } catch (e) { toast(e.message); return; }
+    try { st = await Ocadox.call('state'); } catch (e) { toast(e.message); return; }
     S.state = st;
     if (typeof renderAde === 'function') renderAde();
     renderRunTabs();
@@ -137,11 +137,11 @@
   function renderLobes() {
     const st = S.state;
     if (!st.models.length) {
-      $('lobes').innerHTML = '<li class="lobe"><p class="lobe-sub">No models yet. Add backends and models to lobe.config.json, then restart.</p></li>';
+      $('lobes').innerHTML = '<li class="lobe"><p class="lobe-sub">No models yet. Add backends and models to ocadox.config.json, then restart.</p></li>';
       return;
     }
     const ready = st.models.filter(usable).length;
-    $('lobesCount').textContent = `${ready} of ${st.models.length} available`;
+    $('ocadoxsCount').textContent = `${ready} of ${st.models.length} available`;
     const models = [...st.models].sort((a, b) => lobeOrder(a) - lobeOrder(b));
     $('lobes').innerHTML = models.map(m => {
       const avail = !usable(m) && !m.loaded ? m.availability : null;
@@ -155,9 +155,9 @@
       const anyMeasured = skills.some(s => measured(s) > 0);
       const hist = Object.entries(m.history || {}).map(([k, v]) => `${SKILL_NAMES[k] || k} ${v.pass}/${v.pass + v.fail}`).join(', ');
       const fix = avail === 'missing'
-        ? (m.backend_kind === 'ollama' ? `Download it with <code>ollama pull ${esc(m.model)}</code> or <code>lobe pull</code>.` : `Download ${esc(m.model)} in ${esc(m.backend)}.`)
+        ? (m.backend_kind === 'ollama' ? `Download it with <code>ollama pull ${esc(m.model)}</code> or <code>ocadox pull</code>.` : `Download ${esc(m.model)} in ${esc(m.backend)}.`)
         : avail === 'offline' ? `Start ${esc(m.backend)}, or turn this model off.`
-        : avail === 'no_tools' ? 'Lobe\'s agents work through tool calls, and this model can\'t make them, so it gets no work. If Ollama says it has no tool support, the model check can still test it with tools given as text: it comes back on if it passes.' : '';
+        : avail === 'no_tools' ? 'Ocadox\'s agents work through tool calls, and this model can\'t make them, so it gets no work. If Ollama says it has no tool support, the model check can still test it with tools given as text: it comes back on if it passes.' : '';
       return `<li class="lobe" data-state="${state}">
         <div class="lobe-head"><span class="lobe-name">${esc(m.id)}</span><span class="lobe-state">${label}${m.adapter ? ' (' + esc(m.adapter) + ')' : ''}</span></div>
         <p class="lobe-sub">${esc(m.model)} on ${esc(m.backend)}. ${m.vram.total.toFixed(1)} GB at ${m.ctx.toLocaleString()} tokens${m.tok_s ? `, ${m.tok_s} tok/s` : ''}${m.resident_pref ? '. Always loaded' : ''}.</p>
@@ -226,7 +226,7 @@
     $('oConc').textContent = f.max_concurrency.value;
   }
 
-  // The GPU power cap needs admin or root once; this shows whether Lobe has it.
+  // The GPU power cap needs admin or root once; this shows whether Ocadox has it.
   async function powerCap() {
     const st = await api('powerCapStatus').catch(() => null);
     if (!st) return;
@@ -417,7 +417,7 @@
       return `<li class="${m.online === false ? 'off' : 'on'}">
         <p><b>${esc(m.name || m.id)}</b> <span class="hint">${esc(gpu)}${live}${m.online === false ? '. Offline: ' + esc(m.error || 'not answering') : ''}</span></p>
         <div class="mbar"><span style="width:${pct.toFixed(0)}%"></span></div>
-        <p class="hint">Lobe is using ${(m.used_gb || 0).toFixed(1)} of ${(+m.vram_gb || 0).toFixed(1)} GB${m.models ? `. ${m.models.length} model${m.models.length === 1 ? '' : 's'}` : ''}</p>
+        <p class="hint">Ocadox is using ${(m.used_gb || 0).toFixed(1)} of ${(+m.vram_gb || 0).toFixed(1)} GB${m.models ? `. ${m.models.length} model${m.models.length === 1 ? '' : 's'}` : ''}</p>
         ${m.id === 'local' && list.length > 1 ? `<label class="field runs-on"><span>Models run on</span><select data-runs-on>
             ${[['both', 'This computer and my other machines'], ['elsewhere', 'Only my VPS or rented GPUs'], ['here', 'Only this computer']].map(([v, l]) => `<option value="${v}" ${m.models_run_on === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select></label>
@@ -432,7 +432,7 @@
 
   // ---- VPS / rented GPU servers, set up and managed over SSH (vps.rs) ----
   const V = { list: [], logs: {}, status: {}, setupFor: '' };
-  const vpsLocal = () => (window.Lobe && Lobe.isDesktop) || ['127.0.0.1', 'localhost'].includes(location.hostname);
+  const vpsLocal = () => (window.Ocadox && Ocadox.isDesktop) || ['127.0.0.1', 'localhost'].includes(location.hostname);
   async function loadVps() {
     if (!vpsLocal()) { $('vpsBox').hidden = true; return; }
     const l = await vpsApi('vpsList');
@@ -448,7 +448,7 @@
     $('vpsList').innerHTML = V.list.map(v => {
       const st = V.status[v.id];
       const setUp = !!v.node;
-      const state = v.setting_up ? 'Setting up…' : setUp ? `Set up · Tailscale ${esc(v.tailscale)}${v.lobe ? ' · Lobe runs there all the time' : ''}` : 'Not set up yet';
+      const state = v.setting_up ? 'Setting up…' : setUp ? `Set up · Tailscale ${esc(v.tailscale)}${v.ocadox ? ' · Ocadox runs there all the time' : ''}` : 'Not set up yet';
       const svc = st && st.services ? Object.entries(st.services).map(([k, s]) => `<span>${esc(k)}</span><span class="${s === 'active' || s === 'running' ? 'ok' : 'bad'}">${esc(s)}</span><span><button class="btn btn-quiet" type="button" data-vps-restart="${esc(v.id)}" data-svc="${esc(k)}">Restart</button> <button class="btn btn-quiet" type="button" data-vps-logs="${esc(v.id)}" data-svc="${esc(k)}">Log</button></span>`).join('') : '';
       const models = st && st.models ? st.models.map(m => `<div>${esc(m.server)} · <b>${esc(m.name)}</b> ${esc(m.size || '')} <button class="btn btn-quiet" type="button" data-vps-rm-model="${esc(v.id)}" data-model="${esc(m.server === 'llamacpp' ? m.name + '.gguf' : m.name)}">Remove</button></div>`).join('') : '';
       return `<li class="vps-card" data-vps="${esc(v.id)}">
@@ -457,11 +457,11 @@
         <div class="row">
           <button class="btn ${setUp ? 'btn-quiet' : 'btn-hot'}" type="button" data-vps-setup="${esc(v.id)}" ${v.setting_up ? 'disabled' : ''}>${setUp ? 'Set up again' : 'Set it up'}</button>
           ${setUp ? `<button class="btn btn-quiet" type="button" data-vps-status="${esc(v.id)}">Status</button>` : ''}
-          ${v.lobe ? `<button class="btn btn-quiet" type="button" data-vps-push="${esc(v.id)}">Push this project</button><button class="btn btn-quiet" type="button" data-vps-pull="${esc(v.id)}">Pull from it</button>` : ''}
-          ${setUp ? `<button class="btn btn-quiet" type="button" data-vps-update="${esc(v.id)}">Update Lobe there</button><button class="btn btn-quiet" type="button" data-vps-reboot="${esc(v.id)}">Reboot</button>` : ''}
+          ${v.ocadox ? `<button class="btn btn-quiet" type="button" data-vps-push="${esc(v.id)}">Push this project</button><button class="btn btn-quiet" type="button" data-vps-pull="${esc(v.id)}">Pull from it</button>` : ''}
+          ${setUp ? `<button class="btn btn-quiet" type="button" data-vps-update="${esc(v.id)}">Update Ocadox there</button><button class="btn btn-quiet" type="button" data-vps-reboot="${esc(v.id)}">Reboot</button>` : ''}
           <button class="btn btn-quiet" type="button" data-vps-remove="${esc(v.id)}">Remove</button>
         </div>
-        ${st ? `<p class="state">GPU: ${esc(st.gpu || 'not found')} · Disk: ${esc(st.disk || '?')} · Lobe there: ${esc(st.lobe_version || 'not installed')}</p>
+        ${st ? `<p class="state">GPU: ${esc(st.gpu || 'not found')} · Disk: ${esc(st.disk || '?')} · Ocadox there: ${esc(st.ocadox_version || 'not installed')}</p>
           ${svc ? `<div class="vps-svc">${svc}</div>` : ''}
           <div class="vps-models">${models || '<span class="state">No models yet.</span>'}</div>
           <form class="row" data-vps-pull-model="${esc(v.id)}"><label class="visually-hidden" for="vpm-${esc(v.id)}">Model to pull</label><input id="vpm-${esc(v.id)}" type="text" placeholder="qwen3:14b, or owner/repo/file.gguf" required><button class="btn btn-quiet" type="submit">Pull a model</button></form>` : ''}
@@ -506,7 +506,7 @@
     if (p.on) {
       $('phoneQr').innerHTML = p.qr || ''; $('phoneUrl').textContent = p.url;
       $('phoneAway').innerHTML = p.away
-        ? `Away from home, over Tailscale: <code>${esc(p.away)}</code>. The Lobe app picks this up from the code on its own.`
+        ? `Away from home, over Tailscale: <code>${esc(p.away)}</code>. The Ocadox app picks this up from the code on its own.`
         : 'To use it away from home, install Tailscale on this computer and your phone, sign in to both, and open this again.';
     }
   }
@@ -527,7 +527,7 @@
     $('setupModels').innerHTML = s.lineup.map(m => `<li><label class="check"><input type="checkbox" checked data-setup="${esc(m.id)}" data-gb="${m.file_gb || 0}" data-pulled="${m.pulled}" data-name="${esc(m.model)}">
       <b>${esc(m.id)}</b> <span class="hint">${esc(m.model)}, ${(m.file_gb || 0).toFixed(1)} GB, best at ${esc(SKILL_NAMES[m.best] || m.best)}${m.resident ? ', always loaded' : ''}. ${m.pulled ? 'Downloaded.' : 'Needs downloading.'}</span></label></li>`).join('');
     setupTotal();
-    if (s.demo) { $('setupGo').disabled = true; $('setupTotal').textContent = 'This is the demo. Start Lobe without --demo to set up your real models.'; }
+    if (s.demo) { $('setupGo').disabled = true; $('setupTotal').textContent = 'This is the demo. Start Ocadox without --demo to set up your real models.'; }
   }
   function setupTotal() {
     const boxes = [...document.querySelectorAll('[data-setup]')];
@@ -752,7 +752,7 @@
         if (e.state === 'failed' && e.detail) activity('a-error', `<b>Run failed</b> ${esc(e.detail)}`);
         if (['done', 'failed', 'review'].includes(e.state)) {
           const task = (e.task || (S.run && S.run.id === e.runId && S.run.task) || '').split('\n')[0];
-          phoneNotify(`run:${e.runId}:${e.state}`, e.state === 'done' ? 'Lobe finished a task' : e.state === 'failed' ? 'A Lobe task stopped with an error' : 'Lobe is waiting for you', task);
+          phoneNotify(`run:${e.runId}:${e.state}`, e.state === 'done' ? 'Ocadox finished a task' : e.state === 'failed' ? 'An Ocadox task stopped with an error' : 'Ocadox is waiting for you', task);
         }
         renderRun();
         refreshSoon();
@@ -948,7 +948,7 @@
         vpsEvent(e);
         break;
       case 'approval':
-        phoneNotify(`approval:${e.id}`, 'Lobe wants to run a command', e.command);
+        phoneNotify(`approval:${e.id}`, 'Ocadox wants to run a command', e.command);
         showApproval(e);
         break;
       case 'approval-done':
@@ -980,15 +980,15 @@
   }
 
   // ---- approvals ----------------------------------------------------------------
-  // In the Lobe phone app: a notification when a task finishes, fails, or
+  // In the Ocadox phone app: a notification when a task finishes, fails, or
   // needs you. Events from before the page opened (replayed on connect) are
   // only noted, so nothing old pops up.
   const PN = { quietUntil: Date.now() + 4000, seen: new Set() };
   function phoneNotify(key, title, body) {
-    if (!(window.Lobe && Lobe.isPhoneApp) || PN.seen.has(key)) return;
+    if (!(window.Ocadox && Ocadox.isPhoneApp) || PN.seen.has(key)) return;
     PN.seen.add(key);
     if (Date.now() < PN.quietUntil) return;
-    Lobe.notify(title, (body || '').slice(0, 140));
+    Ocadox.notify(title, (body || '').slice(0, 140));
   }
 
   function showApproval(p) {
@@ -1116,7 +1116,7 @@
   function renderDesign(d) {
     S.design = d;
     if (document.activeElement !== $('designText')) $('designText').value = d.text;
-    $('designWhere').textContent = d.shared ? 'Saved in DESIGN.md, so it goes in your repo.' : 'Saved in .lobe/design.md. Create DESIGN.md in your project to share it.';
+    $('designWhere').textContent = d.shared ? 'Saved in DESIGN.md, so it goes in your repo.' : 'Saved in .ocadox/design.md. Create DESIGN.md in your project to share it.';
     $('designImages').innerHTML = d.images.map(i => `<li><img src="${i.url}" alt="Style reference ${esc(i.name)}"><button type="button" class="btn btn-quiet" data-remove-ref="${esc(i.name)}">Remove ${esc(i.name)}</button></li>`).join('');
     const full = d.images.length >= d.max_images;
     $('designAdd').hidden = full;
@@ -1237,7 +1237,7 @@
     }
   }
   async function ptyOpen(what, runId) {
-    if (!(window.Lobe && window.Lobe.isDesktop) && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') { toast('Terminals only open on this computer.'); return; }
+    if (!(window.Ocadox && window.Ocadox.isDesktop) && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') { toast('Terminals only open on this computer.'); return; }
     toggleTerm(true);
     try { await loadXterm(); } catch (err) { toast(err.message); return; }
     const box = document.createElement('div');
@@ -1311,7 +1311,7 @@
   }
   window.addEventListener('resize', () => { setTopH(); ptyFit(P.tabs.get(P.on)); });
 
-  // Terminal view: like other ADEs, `lobe chat` fills the window with chats
+  // Terminal view: like other ADEs, `ocadox chat` fills the window with chats
   // and tasks down the side. The classic view is one click away and stays the
   // default until you switch.
   function setTopH() { const h = document.querySelector('.top'); if (h) document.documentElement.style.setProperty('--top-h', h.offsetHeight + 'px'); }
@@ -1319,7 +1319,7 @@
   function setView(ade) {
     document.body.classList.toggle('ade', ade);
     $('adeSide').hidden = !ade;
-    try { localStorage.setItem('lobe.view', ade ? 'terminal' : 'classic'); } catch (_) {}
+    try { localStorage.setItem('ocadox.view', ade ? 'terminal' : 'classic'); } catch (_) {}
     setTopH();
     if (ade) {
       toggleTerm(true);
@@ -1337,8 +1337,8 @@
     const item = (key, title, sub, state, on) => `<li><button type="button" class="ade-item${on ? ' on' : ''}" data-ade="${esc(key)}" data-state="${esc(state || '')}"><span><span class="dot" aria-hidden="true"></span>${esc(title)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button></li>`;
     const proj = [...P.tabs.values()].filter(t => !t.run);
     $('adeProject').innerHTML = proj.length
-      ? proj.map(t => item('tab:' + t.id, t.title, t.done ? 'closed' : t.title.startsWith('lobe chat') ? 'chat with your models' : 'terminal', t.done ? 'stopped' : 'running', cur === t)).join('')
-      : item('new:chat', 'lobe chat', 'start a chat in your project', '', false);
+      ? proj.map(t => item('tab:' + t.id, t.title, t.done ? 'closed' : t.title.startsWith('ocadox chat') ? 'chat with your models' : 'terminal', t.done ? 'stopped' : 'running', cur === t)).join('')
+      : item('new:chat', 'ocadox chat', 'start a chat in your project', '', false);
     const tasks = adeTasks();
     $('adeTasks').innerHTML = tasks.map(r => {
       const open = [...P.tabs.values()].find(t => t.run === r.id && !t.done);
@@ -1412,7 +1412,7 @@
   function showArt(a) {
     if (!a) return;
     $('artApp').value = a.app || '';
-    $('artStat').textContent = !a.app ? 'Not set.' : !a.found ? 'Lobe can’t find index.php there.' : !a.browser ? 'Found. Painting also needs Chrome, Chromium or Edge.' : 'Ready: agents can paint and record process videos.';
+    $('artStat').textContent = !a.app ? 'Not set.' : !a.found ? 'Ocadox can’t find index.php there.' : !a.browser ? 'Found. Painting also needs Chrome, Chromium or Edge.' : 'Ready: agents can paint and record process videos.';
   }
 
   // Work in a copy: a full copy of the project to change and test; bring the
@@ -1427,13 +1427,13 @@
          <button class="btn" type="button" id="copyBack">Bring changes back</button><button class="btn btn-quiet" type="button" id="copyUpdate">Get main’s changes</button>`
       : c.role === 'main'
       ? `<span>This project has a copy: <b>${name(c.copy)}</b>.</span><button class="btn btn-quiet" type="button" id="copyOpen">Open the copy</button><button class="btn btn-quiet" type="button" id="copyBack">Bring its changes back</button>`
-      : `<button class="btn btn-quiet" type="button" id="copyMake" title="Makes a full copy of this project next to it. Lobe changes the copy while you run and test it; bring the changes back when you know they work.">Work in a copy</button>`;
+      : `<button class="btn btn-quiet" type="button" id="copyMake" title="Makes a full copy of this project next to it. Ocadox changes the copy while you run and test it; bring the changes back when you know they work.">Work in a copy</button>`;
     S.copy = c;
   }
 
   async function openFolder(path) {
-    if (Lobe.openFolder) { await Lobe.openFolder(path).catch(e => toast(String(e.message || e))); return; }
-    toast(`Open it: in a terminal, cd "${path}" and run lobe serve (or lobe chat).`);
+    if (Ocadox.openFolder) { await Ocadox.openFolder(path).catch(e => toast(String(e.message || e))); return; }
+    toast(`Open it: in a terminal, cd "${path}" and run ocadox serve (or ocadox chat).`);
   }
 
   async function loadKeep() {
@@ -1559,7 +1559,7 @@
     $('nEnd').value = n.config.end;
     $('nTrainable').textContent = n.trainable.length
       ? `Models it will train: ${n.trainable.join(', ')}. Needs ${n.config.min_examples} verified examples per model first.`
-      : 'No model has a "train" section yet. Add "train": {"hf_base": "<Hugging Face id>"} to a model in lobe.config.json.';
+      : 'No model has a "train" section yet. Add "train": {"hf_base": "<Hugging Face id>"} to a model in ocadox.config.json.';
     $('nightBtn').disabled = !!n.job;
     const last = (n.history || []).slice(-3).reverse();
     $('nightHistory').innerHTML = last.map(h => (h.reports || []).map(r => `<p class="night-report"><b>${esc(r.model)}</b> (${esc(r.skill)}): ${
@@ -1620,7 +1620,7 @@
     $('adeChat').addEventListener('click', () => ptyOpen('chat', ''));
     $('adeShell').addEventListener('click', () => ptyOpen('shell', ''));
     $('adeSide').addEventListener('click', ev => { const b = ev.target.closest('[data-ade]'); if (b) adeClick(b.dataset.ade); });
-    try { if (localStorage.getItem('lobe.view') === 'terminal') setTimeout(() => setView(true), 0); } catch (_) {}
+    try { if (localStorage.getItem('ocadox.view') === 'terminal') setTimeout(() => setView(true), 0); } catch (_) {}
     $('termNewChat').addEventListener('click', () => ptyOpen('chat', $('termWhere').value));
     $('runTermBtn').addEventListener('click', () => { if (S.runId) ptyOpen('shell', S.runId); });
     $('termTabs').addEventListener('click', ev => {
@@ -1770,7 +1770,7 @@
       const f = ev.target.files[0];
       ev.target.value = '';
       if (!f) return;
-      if (f.size > 200e6) { toast('That pack is too big to upload here. Use lobe pack import <file> in a terminal.'); return; }
+      if (f.size > 200e6) { toast('That pack is too big to upload here. Use ocadox pack import <file> in a terminal.'); return; }
       const up = await tryApi('packUpload', f.name, await readFile(f));
       if (!up) return;
       const p = await tryApi('packPreview', up.path);
@@ -1815,7 +1815,7 @@
       else { $('vpsKey').hidden = false; }
     });
     $('vpsKeyCopy').addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText($('vpsKeyText').textContent); toast('Copied Lobe\'s SSH key.'); } catch (_) { toast('Select the key and copy it.'); }
+      try { await navigator.clipboard.writeText($('vpsKeyText').textContent); toast('Copied Ocadox\'s SSH key.'); } catch (_) { toast('Select the key and copy it.'); }
     });
     $('vsServer').addEventListener('change', () => { $('vsRepoField').hidden = !$('vsServer').checked; });
     $('vpsDialog').addEventListener('close', async () => {
@@ -1869,14 +1869,14 @@
         const r = await vpsAction(() => vpsApi('vpsPull', d.vpsPull), 'Pulling from the server…');
         if (r) { toast(r.message); refreshSoon(); }
       } else if (d.vpsUpdate) {
-        const r = await vpsAction(() => vpsApi('vpsService', d.vpsUpdate, 'update', ''), 'Updating Lobe there…');
+        const r = await vpsAction(() => vpsApi('vpsService', d.vpsUpdate, 'update', ''), 'Updating Ocadox there…');
         if (r) toast(r.message);
       } else if (d.vpsReboot) {
         if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Reboot it?'; return; }
         const r = await vpsApi('vpsService', d.vpsReboot, 'reboot', '');
         if (r) toast(r.message);
       } else if (d.vpsRemove) {
-        if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Remove it from Lobe?'; return; }
+        if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Remove it from Ocadox?'; return; }
         if (await vpsApi('vpsRemove', d.vpsRemove)) { delete V.status[d.vpsRemove]; loadVps(); toast('Removed it from the list. The server itself is unchanged.'); }
       }
     });
@@ -1954,7 +1954,7 @@
     $('updateBtn').addEventListener('click', async () => {
       $('updateBtn').disabled = true;
       $('updateBtn').textContent = 'Downloading the update…';
-      try { await Lobe.installUpdate(); } catch (err) { toast(String(err.message || err)); $('updateBtn').disabled = false; $('updateBtn').textContent = 'Try the update again'; }
+      try { await Ocadox.installUpdate(); } catch (err) { toast(String(err.message || err)); $('updateBtn').disabled = false; $('updateBtn').textContent = 'Try the update again'; }
     });
     $('shareBtn').addEventListener('click', async () => {
       const r = await tryApi('benchShare');
@@ -2107,11 +2107,11 @@
   // ---- start --------------------------------------------------------------------
   Scan.init($('scan'));
   wire();
-  if (!Lobe.hasToken()) {
-    toast('Open Lobe with the link printed in your terminal; it includes the access token.');
+  if (!Ocadox.hasToken()) {
+    toast('Open Ocadox with the link printed in your terminal; it includes the access token.');
   }
-  Lobe.on(onEvent);
-  Lobe.connect(ok => { if (!ok) toast('Lost connection to Lobe. Reconnecting…'); });
+  Ocadox.on(onEvent);
+  Ocadox.connect(ok => { if (!ok) toast('Lost connection to Ocadox. Reconnecting…'); });
   refresh().then(loadAgents).then(loadKeep).then(loadWorkers).then(loadMessages).then(loadConnections);
   tryApi('commands').then(c => { if (c) S.commands = c; });
   tryApi('doctorLatest').then(r => { if (r) renderDoctor(r); });
@@ -2211,7 +2211,7 @@
       if (!at) return;
       const days = prompt('Which days? (like mon,wed,fri; leave empty for every day)') || '';
       const task = prompt('What should it do?');
-      if (task && await tryApi('workerRoutine', name, days, at, task)) { toast('Routine added. It runs while Lobe is open.'); loadWorkers(); }
+      if (task && await tryApi('workerRoutine', name, days, at, task)) { toast('Routine added. It runs while Ocadox is open.'); loadWorkers(); }
     } else if (act === 'desk') {
       const d = await tryApi('deskList', name);
       if (d) out.innerHTML = `<pre>${esc(d.text)}</pre><button class="btn" type="button" data-open-desk="${esc(d.dir)}">Open the folder</button>`;
@@ -2230,15 +2230,15 @@
       again?.querySelector('[data-w="memory"]').click();
     }
   });
-  // Terminals only work on the computer Lobe runs on, so a phone doesn't offer them.
-  if (!Lobe.isDesktop && !['127.0.0.1', 'localhost'].includes(location.hostname)) $('termBtn').hidden = true;
-  if (Lobe.isDesktop) {
+  // Terminals only work on the computer Ocadox runs on, so a phone doesn't offer them.
+  if (!Ocadox.isDesktop && !['127.0.0.1', 'localhost'].includes(location.hostname)) $('termBtn').hidden = true;
+  if (Ocadox.isDesktop) {
     $('termBox').hidden = false;
-    $('termOpen').addEventListener('click', () => Lobe.openTerminal().then(() => { $('termNote').textContent = ''; }).catch(e => { $('termNote').textContent = String(e.message || e); }));
-    $('termShortcut').addEventListener('click', () => Lobe.terminalShortcut().then(p => { $('termNote').textContent = `Made ${p}. Double-click it to open the terminal app on this project.`; }).catch(e => { $('termNote').textContent = String(e.message || e); }));
+    $('termOpen').addEventListener('click', () => Ocadox.openTerminal().then(() => { $('termNote').textContent = ''; }).catch(e => { $('termNote').textContent = String(e.message || e); }));
+    $('termShortcut').addEventListener('click', () => Ocadox.terminalShortcut().then(p => { $('termNote').textContent = `Made ${p}. Double-click it to open the terminal app on this project.`; }).catch(e => { $('termNote').textContent = String(e.message || e); }));
     $('cornerBox').hidden = false;
     api('state').then(st => { $('cornerOn').checked = st.corner_chat !== false; }).catch(() => {});
-    $('cornerOn').addEventListener('change', () => Lobe.setCornerChat($('cornerOn').checked).catch(e => toast(String(e.message || e))));
+    $('cornerOn').addEventListener('change', () => Ocadox.setCornerChat($('cornerOn').checked).catch(e => toast(String(e.message || e))));
   }
   $('keepOn').addEventListener('click', async () => {
     const p = await api('keepPlan').catch(() => null);
@@ -2276,8 +2276,8 @@
   });
   loadCopy();
   // Quiet stays as you left it.
-  try { $('quietPick').checked = localStorage.getItem('lobe.quiet') === '1'; } catch {}
-  $('quietPick').addEventListener('change', () => { try { localStorage.setItem('lobe.quiet', $('quietPick').checked ? '1' : '0'); } catch {} });
+  try { $('quietPick').checked = localStorage.getItem('ocadox.quiet') === '1'; } catch {}
+  $('quietPick').addEventListener('change', () => { try { localStorage.setItem('ocadox.quiet', $('quietPick').checked ? '1' : '0'); } catch {} });
   // The Folder box suggests the project's folders.
   tryApi('folders').then(f => { if (f) $('folderList').innerHTML = f.map(x => `<option value="${esc(x)}">`).join(''); });
   setInterval(refresh, 8000);

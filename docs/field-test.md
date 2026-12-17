@@ -1,24 +1,24 @@
 # Field-test week
 
-Everything in Lobe has passed its tests against simulated models. This week
+Everything in Ocadox has passed its tests against simulated models. This week
 is about real models on a real card. The goal is a list of what broke and
 one honest comparison table.
 
 Keep a plain notes file open all week. For anything that goes wrong, write
 one line: what you asked, what happened, and the run id. Then run
-`lobe report` and keep the file it writes.
+`ocadox report` and keep the file it writes.
 
 ## Day 1: setup
 
-- [ ] Pull the latest Lobe and build it (or install a release).
-- [ ] In a real project, run `lobe setup`. Did it find the 3090 and Ollama? Was the suggested lineup sensible? How long did the downloads take?
-- [ ] `lobe doctor`: which models fail the tool-call check? Note them.
-- [ ] `lobe tune` and apply what it suggests. Is it faster?
-- [ ] `lobe lsp`: install whatever servers your projects need (rust-analyzer, typescript-language-server, intelephense, pyright).
+- [ ] Pull the latest Ocadox and build it (or install a release).
+- [ ] In a real project, run `ocadox setup`. Did it find the 3090 and Ollama? Was the suggested lineup sensible? How long did the downloads take?
+- [ ] `ocadox doctor`: which models fail the tool-call check? Note them.
+- [ ] `ocadox tune` and apply what it suggests. Is it faster?
+- [ ] `ocadox lsp`: install whatever servers your projects need (rust-analyzer, typescript-language-server, intelephense, pyright).
 
 ## Days 2 to 4: real work
 
-Use Lobe for work you'd actually do, in three projects of different kinds.
+Use Ocadox for work you'd actually do, in three projects of different kinds.
 Something like Aehelgard (game logic), KreateMix (a PHP web app) and
 Seedworks (UI and images). Aim for 15 or more tasks in total, a mix of:
 
@@ -49,16 +49,16 @@ Watch especially for:
 
 ## Day 5: measure
 
-- [ ] `lobe bench mine --skill=code --tasks=8` (and once with `--skill=reason`). Do the rankings match how the week felt?
+- [ ] `ocadox bench mine --skill=code --tasks=8` (and once with `--skill=reason`). Do the rankings match how the week felt?
 - [ ] Install Aider and OpenCode, pointed at the same Ollama models.
-- [ ] `lobe compare --with=aider,opencode`. This is the table for the launch post.
+- [ ] `ocadox compare --with=aider,opencode`. This is the table for the launch post.
 - [ ] Optional: write 3 tasks from your own projects as a suite (see the README) and compare on those too.
 
 ## Day 6: the rest
 
 - [ ] Offline mode on for a day of work. Does the connection list show only your machine?
 - [ ] Phone access: start a task and merge from your phone.
-- [ ] If you have a second PC with a GPU: `lobe node` on it, add it, and run a task that uses both.
+- [ ] If you have a second PC with a GPU: `ocadox node` on it, add it, and run a task that uses both.
 - [ ] One night shift. Did it train anything? Did the adapter win?
 - [ ] Export a brain pack and import it into a fresh project.
 
@@ -67,8 +67,8 @@ Watch especially for:
 Start a new chat with Claude and paste:
 
 1. Your notes file
-2. The `lobe report` files from the problems
-3. The `lobe compare` table and the `lobe bench mine` results
+2. The `ocadox report` files from the problems
+3. The `ocadox compare` table and the `ocadox bench mine` results
 
 Ask for the problems to be fixed in order of how often they happened. After
 that, the launch checklist is in `docs/launch.md`.

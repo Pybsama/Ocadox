@@ -1,6 +1,6 @@
 name: Nightly
 # After CI passes on main, build the desktop app for Windows, macOS and Linux
-# the `lobe` command and the VS Code extension, and put them in the "nightly" pre-release on
+# the `ocadox` command and the VS Code extension, and put them in the "nightly" pre-release on
 # GitHub (replacing the last one), so the newest working build is always a
 # download away. Each build is opened and runs a demo task before it's
 # uploaded. Real versions still come from pushing a tag (release.yml).
@@ -61,7 +61,7 @@ jobs:
         with:
           tauriScript: npx --yes @tauri-apps/cli@^2
           tagName: nightly
-          releaseName: Lobe nightly
+          releaseName: Ocadox nightly
           releaseCommitish: ${{ needs.start.outputs.sha }}
           releaseBody: |
             The newest build of main that passed every check (${{ needs.start.outputs.sha }}). It's replaced after each push.
@@ -70,18 +70,18 @@ jobs:
             - Windows: the `.msi` or `-setup.exe`
             - macOS: the `.dmg`
             - Linux: the `.AppImage`, `.deb` or `.rpm`
-            - VS Code: `lobe-vscode.vsix` (Extensions > ... > Install from VSIX)
-            - Android: `lobe-phone.apk` (the Lobe phone app; pairs with Lobe on your PC). On your phone, open this page, download it and allow installing from your browser.
-            - The `lobe` command alone: `curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | sh` (macOS, Linux) or `irm https://raw.githubusercontent.com/kennethyork/Lobe/main/install.ps1 | iex` (Windows)
+            - VS Code: `ocadox-vscode.vsix` (Extensions > ... > Install from VSIX)
+            - Android: `ocadox-phone.apk` (the Ocadox phone app; pairs with Ocadox on your PC). On your phone, open this page, download it and allow installing from your browser.
+            - The `ocadox` command alone: `curl -fsSL https://raw.githubusercontent.com/kennethyork/Ocadox/main/install.sh | sh` (macOS, Linux) or `irm https://raw.githubusercontent.com/kennethyork/Ocadox/main/install.ps1 | iex` (Windows)
           prerelease: true
           releaseDraft: false
           args: ${{ matrix.args }} --config src-tauri/release.conf.json
       - name: Open the built app and run a task in it (Linux)
         if: startsWith(matrix.os, 'ubuntu')
-        run: xvfb-run -a python3 scripts/app-smoke.py target/release/lobe-app
+        run: xvfb-run -a python3 scripts/app-smoke.py target/release/ocadox-app
       - name: Open the built app and run a task in it (Windows)
         if: matrix.os == 'windows-latest'
-        run: python scripts/app-smoke.py target\release\lobe-app.exe
+        run: python scripts/app-smoke.py target\release\ocadox-app.exe
 
   vscode:
     needs: start
@@ -95,14 +95,14 @@ jobs:
         run: |
           cd editors/vscode
           cp ../../LICENSE .
-          npx --yes @vscode/vsce package --no-dependencies -o lobe-vscode.vsix
+          npx --yes @vscode/vsce package --no-dependencies -o ocadox-vscode.vsix
       - name: Add it to the nightly
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # The app jobs make the release; wait for it.
           for i in $(seq 1 60); do gh release view nightly -R ${{ github.repository }} >/dev/null 2>&1 && break; sleep 30; done
-          gh release upload nightly editors/vscode/lobe-vscode.vsix --clobber -R ${{ github.repository }}
+          gh release upload nightly editors/vscode/ocadox-vscode.vsix --clobber -R ${{ github.repository }}
 
   cli:
     needs: start
@@ -123,23 +123,23 @@ jobs:
         with: { targets: "${{ matrix.target }}" }
       - uses: Swatinem/rust-cache@v2
         with: { key: "${{ matrix.target }}" }
-      - name: Build lobe
-        run: cargo build --release -p lobe-cli --target ${{ matrix.target }}
+      - name: Build ocadox
+        run: cargo build --release -p ocadox-cli --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
           mkdir dist
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cp target/${{ matrix.target }}/release/lobe.exe dist/
-            (cd dist && 7z a ../lobe-${{ matrix.target }}.zip lobe.exe >/dev/null)
+            cp target/${{ matrix.target }}/release/ocadox.exe dist/
+            (cd dist && 7z a ../ocadox-${{ matrix.target }}.zip ocadox.exe >/dev/null)
           else
-            cp target/${{ matrix.target }}/release/lobe dist/
-            tar -C dist -czf lobe-${{ matrix.target }}.tar.gz lobe
+            cp target/${{ matrix.target }}/release/ocadox dist/
+            tar -C dist -czf ocadox-${{ matrix.target }}.tar.gz ocadox
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: lobe-${{ matrix.target }}
-          path: lobe-${{ matrix.target }}.*
+          name: ocadox-${{ matrix.target }}
+          path: ocadox-${{ matrix.target }}.*
 
   cli-upload:
     needs: [cli]
@@ -148,7 +148,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - name: Checksums
-        run: cd dist && sha256sum lobe-* > SHA256SUMS && cat SHA256SUMS
+        run: cd dist && sha256sum ocadox-* > SHA256SUMS && cat SHA256SUMS
       - name: Add them to the nightly
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -197,10 +197,10 @@ jobs:
           tauri android build --debug --apk --target aarch64 --ci
           apk="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)"
           ls -la "$apk"
-          cp "$apk" "$GITHUB_WORKSPACE/lobe-phone.apk"
+          cp "$apk" "$GITHUB_WORKSPACE/ocadox-phone.apk"
       - name: Add it to the nightly
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           for i in $(seq 1 60); do gh release view nightly -R ${{ github.repository }} >/dev/null 2>&1 && break; sleep 30; done
-          gh release upload nightly lobe-phone.apk --clobber -R ${{ github.repository }}
+          gh release upload nightly ocadox-phone.apk --clobber -R ${{ github.repository }}

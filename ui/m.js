@@ -1,4 +1,4 @@
-// Lobe on a phone: one chat at a time with your own models, in Lobe's own
+// Ocadox on a phone: one chat at a time with your own models, in Ocadox's own
 // look. Ask talks it through, Do changes the project in its own copy (you
 // merge), Plan shows the steps first. The strip at the top is the brain:
 // one segment per model, lit while that model works.
@@ -26,7 +26,7 @@
     clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, ms);
   }
   async function api(m, ...a) {
-    try { return await Lobe.call(m, ...a); } catch (e) { toast(e.message || String(e), 5000); throw e; }
+    try { return await Ocadox.call(m, ...a); } catch (e) { toast(e.message || String(e), 5000); throw e; }
   }
   function ago(secs) {
     const d = Math.max(0, Date.now() / 1000 - secs);
@@ -96,7 +96,7 @@
   }
   async function loadState() {
     try {
-      const st = await Lobe.call('state');
+      const st = await Ocadox.call('state');
       S.models = st.models || [];
       $('project').textContent = st.demo ? 'demo' : (st.workspace || '').split(/[\\/]/).filter(Boolean).pop() || '';
       for (const p of st.pending || []) addApproval(p);
@@ -131,7 +131,7 @@
   // ---------- the drawer ----------
   async function loadThreads() {
     let list = [];
-    try { list = await Lobe.call('threads'); } catch (_) { return; }
+    try { list = await Ocadox.call('threads'); } catch (_) { return; }
     $('threads').innerHTML = list.map(t => `
       <li><button type="button" data-id="${esc(t.id)}" ${t.id === S.thread ? 'aria-current="true"' : ''}>
         <b>${t.working ? '<i class="on" aria-label="working"></i>' : ''}${esc(t.title || 'Chat')}</b>
@@ -164,7 +164,7 @@
   async function refresh() {
     if (!S.thread) return;
     try {
-      const t = await Lobe.call('thread', S.thread);
+      const t = await Ocadox.call('thread', S.thread);
       S.turns = t.turns || [];
       $('chatTitle').textContent = t.title || 'Chat';
       render();
@@ -237,7 +237,7 @@
   }
 
   function approvalHtml(a) {
-    return `<div class="ask-card"><span>Lobe wants to run this. Allow it?</span><code>${esc(a.command)}</code>
+    return `<div class="ask-card"><span>Ocadox wants to run this. Allow it?</span><code>${esc(a.command)}</code>
       <div class="acts"><button class="btn hot" type="button" data-allow="${esc(a.id)}">Allow</button>
       <button class="btn" type="button" data-deny="${esc(a.id)}">Deny</button></div></div>`;
   }
@@ -254,7 +254,7 @@
     if (!box || box.querySelector(`[data-key="${CSS.escape(key)}"]`)) return;
     let f = mediaCache[key];
     if (!f) {
-      try { f = mediaCache[key] = await Lobe.call('runFile', runId, path); } catch (e) { return; }
+      try { f = mediaCache[key] = await Ocadox.call('runFile', runId, path); } catch (e) { return; }
     }
     const src = `data:${f.mime};base64,${f.data}`;
     const el = f.mime.startsWith('image/') ? `<img alt="${esc(f.name)}" src="${src}">`
@@ -299,7 +299,7 @@
     L.approvals = L.approvals || {};
     L.approvals[p.id] = p;
     redrawRun(p.runId);
-    if (document.hidden) Lobe.notify('Lobe needs a yes', p.command);
+    if (document.hidden) Ocadox.notify('Ocadox needs a yes', p.command);
   }
 
   // ---------- events ----------
@@ -372,11 +372,11 @@
           if (e.done) {
             refresh().then(() => {
               const t = S.turns.find(x => x.run_id === id);
-              if (t && document.hidden) Lobe.notify('Lobe', (t.answer || 'Done').slice(0, 140));
+              if (t && document.hidden) Ocadox.notify('Ocadox', (t.answer || 'Done').slice(0, 140));
             });
           } else if (!mine) refresh();
         } else if (e.done && document.hidden) {
-          Lobe.notify('Lobe finished', 'A chat has an answer.');
+          Ocadox.notify('Ocadox finished', 'A chat has an answer.');
         }
         if (!$('drawer').hidden) loadThreads();
         break;
@@ -389,7 +389,7 @@
     $('send').disabled = empty || S.busy;
     $('send').hidden = S.busy;
     $('stop').hidden = !S.busy;
-    $('msg').placeholder = { ask: 'Ask Lobe', do: 'Tell Lobe what to change', plan: 'What should Lobe plan?' }[S.mode];
+    $('msg').placeholder = { ask: 'Ask Ocadox', do: 'Tell Ocadox what to change', plan: 'What should Ocadox plan?' }[S.mode];
   }
   function grow() {
     const m = $('msg');
@@ -475,7 +475,7 @@
       return c ? `<span class="${c}">${esc(l)}</span>` : esc(l);
     }).join('\n');
     const doubts = Object.entries(r.doubts || {});
-    sheet('Changes', `${doubts.length ? `<p class="gpu">Lobe was unsure about ${doubts.reduce((n, [, v]) => n + v.length, 0)} line(s) in ${doubts.map(([p]) => esc(p)).join(', ')}. Look at those first.</p>` : ''}<pre class="diff">${lines || 'No changes.'}</pre>
+    sheet('Changes', `${doubts.length ? `<p class="gpu">Ocadox was unsure about ${doubts.reduce((n, [, v]) => n + v.length, 0)} line(s) in ${doubts.map(([p]) => esc(p)).join(', ')}. Look at those first.</p>` : ''}<pre class="diff">${lines || 'No changes.'}</pre>
       <div class="acts" style="margin-top:12px"><button class="btn hot" type="button" data-act="merge" data-run="${esc(runId)}">Merge</button><button class="btn quiet" type="button" data-act="discard" data-run="${esc(runId)}">Drop</button></div>`);
   }
   function chatOptions(id, title) {
@@ -532,7 +532,7 @@
     }
   });
 
-  $('fullLink').onclick = () => { try { sessionStorage.setItem('lobe-full', '1'); } catch (_) {} };
+  $('fullLink').onclick = () => { try { sessionStorage.setItem('ocadox-full', '1'); } catch (_) {} };
   $('menuBtn').onclick = () => openDrawer(true);
   $('scrim').onclick = () => openDrawer(false);
   $('newBtn').onclick = () => openThread('');
@@ -547,7 +547,7 @@
   document.querySelectorAll('.modes button').forEach(b => b.onclick = () => {
     S.mode = b.dataset.mode;
     document.querySelectorAll('.modes button').forEach(x => x.setAttribute('aria-checked', String(x === b)));
-    try { localStorage.setItem('lobe-m-mode', S.mode); } catch (_) {}
+    try { localStorage.setItem('ocadox-m-mode', S.mode); } catch (_) {}
     syncSend(); $('msg').focus();
   });
 
@@ -575,17 +575,17 @@
 
   // ---------- start ----------
   try {
-    const m = localStorage.getItem('lobe-m-mode');
+    const m = localStorage.getItem('ocadox-m-mode');
     if (m) document.querySelector(`.modes [data-mode="${m}"]`)?.click();
   } catch (_) {}
-  if (!Lobe.hasToken()) {
-    $('empty').innerHTML = '<p class="hello">Not paired yet</p><p class="hint">On the computer running Lobe, run <b>lobe pair</b> and scan the code, or open the link it shows.</p>';
+  if (!Ocadox.hasToken()) {
+    $('empty').innerHTML = '<p class="hello">Not paired yet</p><p class="hint">On the computer running Ocadox, run <b>ocadox pair</b> and scan the code, or open the link it shows.</p>';
   }
-  Lobe.on(onEvent);
-  Lobe.connect(ok => {
+  Ocadox.on(onEvent);
+  Ocadox.connect(ok => {
     $('conn').textContent = ok ? 'Connected' : 'Reconnecting…';
     if (ok) { loadState(); refresh(); }
   });
-  Lobe.call('commands').then(c => { S.commands = c || []; }).catch(() => {});
+  Ocadox.call('commands').then(c => { S.commands = c || []; }).catch(() => {});
   openThread(location.hash.slice(1));
 })();

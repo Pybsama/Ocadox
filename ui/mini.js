@@ -1,5 +1,5 @@
 // The corner chat: a bubble in the corner of the screen that opens into a
-// small chat with Lobe. Ask questions about the project, or have it do
+// small chat with Ocadox. Ask questions about the project, or have it do
 // something (it works quietly in its own copy and shows what changed).
 // Follow-ups continue the last job until you merge or drop it.
 (function () {
@@ -32,7 +32,7 @@
 
   async function setOpen(open) {
     S.open = open;
-    if (Lobe.isDesktop) await Lobe.miniOpen(open).catch(() => {});
+    if (Ocadox.isDesktop) await Ocadox.miniOpen(open).catch(() => {});
     $('bubble').hidden = open;
     $('panel').hidden = !open;
     if (open) {
@@ -57,13 +57,13 @@
     working(true);
     try {
       const r = followable() && m === 'build'
-        ? await Lobe.call('followUp', S.last.id, text)
-        : await Lobe.call('startRun', text, { mode: m, quiet: true });
+        ? await Ocadox.call('followUp', S.last.id, text)
+        : await Ocadox.call('startRun', text, { mode: m, quiet: true });
       S.busy = { id: r.runId, mode: m };
       S.last = { id: r.runId, mode: m, state: 'running' };
     } catch (e) {
       working(false);
-      say('lobe fail', esc(e.message));
+      say('ocadox fail', esc(e.message));
     }
   }
 
@@ -75,19 +75,19 @@
     working(false);
     if (!S.open) $('badge').hidden = false;
     if (m === 'ask') {
-      if (e.state !== 'done') say('lobe fail', esc(e.error || 'Lobe couldn’t answer that. Open Lobe to see why.'));
+      if (e.state !== 'done') say('ocadox fail', esc(e.error || 'Ocadox couldn’t answer that. Open Ocadox to see why.'));
       return;
     }
     if (e.state !== 'done') {
-      say('lobe fail', `Didn’t finish.${e.error ? ' ' + esc(e.error) : ''}`);
+      say('ocadox fail', `Didn’t finish.${e.error ? ' ' + esc(e.error) : ''}`);
       return;
     }
     if (!e.files) {
-      say('lobe', 'Done. Nothing in the project changed.');
+      say('ocadox', 'Done. Nothing in the project changed.');
       return;
     }
     const checks = e.checked ? ' Checks passed.' : ' No checks were run.';
-    const li = say('lobe', `Done: changed ${e.files} file${e.files === 1 ? '' : 's'} (+${e.added} −${e.removed}).${checks} Send another message to keep going, or:
+    const li = say('ocadox', `Done: changed ${e.files} file${e.files === 1 ? '' : 's'} (+${e.added} −${e.removed}).${checks} Send another message to keep going, or:
 <div class="acts"><button type="button" data-act="merge">Merge</button><button type="button" data-act="discard">Drop it</button><button type="button" data-act="look">See the changes</button></div>`);
     li.dataset.run = e.runId;
   }
@@ -106,7 +106,7 @@
         }
         break;
       case 'answer':
-        if (S.busy && e.runId === S.busy.id) say('lobe', rich(e.text));
+        if (S.busy && e.runId === S.busy.id) say('ocadox', rich(e.text));
         break;
       case 'quiet-done':
         finished(e);
@@ -122,17 +122,17 @@
     if (!b) return;
     const id = b.closest('[data-run]').dataset.run;
     const acts = b.parentElement;
-    if (b.dataset.act === 'look') { Lobe.showMain(); return; }
+    if (b.dataset.act === 'look') { Ocadox.showMain(); return; }
     try {
       if (b.dataset.act === 'merge') {
-        const r = await Lobe.call('merge', id);
+        const r = await Ocadox.call('merge', id);
         acts.outerHTML = r.ok ? '<div class="brain">Merged into your project.</div>' : `<div class="fail">${esc(r.message)}</div>`;
       } else {
-        await Lobe.call('discard', id);
+        await Ocadox.call('discard', id);
         acts.outerHTML = '<div class="brain">Dropped.</div>';
       }
     } catch (e) {
-      say('lobe fail', esc(e.message));
+      say('ocadox fail', esc(e.message));
     }
   });
 
@@ -148,11 +148,11 @@
   });
   for (const r of document.querySelectorAll('input[name="mode"]')) {
     r.addEventListener('change', () => {
-      $('text').placeholder = mode() === 'ask' ? 'Ask about this project' : (followable() ? 'Keep going on the last job' : 'What should Lobe do? (@ada for a worker)');
+      $('text').placeholder = mode() === 'ask' ? 'Ask about this project' : (followable() ? 'Keep going on the last job' : 'What should Ocadox do? (@ada for a worker)');
     });
   }
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && S.open) setOpen(false); });
-  // Drag the bubble anywhere: a press that moves a few pixels drags it (Lobe
+  // Drag the bubble anywhere: a press that moves a few pixels drags it (Ocadox
   // remembers where); a press that doesn't opens the chat.
   const D = { x: 0, y: 0, down: false, at: 0 };
   $('bubble').addEventListener('pointerdown', ev => {
@@ -162,7 +162,7 @@
   $('bubble').addEventListener('pointermove', ev => {
     if (!D.down || Math.hypot(ev.screenX - D.x, ev.screenY - D.y) < 4) return;
     D.down = false; D.at = Date.now();
-    if (Lobe.isDesktop) Lobe.miniDrag().catch(() => {});
+    if (Ocadox.isDesktop) Ocadox.miniDrag().catch(() => {});
   });
   window.addEventListener('pointerup', () => { D.down = false; });
   $('bubble').addEventListener('click', ev => {
@@ -171,14 +171,14 @@
     if (Date.now() - D.at < 300) { ev.preventDefault(); return; }
     setOpen(true);
   });
-  if (Lobe.isDesktop && Lobe.onMiniShrink) Lobe.onMiniShrink(() => { S.open = false; $('bubble').hidden = false; $('panel').hidden = true; });
+  if (Ocadox.isDesktop && Ocadox.onMiniShrink) Ocadox.onMiniShrink(() => { S.open = false; $('bubble').hidden = false; $('panel').hidden = true; });
   $('close').addEventListener('click', () => setOpen(false));
-  $('openMain').addEventListener('click', () => Lobe.showMain());
+  $('openMain').addEventListener('click', () => Ocadox.showMain());
 
-  say('empty', 'Ask about this project, or switch to Do and tell Lobe what to change. It runs on your own models.');
-  Lobe.on(onEvent);
-  Lobe.connect(() => {});
-  Lobe.call('state').then(st => {
+  say('empty', 'Ask about this project, or switch to Do and tell Ocadox what to change. It runs on your own models.');
+  Ocadox.on(onEvent);
+  Ocadox.connect(() => {});
+  Ocadox.call('state').then(st => {
     const ws = String(st.workspace || '').split(/[\\/]/).filter(Boolean).pop();
     if (ws) $('where').textContent = ws;
   }).catch(() => {});

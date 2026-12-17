@@ -1,5 +1,5 @@
 {
-  "_comment": "A big lineup for one 24 GB card (RTX 3090). Ollama models are on by default; the LM Studio, llama-swap and vLLM entries are examples, turned off until you set them up. Skill scores are starting guesses from public 2026 rankings, not measurements: run LocalBench and `lobe bench import` to replace them with your own numbers.",
+  "_comment": "A big lineup for one 24 GB card (RTX 3090). Ollama models are on by default; the LM Studio, llama-swap and vLLM entries are examples, turned off until you set them up. Skill scores are starting guesses from public 2026 rankings, not measurements: run LocalBench and `ocadox bench import` to replace them with your own numbers.",
 
   "backends": [
     { "id": "ollama", "kind": "ollama", "url": "http://127.0.0.1:11434" },

@@ -1,6 +1,6 @@
 /target/
-/.lobe/
-/lobe.config.json
+/.ocadox/
+/ocadox.config.json
 /src-tauri/gen/
 __pycache__/
 *.pyc

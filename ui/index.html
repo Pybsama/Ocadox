@@ -5,17 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#152048">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="Lobe">
+  <meta name="apple-mobile-web-app-title" content="Ocadox">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <title>Lobe</title>
+  <title>Ocadox</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
   <header class="top">
     <div class="brand">
-      <span class="wordmark">lobe</span>
+      <span class="wordmark">ocadox</span>
       <span class="workspace" id="workspace" title="Project folder"></span>
       <span class="offline-badge" id="offlineBadge" hidden>Offline</span>
       <span class="demo-tag" id="demoTag" hidden>Demo: simulated GPU and models</span>
@@ -80,7 +80,7 @@
           </div>
           <p class="hint" id="prLink" hidden></p>
           <form class="teach" id="teachForm">
-            <label for="teachText">Teach Lobe something for next time</label>
+            <label for="teachText">Teach Ocadox something for next time</label>
             <div class="imp-row">
               <input type="text" id="teachText" placeholder="e.g. Tests go in tests/, not next to the code">
               <button class="btn" type="submit">Remember</button>
@@ -137,10 +137,10 @@
       </div>
     </section>
 
-    <section class="col col-lobes" aria-labelledby="lobesHeading">
+    <section class="col col-lobes" aria-labelledby="ocadoxsHeading">
       <div class="lobes-head">
-        <h2 id="lobesHeading" class="col-title">Lobes</h2>
-        <span class="hint" id="lobesCount"></span>
+        <h2 id="ocadoxsHeading" class="col-title">Lobes</h2>
+        <span class="hint" id="ocadoxsCount"></span>
         <button class="btn btn-quiet btn-small" id="recheckBtn" type="button">Check again</button>
       </div>
       <div class="routing" role="radiogroup" aria-label="How steps are routed">
@@ -163,11 +163,11 @@
     </div>
     <section class="imp offline-box">
       <h3 class="sub-title">Machines</h3>
-      <p class="hint">Lend Lobe the GPU in another computer, or one you rent: run <code>lobe node</code> there, then add it here with the address and token it prints. Its Ollama models become lobes with their own VRAM budget.</p>
+      <p class="hint">Lend Ocadox the GPU in another computer, or one you rent: run <code>ocadox node</code> there, then add it here with the address and token it prints. Its Ollama models become lobes with their own VRAM budget.</p>
       <ul class="machine-list" id="machineList"></ul>
       <details class="vps-box" id="vpsBox">
         <summary>Set up a VPS or rented GPU</summary>
-        <p class="hint">Lobe logs in to your server over SSH and sets it up: the GPU driver, Tailscale, Ollama (ollama37 on a Tesla K80) and models, then adds it here. Your models are only ever reached over your own Tailscale, never the server's public address, so this computer needs Tailscale too.</p>
+        <p class="hint">Ocadox logs in to your server over SSH and sets it up: the GPU driver, Tailscale, Ollama (ollama37 on a Tesla K80) and models, then adds it here. Your models are only ever reached over your own Tailscale, never the server's public address, so this computer needs Tailscale too.</p>
         <ul class="vps-list" id="vpsList"></ul>
         <form id="vpsForm" class="vps-form">
           <label class="field"><span>Server</span><input type="text" id="vpsHost" placeholder="root@203.0.113.5" required autocomplete="off"></label>
@@ -176,7 +176,7 @@
           <button class="btn" type="submit">Add and check the login</button>
         </form>
         <div class="vps-key" id="vpsKey" hidden>
-          <p class="hint">If the login fails, add Lobe's key to the server: paste it into your VPS panel's SSH keys page, or into <code>~/.ssh/authorized_keys</code> there.</p>
+          <p class="hint">If the login fails, add Ocadox's key to the server: paste it into your VPS panel's SSH keys page, or into <code>~/.ssh/authorized_keys</code> there.</p>
           <pre class="cmd"><code id="vpsKeyText"></code></pre>
           <button class="btn btn-quiet" type="button" id="vpsKeyCopy">Copy the key</button>
         </div>
@@ -190,7 +190,7 @@
             <label class="check"><input type="checkbox" id="vsOllama" checked> Models with Ollama (ollama37 on a K80)</label>
             <label class="check"><input type="checkbox" id="vsLlama"> llama.cpp too (built for the K80 there), with llama-swap</label>
             <label class="check"><input type="checkbox" id="vsVllm"> vLLM (newer GPUs only)</label>
-            <label class="check"><input type="checkbox" id="vsServer"> Lobe all the time, so it keeps working with this computer off</label>
+            <label class="check"><input type="checkbox" id="vsServer"> Ocadox all the time, so it keeps working with this computer off</label>
             <label class="field" id="vsRepoField" hidden><span>Project to put there (optional git URL; or push one later)</span><input type="url" id="vsRepo" placeholder="https://github.com/you/project"></label>
           </fieldset>
           <details>
@@ -219,25 +219,25 @@
       <button class="btn" id="phoneBtn" type="button">Turn on phone access</button>
       <div id="phoneOut" hidden>
         <div class="qr" id="phoneQr"></div>
-        <p class="hint">Scan it with the Lobe app for Android, or your camera. Or open <code id="phoneUrl"></code></p>
+        <p class="hint">Scan it with the Ocadox app for Android, or your camera. Or open <code id="phoneUrl"></code></p>
         <p class="hint" id="phoneAway"></p>
-        <p class="hint">Anyone with this link can drive Lobe, so keep it private.</p>
+        <p class="hint">Anyone with this link can drive Ocadox, so keep it private.</p>
       </div>
     </section>
     <section class="imp" id="cornerBox" hidden>
       <h3 class="sub-title">Corner chat</h3>
-      <p class="hint">A small Lobe bubble in the bottom-right corner of your screen, over other windows. Click it to ask about the project or have Lobe do something, without opening this window. While it's on, closing this window hides it instead of quitting; quit from Lobe's tray icon.</p>
+      <p class="hint">A small Ocadox bubble in the bottom-right corner of your screen, over other windows. Click it to ask about the project or have Ocadox do something, without opening this window. While it's on, closing this window hides it instead of quitting; quit from Ocadox's tray icon.</p>
       <label class="check"><input type="checkbox" id="cornerOn"> Show the corner chat</label>
     </section>
     <section class="imp" id="termBox" hidden>
       <h3 class="sub-title">Terminal app</h3>
-      <p class="hint">Lobe also runs full-screen in a terminal (<code>lobe chat</code>), with the brain panel, the governor and OpenCode's keys. Open it here on this project, or put a shortcut on your desktop that opens it on this project. It needs the lobe command installed.</p>
+      <p class="hint">Ocadox also runs full-screen in a terminal (<code>ocadox chat</code>), with the brain panel, the governor and OpenCode's keys. Open it here on this project, or put a shortcut on your desktop that opens it on this project. It needs the ocadox command installed.</p>
       <button class="btn" type="button" id="termOpen">Open in a terminal</button> <button class="btn" type="button" id="termShortcut">Add a desktop shortcut</button>
       <p class="hint" id="termNote" aria-live="polite"></p>
     </section>
     <section class="imp">
       <h3 class="sub-title">Keep models loaded</h3>
-      <p class="hint">Switching models takes seconds each time. Keep a set that fits in your GPU together and Lobe loads them once and never swaps them. The brain then uses a loaded model unless another is clearly better. Images, video and audio still borrow the GPU, and the models come back afterwards.</p>
+      <p class="hint">Switching models takes seconds each time. Keep a set that fits in your GPU together and Ocadox loads them once and never swaps them. The brain then uses a loaded model unless another is clearly better. Images, video and audio still borrow the GPU, and the models come back afterwards.</p>
       <p id="keepNow"></p>
       <ul class="agent-list" id="keepPlan"></ul>
       <button class="btn" id="keepOn" type="button">Keep these loaded</button> <button class="btn" id="keepOff" type="button">Stop keeping models loaded</button>
@@ -245,7 +245,7 @@
     <section class="imp offline-box">
       <h3 class="sub-title">Offline mode</h3>
       <label class="check"><input type="checkbox" id="offlineOn"> Keep everything inside my network</label>
-      <p class="hint">Lobe only ever uses models on your own machines, with this on or off. Offline mode also turns GitHub off and runs agent commands without network where the sandbox can enforce it. Below is every place Lobe connected to this session.</p>
+      <p class="hint">Ocadox only ever uses models on your own machines, with this on or off. Offline mode also turns GitHub off and runs agent commands without network where the sandbox can enforce it. Below is every place Ocadox connected to this session.</p>
       <div id="netReport"></div>
     </section>
     <form id="limitsForm">
@@ -258,7 +258,7 @@
         <span>GPU power cap <output id="oPower"></output></span>
         <input type="range" name="gpu_power_limit_w" min="0" max="450" step="10">
         <small>0 means no cap. <span id="capHow">Setting it needs an administrator (Windows) or root (Linux), once. On a Mac, a cap turns on Low Power Mode.</span></small>
-        <button class="btn btn-quiet cap-allow" id="capAllow" type="button" hidden>Allow Lobe to set it</button>
+        <button class="btn btn-quiet cap-allow" id="capAllow" type="button" hidden>Allow Ocadox to set it</button>
       </label>
       <label class="field">
         <span>Pause above <output id="oTemp"></output></span>
@@ -383,14 +383,14 @@
         <button class="btn btn-quiet" id="shareBtn" type="button">Export results</button>
         <button class="btn btn-quiet" id="sendBtn" type="button">Send to shared board</button>
       </div>
-      <p class="hint" id="shareOut">Exports a CSV LocalBench can import and a submission with model names, scores and your GPU. Never your task text or code. Sending needs leaderboard_url in lobe.config.json.</p>
+      <p class="hint" id="shareOut">Exports a CSV LocalBench can import and a submission with model names, scores and your GPU. Never your task text or code. Sending needs leaderboard_url in ocadox.config.json.</p>
     </section>
 
     <section class="imp" id="cmpSection" hidden>
       <h3 class="sub-title">Head to head</h3>
       <p class="hint" id="cmpWhen"></p>
       <div id="cmpTable"></div>
-      <p class="hint">Run it again with <code>lobe compare --with=aider,opencode</code>.</p>
+      <p class="hint">Run it again with <code>ocadox compare --with=aider,opencode</code>.</p>
     </section>
 
     <section class="imp">
@@ -423,7 +423,7 @@
 
     <section class="imp">
       <h3 class="sub-title">Images and video</h3>
-      <p class="hint">Agents can make images and short videos during tasks (sprites, textures, icons, marketing art, trailers) and look at images and videos you give them. Everything runs on this computer: Lobe downloads the models once. <b>Fast</b> is for assets while agents work; <b>quality</b> is slower and better, for marketing. All of these models allow commercial use.</p>
+      <p class="hint">Agents can make images and short videos during tasks (sprites, textures, icons, marketing art, trailers) and look at images and videos you give them. Everything runs on this computer: Ocadox downloads the models once. <b>Fast</b> is for assets while agents work; <b>quality</b> is slower and better, for marketing. All of these models allow commercial use.</p>
       <ul class="agent-list" id="mediaList"></ul>
       <div class="media-q">
         <label>Agents make images with <select id="mediaImageQ"><option value="fast">Fast</option><option value="quality">Quality</option></select></label>
@@ -431,18 +431,18 @@
       </div>
       <p class="hint" id="mediaProgress" aria-live="polite"></p>
       <h4>Your own art engine (no AI)</h4>
-      <p class="hint">Point Lobe at your copy of Kenneth York’s Art and agents can paint with it: key art, thumbnails, game screenshots repainted in your style, and process videos of a painting being made. It runs on this computer in a hidden browser; nothing goes to your server.</p>
+      <p class="hint">Point Ocadox at your copy of Kenneth York’s Art and agents can paint with it: key art, thumbnails, game screenshots repainted in your style, and process videos of a painting being made. It runs on this computer in a hidden browser; nothing goes to your server.</p>
       <form id="artForm" class="media-q"><label>index.php or its folder <input id="artApp" size="40" placeholder="D:\Documents\KennethYorkArt" spellcheck="false"></label><button class="btn">Save</button></form>
       <p class="hint" id="artStat"></p>
       <h4>Voices, music and sound effects</h4>
-      <p class="hint">Agents can speak lines in a voice you describe or copy from a short clip (Qwen3-TTS), make music and songs with lyrics (ACE-Step 1.5), make game sound effects instantly, and put music or a voice-over on a video. Lobe picks the engine for each job and learns which work. Everything runs on this computer, and all of it allows commercial use.</p>
+      <p class="hint">Agents can speak lines in a voice you describe or copy from a short clip (Qwen3-TTS), make music and songs with lyrics (ACE-Step 1.5), make game sound effects instantly, and put music or a voice-over on a video. Ocadox picks the engine for each job and learns which work. Everything runs on this computer, and all of it allows commercial use.</p>
       <ul class="agent-list" id="audioList"></ul>
       <form id="musicForm" class="media-q"><label>Already run ACE-Step? Its address <input id="musicUrl" size="30" placeholder="http://127.0.0.1:8001" spellcheck="false"></label><button class="btn">Save</button></form>
     </section>
 
     <section class="imp">
       <h3 class="sub-title">Skills</h3>
-      <p class="hint">Know-how agents load when a task matches: how to debug, write tests, build UI, and anything you add, like how your project does releases. Agents see each skill's one-line "when to use it" and load the rest only when they need it. A skill is a folder with a <code>SKILL.md</code> in <code>.lobe/skills/</code>; OpenCode and Claude skill folders work too.</p>
+      <p class="hint">Know-how agents load when a task matches: how to debug, write tests, build UI, and anything you add, like how your project does releases. Agents see each skill's one-line "when to use it" and load the rest only when they need it. A skill is a folder with a <code>SKILL.md</code> in <code>.ocadox/skills/</code>; OpenCode and Claude skill folders work too.</p>
       <ul class="agent-list" id="skillList"></ul>
       <details class="agent-new">
         <summary>New skill</summary>
@@ -458,7 +458,7 @@
 
     <section class="imp">
       <h3 class="sub-title">Agents</h3>
-      <p class="hint">Your own agents, each with its own instructions, model and tools. Start a task with <code>@name</code> or pick one by the task box; agents marked as helpers can also be called by other agents. Files live in <code>.lobe/agents/</code>, and OpenCode agent files work too.</p>
+      <p class="hint">Your own agents, each with its own instructions, model and tools. Start a task with <code>@name</code> or pick one by the task box; agents marked as helpers can also be called by other agents. Files live in <code>.ocadox/agents/</code>, and OpenCode agent files work too.</p>
       <ul class="agent-list" id="agentList"></ul>
       <details class="agent-new">
         <summary>New agent</summary>
@@ -478,13 +478,13 @@
 
     <section class="imp">
       <h3 class="sub-title">Connections</h3>
-      <p class="hint">Connect apps you use. Each runs on this computer and talks to the app directly; your models stay local. To keep your models' context small, a connection's tools are offered only when a task is about it (or you write #github, #browser…), and only the ones that fit. Tokens are kept in your user folder, not in lobe.config.json.</p>
+      <p class="hint">Connect apps you use. Each runs on this computer and talks to the app directly; your models stay local. To keep your models' context small, a connection's tools are offered only when a task is about it (or you write #github, #browser…), and only the ones that fit. Tokens are kept in your user folder, not in ocadox.config.json.</p>
       <ul class="agent-list" id="connList"></ul>
       <h4>Any MCP server</h4>
       <form id="regForm" class="media-q"><label>Search the MCP Registry <input id="regQ" size="24" placeholder="slack, linear, postgres…" spellcheck="false"></label><button class="btn">Search</button></form>
       <ul class="agent-list" id="regList" aria-live="polite"></ul>
       <form id="urlForm" class="media-q"><label>Hosted server <input name="name" size="10" placeholder="name" required spellcheck="false"></label><input name="url" size="26" placeholder="https://…/mcp" required spellcheck="false"><input name="token" size="16" type="password" placeholder="token, or leave empty to sign in" autocomplete="off"><button class="btn">Connect</button></form>
-      <p class="hint">Hosted servers run online, so that app's data goes to the service; your models stay local, and offline mode turns them off. With no token, Lobe opens your browser to sign in to the service and keeps the sign-in in your user folder.</p>
+      <p class="hint">Hosted servers run online, so that app's data goes to the service; your models stay local, and offline mode turns them off. With no token, Ocadox opens your browser to sign in to the service and keeps the sign-in in your user folder.</p>
       <p class="hint" id="oauthNote" aria-live="polite"></p>
 
     <section class="imp">
@@ -497,7 +497,7 @@
         <button class="btn">Hire worker</button>
       </form>
       <h4>Message your workers</h4>
-      <p class="hint">Give workers jobs from your phone with a Telegram bot of your own, and get a message when each job is done. Make a bot: in Telegram, message @BotFather, send /newbot, and paste the token it gives you here. Only your messages go through Telegram; your code and models stay on this computer. Lobe answers while it's open.</p>
+      <p class="hint">Give workers jobs from your phone with a Telegram bot of your own, and get a message when each job is done. Make a bot: in Telegram, message @BotFather, send /newbot, and paste the token it gives you here. Only your messages go through Telegram; your code and models stay on this computer. Ocadox answers while it's open.</p>
       <form id="msgForm" class="media-q"><label>Bot token <input id="msgToken" size="30" placeholder="123456:ABC-DEF…" spellcheck="false" autocomplete="off"></label><button class="btn">Save token</button> <button class="btn" type="button" id="msgPair">Pair my phone</button></form>
       <p class="hint" id="msgStat" aria-live="polite"></p>
     </section>
@@ -516,7 +516,7 @@
       <p class="hint" id="packOut"></p>
       <div class="imp-row">
         <label class="btn" for="packFile">Import a pack</label>
-        <input type="file" id="packFile" accept=".lobepack" class="visually-hidden">
+        <input type="file" id="packFile" accept=".ocadoxpack,.lobepack" class="visually-hidden">
       </div>
       <div id="packPreview"></div>
     </section>
@@ -539,7 +539,7 @@
 
   <dialog class="setup" id="setup" aria-labelledby="setupTitle">
     <div class="picker-head">
-      <h2 class="col-title" id="setupTitle">Set up Lobe on this computer</h2>
+      <h2 class="col-title" id="setupTitle">Set up Ocadox on this computer</h2>
       <button class="btn btn-quiet" id="setupClose" type="button">Later</button>
     </div>
     <section class="setup-part">
@@ -550,8 +550,8 @@
     </section>
     <section class="setup-part" id="setupPowerPart" hidden>
       <h3 class="sub-title">GPU power cap</h3>
-      <p class="hint">The governor can cap your GPU's power, so long runs stay cooler and quieter. Setting it needs an administrator (Windows) or root (Linux). Allow it once and Lobe sets it from then on, without asking again.</p>
-      <button class="btn" id="setupCapAllow" type="button">Allow Lobe to set the power cap</button>
+      <p class="hint">The governor can cap your GPU's power, so long runs stay cooler and quieter. Setting it needs an administrator (Windows) or root (Linux). Allow it once and Ocadox sets it from then on, without asking again.</p>
+      <button class="btn" id="setupCapAllow" type="button">Allow Ocadox to set the power cap</button>
       <p class="hint" id="setupCapNote" role="status"></p>
     </section>
     <section class="setup-part" id="setupModelsPart" hidden>
@@ -568,7 +568,7 @@
     <section class="setup-part" id="setupCheckPart" hidden>
       <h3 class="sub-title">Checking each model</h3>
       <div id="setupCheck"></div>
-      <button class="btn btn-hot" id="setupTry" type="button" hidden>Ask Lobe about this project</button>
+      <button class="btn btn-hot" id="setupTry" type="button" hidden>Ask Ocadox about this project</button>
     </section>
   </dialog>
 
@@ -641,7 +641,7 @@
       <label for="termWhere" class="visually-hidden">Run commands in</label>
       <select id="termWhere"><option value="">In your project</option></select>
       <button class="btn btn-quiet" id="termNewShell" type="button" title="A real terminal (your shell) in the chosen folder">New terminal</button>
-      <button class="btn btn-quiet" id="termNewChat" type="button" title="The full-screen Lobe chat, in a tab here">lobe chat</button>
+      <button class="btn btn-quiet" id="termNewChat" type="button" title="The full-screen Ocadox chat, in a tab here">ocadox chat</button>
       <span class="term-status" id="termStatus" aria-live="polite"></span>
       <button class="btn btn-quiet" id="viewBtn" type="button" title="The CLI fills the window, with your chats and tasks down the side">Terminal view</button>
       <button class="btn btn-quiet" id="termClear" type="button">Clear</button>

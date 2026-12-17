@@ -1,5 +1,5 @@
 name: How a model did
-description: A model that worked well or badly in Lobe. These shape the presets and the setup wizard.
+description: A model that worked well or badly in Ocadox. These shape the presets and the setup wizard.
 labels: [models]
 body:
   - type: input
@@ -15,5 +15,5 @@ body:
     attributes: { label: Kind of work, options: [code, reason, plan, vision, fast] }
   - type: textarea
     id: how
-    attributes: { label: How it went, description: "Leaderboard score if you ran `lobe bench mine`, tool-call problems, speed, context size that fit." }
+    attributes: { label: How it went, description: "Leaderboard score if you ran `ocadox bench mine`, tool-call problems, speed, context size that fit." }
     validations: { required: true }

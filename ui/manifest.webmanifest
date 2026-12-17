@@ -1,6 +1,6 @@
 {
-  "name": "Lobe",
-  "short_name": "Lobe",
+  "name": "Ocadox",
+  "short_name": "Ocadox",
   "description": "Local-model agents on your own GPU",
   "start_url": "/",
   "display": "standalone",

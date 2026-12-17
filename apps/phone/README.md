@@ -1,19 +1,19 @@
-# The Lobe phone app (Android)
+# The Ocadox phone app (Android)
 
-Lobe runs on your PC, with your models. This app pairs with it and shows it on your phone:
+Ocadox runs on your PC, with your models. This app pairs with it and shows it on your phone:
 
-- **Pair by scanning** the code under Limits > Phone access (or the one `lobe serve --lan` prints), or paste its link.
+- **Pair by scanning** the code under Limits > Phone access (or the one `ocadox serve --lan` prints), or paste its link.
 - **At home and away.** It tries your home network first, then your PC's Tailscale address if it has one (install Tailscale on both and sign in).
 - **Notifications** when a task finishes, stops with an error, waits for you, or wants to run a command.
-- It only connects to addresses on your own network or Tailscale, and only Lobe's page from those addresses can send notifications. Nothing goes through a cloud service.
+- It only connects to addresses on your own network or Tailscale, and only Ocadox's page from those addresses can send notifications. Nothing goes through a cloud service.
 
 Press back to return to your list of PCs. The app remembers them; with just one, it goes straight to it when it starts.
 
-Notifications come while the app is open or recently used. Android pauses apps in the background after a while; for messages any time, use Telegram (`lobe message pair`).
+Notifications come while the app is open or recently used. Android pauses apps in the background after a while; for messages any time, use Telegram (`ocadox message pair`).
 
 ## Install
 
-Download `lobe-phone.apk` from the [nightly build](https://github.com/kennethyork/Lobe/releases/tag/nightly) on your phone, open it, and allow your browser to install apps when Android asks.
+Download `ocadox-phone.apk` from the [nightly build](https://github.com/kennethyork/Ocadox/releases/tag/nightly) on your phone, open it, and allow your browser to install apps when Android asks.
 
 ## Build it yourself
 

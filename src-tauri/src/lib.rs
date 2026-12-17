@@ -1,31 +1,31 @@
-//! Lobe desktop app.
+//! Ocadox desktop app.
 //!
 //! The window shows the same vanilla HTML/CSS/JS interface as browser mode.
-//! JavaScript calls `lobe_call(method, args)`, which goes straight to
+//! JavaScript calls `ocadox_call(method, args)`, which goes straight to
 //! `Engine::call`; engine events are batched every 50 ms and sent to the
-//! window as `lobe-event`.
+//! window as `ocadox-event`.
 //!
-//!   lobe-app                         uses ./lobe.config.json or ~/.config/lobe/config.json
-//!   lobe-app --demo                  simulated GPU and scripted models
-//!   lobe-app --workspace=PATH --config=FILE
+//!   ocadox-app                         uses ./ocadox.config.json or ~/.config/ocadox/config.json
+//!   ocadox-app --demo                  simulated GPU and scripted models
+//!   ocadox-app --workspace=PATH --config=FILE
 //!
-//! The corner chat: a small Lobe bubble that stays over other windows, in
-//! the bottom-right corner until you drag it somewhere else (Lobe remembers
+//! The corner chat: a small Ocadox bubble that stays over other windows, in
+//! the bottom-right corner until you drag it somewhere else (Ocadox remembers
 //! where, per computer). Click it to ask or give a task without
-//! opening the app; "Open Lobe" brings the full window back. While it's on,
+//! opening the app; "Open Ocadox" brings the full window back. While it's on,
 //! closing the window hides it instead of quitting (quit from the tray icon).
 //!
 //! Updates: release builds that were signed for the updater check GitHub
 //! Releases at start and offer the new version in the header. Builds without
 //! an updater key (your own `cargo build`) skip this.
 
-use lobe_core::{engine::API, Config, Engine};
+use ocadox_core::{engine::API, Config, Engine};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
-struct Lobe(Arc<Engine>);
+struct Ocadox(Arc<Engine>);
 
 /// Whether this build was made with an updater key, so updates can be checked.
 fn updates_enabled(app: &tauri::AppHandle) -> bool {
@@ -37,7 +37,7 @@ async fn check_for_update(app: tauri::AppHandle) {
     let Ok(updater) = app.updater() else { return };
     if let Ok(Some(u)) = updater.check().await {
         let notes: String = u.body.clone().unwrap_or_default().chars().take(400).collect();
-        let _ = app.emit("lobe-event", vec![serde_json::json!({"type": "app-update", "version": u.version, "current": u.current_version, "notes": notes})]);
+        let _ = app.emit("ocadox-event", vec![serde_json::json!({"type": "app-update", "version": u.version, "current": u.current_version, "notes": notes})]);
     }
 }
 
@@ -52,7 +52,7 @@ async fn app_update_install(app: tauri::AppHandle) -> Result<(), String> {
     app.restart();
 }
 
-/// Open Lobe on another folder (a copy of the project): start a new window of
+/// Open Ocadox on another folder (a copy of the project): start a new window of
 /// the app there, with that folder's config if it has one, and close this one.
 #[tauri::command]
 fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
@@ -63,17 +63,18 @@ fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
     }
     let mut cmd = std::process::Command::new(exe);
     cmd.arg(format!("--workspace={path}"));
-    let cfg = dir.join("lobe.config.json");
+    ocadox_core::oldname::move_project(dir);
+    let cfg = dir.join("ocadox.config.json");
     if cfg.is_file() {
         cmd.arg(format!("--config={}", cfg.display()));
     }
-    cmd.spawn().map_err(|e| format!("Couldn't open Lobe there: {e}"))?;
+    cmd.spawn().map_err(|e| format!("Couldn't open Ocadox there: {e}"))?;
     app.exit(0);
     Ok(())
 }
 
 #[tauri::command]
-async fn lobe_call(state: State<'_, Lobe>, method: String, args: Vec<Value>) -> Result<Value, String> {
+async fn ocadox_call(state: State<'_, Ocadox>, method: String, args: Vec<Value>) -> Result<Value, String> {
     if !API.contains(&method.as_str()) {
         return Err(format!("Unknown method {method}"));
     }
@@ -254,7 +255,7 @@ fn make_mini(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         return Ok(w);
     }
     let w = WebviewWindowBuilder::new(app, "mini", WebviewUrl::App("mini.html".into()))
-        .title("Lobe chat")
+        .title("Ocadox chat")
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -296,22 +297,22 @@ fn mini_open(app: tauri::AppHandle, open: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Open the terminal app (`lobe chat`) on the open project in a new terminal window.
+/// Open the terminal app (`ocadox chat`) on the open project in a new terminal window.
 #[tauri::command]
-fn open_terminal(state: State<'_, Lobe>) -> Result<(), String> {
+fn open_terminal(state: State<'_, Ocadox>) -> Result<(), String> {
     let ws = state.0.cfg.read().unwrap().workspace.clone();
-    lobe_core::launch::open_terminal(std::path::Path::new(&ws)).map_err(|e| e.to_string())
+    ocadox_core::launch::open_terminal(std::path::Path::new(&ws)).map_err(|e| e.to_string())
 }
 
 /// A desktop shortcut that opens the terminal app on the open project.
 #[tauri::command]
-fn terminal_shortcut(state: State<'_, Lobe>) -> Result<String, String> {
+fn terminal_shortcut(state: State<'_, Ocadox>) -> Result<String, String> {
     let ws = std::path::PathBuf::from(state.0.cfg.read().unwrap().workspace.clone());
-    let name = format!("Lobe - {}", ws.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into()));
-    lobe_core::launch::make_shortcut(&ws, &name, None).map(|p| p.display().to_string()).map_err(|e| e.to_string())
+    let name = format!("Ocadox - {}", ws.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into()));
+    ocadox_core::launch::make_shortcut(&ws, &name, None).map(|p| p.display().to_string()).map_err(|e| e.to_string())
 }
 
-/// Bring the full Lobe window back (from the corner chat).
+/// Bring the full Ocadox window back (from the corner chat).
 #[tauri::command]
 fn show_main(app: tauri::AppHandle) {
     show_main_window(&app);
@@ -319,7 +320,7 @@ fn show_main(app: tauri::AppHandle) {
 
 /// Turn the corner chat on or off, and remember it.
 #[tauri::command]
-fn set_corner_chat(app: tauri::AppHandle, state: State<'_, Lobe>, on: bool) -> Result<(), String> {
+fn set_corner_chat(app: tauri::AppHandle, state: State<'_, Ocadox>, on: bool) -> Result<(), String> {
     state.0.cfg.write().unwrap().corner_chat = on;
     state.0.cfg.read().unwrap().persist(|raw| raw["corner_chat"] = serde_json::json!(on));
     let w = make_mini(&app).map_err(|e| e.to_string())?;
@@ -336,26 +337,26 @@ fn set_corner_chat(app: tauri::AppHandle, state: State<'_, Lobe>, on: bool) -> R
 fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-    let open = MenuItem::with_id(app, "open", "Open Lobe", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Ocadox", true, None::<&str>)?;
     let chat = MenuItem::with_id(app, "chat", "Show or hide the corner chat", true, None::<&str>)?;
-    let corner = MenuItem::with_id(app, "corner", "Put the Lobe circle back in the corner", true, None::<&str>)?;
-    let term = MenuItem::with_id(app, "terminal", "Open Lobe in a terminal", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Lobe", true, None::<&str>)?;
+    let corner = MenuItem::with_id(app, "corner", "Put the Ocadox circle back in the corner", true, None::<&str>)?;
+    let term = MenuItem::with_id(app, "terminal", "Open Ocadox in a terminal", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Ocadox", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &term, &chat, &corner, &quit])?;
-    let mut b = TrayIconBuilder::with_id("lobe").tooltip("Lobe").menu(&menu).show_menu_on_left_click(false);
+    let mut b = TrayIconBuilder::with_id("ocadox").tooltip("Ocadox").menu(&menu).show_menu_on_left_click(false);
     if let Some(icon) = app.default_window_icon() {
         b = b.icon(icon.clone());
     }
     b.on_menu_event(|app, e| match e.id.as_ref() {
         "open" => show_main_window(app),
         "chat" => {
-            let on = !app.state::<Lobe>().0.cfg.read().unwrap().corner_chat;
-            let _ = set_corner_chat(app.clone(), app.state::<Lobe>(), on);
+            let on = !app.state::<Ocadox>().0.cfg.read().unwrap().corner_chat;
+            let _ = set_corner_chat(app.clone(), app.state::<Ocadox>(), on);
         }
         "corner" => mini_to_corner(app),
         "terminal" => {
-            if let Err(e) = open_terminal(app.state::<Lobe>()) {
-                let _ = app.emit("lobe-event", serde_json::json!({"type": "log", "level": "warn", "text": e}));
+            if let Err(e) = open_terminal(app.state::<Ocadox>()) {
+                let _ = app.emit("ocadox-event", serde_json::json!({"type": "log", "level": "warn", "text": e}));
             }
         }
         "quit" => app.exit(0),
@@ -400,7 +401,7 @@ fn load_config(o: &Opts) -> anyhow::Result<Config> {
     }
     match Config::find(o.config.as_deref()) {
         Some(p) => Config::load(&p, o.workspace.as_deref()),
-        // First run: start empty; the setup wizard writes lobe.config.json.
+        // First run: start empty; the setup wizard writes ocadox.config.json.
         None => {
             let ws = o.workspace.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default().to_string_lossy().into_owned());
             Ok(Config::fresh(&ws))
@@ -413,7 +414,7 @@ pub fn run() {
     let cfg = match load_config(&o) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("Lobe couldn't load its config: {e}");
+            eprintln!("Ocadox couldn't load its config: {e}");
             std::process::exit(1);
         }
     };
@@ -435,10 +436,10 @@ pub fn run() {
             let mut rx = engine.bus.subscribe();
             tauri::async_runtime::block_on(async {
                 engine.start();
-                lobe_core::messages::start(engine.clone());
-                // Editors and `lobe mcp` talk to this app instead of starting their own Lobe.
-                if let Err(e) = lobe_core::server::serve_local(engine.clone()).await {
-                    eprintln!("Lobe couldn't open its local port for editors: {e}");
+                ocadox_core::messages::start(engine.clone());
+                // Editors and `ocadox mcp` talk to this app instead of starting their own Ocadox.
+                if let Err(e) = ocadox_core::server::serve_local(engine.clone()).await {
+                    eprintln!("Ocadox couldn't open its local port for editors: {e}");
                 }
             });
             // Forward engine events to the window in small batches. Consecutive
@@ -465,23 +466,23 @@ pub fn run() {
                         },
                         _ = tick.tick() => {
                             if !batch.is_empty() {
-                                let _ = handle.emit("lobe-event", std::mem::take(&mut batch));
+                                let _ = handle.emit("ocadox-event", std::mem::take(&mut batch));
                             }
                         }
                     }
                 }
             });
             let corner = engine.cfg.read().unwrap().corner_chat;
-            app.manage(Lobe(engine));
+            app.manage(Ocadox(engine));
             // The tray icon is how you quit while the window is hidden.
             // On Linux the tray needs libayatana-appindicator; without it the
             // tray library panics, so carry on without a tray instead.
             let h = app.handle().clone();
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tray(&h))) {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => eprintln!("Lobe couldn't add its tray icon: {e}"),
+                Ok(Err(e)) => eprintln!("Ocadox couldn't add its tray icon: {e}"),
                 Err(_) => {
-                    eprintln!("Lobe couldn't add its tray icon (on Linux, install libayatana-appindicator3). Closing the window quits Lobe.");
+                    eprintln!("Ocadox couldn't add its tray icon (on Linux, install libayatana-appindicator3). Closing the window quits Ocadox.");
                     NO_TRAY.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             }
@@ -490,7 +491,7 @@ pub fn run() {
                     Ok(w) => {
                         let _ = w.show();
                     }
-                    Err(e) => eprintln!("Lobe couldn't open the corner chat: {e}"),
+                    Err(e) => eprintln!("Ocadox couldn't open the corner chat: {e}"),
                 }
             }
             Ok(())
@@ -499,7 +500,7 @@ pub fn run() {
         // your workers keep going. Quit from the tray icon.
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-                let corner = w.app_handle().state::<Lobe>().0.cfg.read().unwrap().corner_chat;
+                let corner = w.app_handle().state::<Ocadox>().0.cfg.read().unwrap().corner_chat;
                 // Without a tray there'd be no way to quit, so closing quits.
                 if w.label() == "main" && corner && !NO_TRAY.load(std::sync::atomic::Ordering::SeqCst) {
                     api.prevent_close();
@@ -507,7 +508,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![lobe_call, app_update_install, open_folder, mini_open, mini_drag, show_main, set_corner_chat, open_terminal, terminal_shortcut])
+        .invoke_handler(tauri::generate_handler![ocadox_call, app_update_install, open_folder, mini_open, mini_drag, show_main, set_corner_chat, open_terminal, terminal_shortcut])
         .run(tauri::generate_context!())
-        .expect("error while running Lobe");
+        .expect("error while running Ocadox");
 }

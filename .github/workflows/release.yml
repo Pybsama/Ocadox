@@ -1,13 +1,13 @@
 name: Release
 # Push a tag like v0.3.0 (matching the version in Cargo.toml and
-# src-tauri/tauri.conf.json) to build installers and the `lobe` command for
+# src-tauri/tauri.conf.json) to build installers and the `ocadox` command for
 # Windows, macOS and Linux. They go into a draft release: check it, then
 # press Publish on GitHub.
 #
 # Optional repository settings (Settings > Secrets and variables > Actions):
 #   variable TAURI_UPDATER_PUBKEY, secret TAURI_SIGNING_PRIVATE_KEY
 #     (+ TAURI_SIGNING_PRIVATE_KEY_PASSWORD): lets installed apps update themselves.
-#     Make the pair with: npx @tauri-apps/cli signer generate -w ~/.tauri/lobe.key
+#     Make the pair with: npx @tauri-apps/cli signer generate -w ~/.tauri/ocadox.key
 #   secrets APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
 #     APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID: signed and notarized Mac app.
 #   secrets WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD: signed Windows installer.
@@ -84,11 +84,11 @@ jobs:
         with:
           tauriScript: npx --yes @tauri-apps/cli@^2
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseName: Lobe ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseName: Ocadox ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
           releaseBody: |
-            Download the app for your system below. The `lobe-*` archives are the command-line tool alone.
+            Download the app for your system below. The `ocadox-*` archives are the command-line tool alone.
 
-            One-line install of the `lobe` command:
+            One-line install of the `ocadox` command:
             - macOS and Linux: `curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/install.sh | sh`
             - Windows (PowerShell): `irm https://raw.githubusercontent.com/${{ github.repository }}/main/install.ps1 | iex`
           releaseDraft: true
@@ -111,23 +111,23 @@ jobs:
         with: { targets: "${{ matrix.target }}" }
       - uses: Swatinem/rust-cache@v2
         with: { key: "${{ matrix.target }}" }
-      - name: Build lobe
-        run: cargo build --release -p lobe-cli --target ${{ matrix.target }}
+      - name: Build ocadox
+        run: cargo build --release -p ocadox-cli --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
           mkdir dist
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cp target/${{ matrix.target }}/release/lobe.exe dist/
-            (cd dist && 7z a ../lobe-${{ matrix.target }}.zip lobe.exe >/dev/null)
+            cp target/${{ matrix.target }}/release/ocadox.exe dist/
+            (cd dist && 7z a ../ocadox-${{ matrix.target }}.zip ocadox.exe >/dev/null)
           else
-            cp target/${{ matrix.target }}/release/lobe dist/
-            tar -C dist -czf lobe-${{ matrix.target }}.tar.gz lobe
+            cp target/${{ matrix.target }}/release/ocadox dist/
+            tar -C dist -czf ocadox-${{ matrix.target }}.tar.gz ocadox
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: lobe-${{ matrix.target }}
-          path: lobe-${{ matrix.target }}.*
+          name: ocadox-${{ matrix.target }}
+          path: ocadox-${{ matrix.target }}.*
 
   vscode:
     needs: app
@@ -140,14 +140,14 @@ jobs:
         run: |
           cd editors/vscode
           cp ../../LICENSE .
-          npx --yes @vscode/vsce package --no-dependencies -o lobe-vscode.vsix
+          npx --yes @vscode/vsce package --no-dependencies -o ocadox-vscode.vsix
       - name: Add it to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           tag="${{ github.ref_type == 'tag' && github.ref_name || '' }}"
           if [ -z "$tag" ]; then tag=$(gh release list -R ${{ github.repository }} -L 1 --json tagName -q '.[0].tagName'); fi
-          gh release upload "$tag" editors/vscode/lobe-vscode.vsix --clobber -R ${{ github.repository }}
+          gh release upload "$tag" editors/vscode/ocadox-vscode.vsix --clobber -R ${{ github.repository }}
 
   cli-upload:
     needs: [cli, app]
@@ -156,7 +156,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - name: Checksums
-        run: cd dist && sha256sum lobe-* > SHA256SUMS && cat SHA256SUMS
+        run: cd dist && sha256sum ocadox-* > SHA256SUMS && cat SHA256SUMS
       - name: Add to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -12,9 +12,9 @@ jobs:
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.com
-          cargo test -p lobe-core -p lobe-cli
+          cargo test -p ocadox-core -p ocadox-cli
       - name: Clippy
-        run: cargo clippy -p lobe-core -p lobe-cli --all-targets -- -D warnings
+        run: cargo clippy -p ocadox-core -p ocadox-cli --all-targets -- -D warnings
       - name: Versions match (Cargo, desktop app, VS Code extension)
         run: |
           cargo_v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
@@ -34,9 +34,9 @@ jobs:
       - name: Tauri system libraries
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev xvfb
       - name: Build desktop app
-        run: cargo build -p lobe-app
+        run: cargo build -p ocadox-app
       - name: Open the app and run a task in it (demo models)
-        run: xvfb-run -a python3 scripts/app-smoke.py target/debug/lobe-app
+        run: xvfb-run -a python3 scripts/app-smoke.py target/debug/ocadox-app
       - name: The phone app still builds (the APK itself is built nightly)
         run: cargo clippy --manifest-path apps/phone/src-tauri/Cargo.toml -- -D warnings
 
@@ -48,9 +48,9 @@ jobs:
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
       - name: Build CLI and desktop app
-        run: cargo build -p lobe-cli -p lobe-app
+        run: cargo build -p ocadox-cli -p ocadox-app
       - name: Clippy (warnings that only show up on this system)
-        run: cargo clippy -p lobe-core -p lobe-cli -p lobe-app --all-targets -- -D warnings
+        run: cargo clippy -p ocadox-core -p ocadox-cli -p ocadox-app --all-targets -- -D warnings
       - name: Demo run in the terminal
         shell: pwsh
         run: |
@@ -62,10 +62,10 @@ jobs:
           Set-Content README.md "demo"
           git add .
           git commit -qm init
-          ..\target\debug\lobe.exe run "add a greeting module" --demo --yes
+          ..\target\debug\ocadox.exe run "add a greeting module" --demo --yes
       - name: Open the app and run a task in it (demo models)
         shell: pwsh
-        run: python scripts/app-smoke.py target\debug\lobe-app.exe
+        run: python scripts/app-smoke.py target\debug\ocadox-app.exe
 
   macos:
     runs-on: macos-latest
@@ -75,21 +75,21 @@ jobs:
         with: { components: clippy }
       - uses: Swatinem/rust-cache@v2
       - name: Build CLI and desktop app
-        run: cargo build -p lobe-cli -p lobe-app
+        run: cargo build -p ocadox-cli -p ocadox-app
       - name: Clippy (warnings that only show up on this system)
-        run: cargo clippy -p lobe-core -p lobe-cli -p lobe-app --all-targets -- -D warnings
+        run: cargo clippy -p ocadox-core -p ocadox-cli -p ocadox-app --all-targets -- -D warnings
       - name: Engine unit tests
-        run: cargo test -p lobe-core --lib
+        run: cargo test -p ocadox-core --lib
       - name: Open the app and run a task in it (demo models)
-        run: python3 scripts/app-smoke.py target/debug/lobe-app
+        run: python3 scripts/app-smoke.py target/debug/ocadox-app
       - name: Demo run in the terminal, inside the macOS sandbox
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.com
           mkdir demo && cd demo && git init -q && echo demo > README.md && git add . && git commit -qm init
-          ../target/debug/lobe run "add a greeting module" --demo --yes
-          sandbox-exec -p "$(../target/debug/lobe sandbox-profile --offline)" bash -c 'curl -s -m 5 https://example.com >/dev/null && echo "network reachable (bad)" && exit 1 || echo "network blocked"'
-          sandbox-exec -p "$(../target/debug/lobe sandbox-profile)" bash -c 'touch /usr/local/lobe-test 2>/dev/null && exit 1 || touch ./inside-ok'
+          ../target/debug/ocadox run "add a greeting module" --demo --yes
+          sandbox-exec -p "$(../target/debug/ocadox sandbox-profile --offline)" bash -c 'curl -s -m 5 https://example.com >/dev/null && echo "network reachable (bad)" && exit 1 || echo "network blocked"'
+          sandbox-exec -p "$(../target/debug/ocadox sandbox-profile)" bash -c 'touch /usr/local/ocadox-test 2>/dev/null && exit 1 || touch ./inside-ok'
           test -f inside-ok
 
   vscode:
@@ -103,6 +103,6 @@ jobs:
           cd editors/vscode
           node --check extension.js && node --check sidebar.js
           cp ../../LICENSE* . 2>/dev/null || true
-          npx --yes @vscode/vsce package --no-dependencies -o lobe-vscode.vsix
+          npx --yes @vscode/vsce package --no-dependencies -o ocadox-vscode.vsix
       - uses: actions/upload-artifact@v4
-        with: { name: lobe-vscode, path: editors/vscode/lobe-vscode.vsix }
+        with: { name: ocadox-vscode, path: editors/vscode/ocadox-vscode.vsix }

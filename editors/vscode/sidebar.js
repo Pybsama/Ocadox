@@ -1,4 +1,4 @@
-// The Lobe sidebar: chat with Lobe in VS Code, watch each step and which
+// The Ocadox sidebar: chat with Ocadox in VS Code, watch each step and which
 // local model the brain picked for it, then review, merge or drop the
 // changes. Type / for commands (/image, /music, your own) and @ for files.
 // Workers are listed underneath. Plain JavaScript, no build step.
@@ -47,7 +47,7 @@ class ChatView {
         break;
       case 'files': {
         if (!this.files) {
-          const uris = await vscode.workspace.findFiles('**/*', '{**/node_modules/**,**/target/**,**/.git/**,**/.lobe/**,**/dist/**}', 4000);
+          const uris = await vscode.workspace.findFiles('**/*', '{**/node_modules/**,**/target/**,**/.git/**,**/.ocadox/**,**/dist/**}', 4000);
           this.files = uris.map(u => vscode.workspace.asRelativePath(u)).sort();
         }
         const q = String(m.query || '').toLowerCase();
@@ -126,7 +126,7 @@ class ChatView {
         break;
       }
       case 'open':
-        vscode.commands.executeCommand('lobe.openApp');
+        vscode.commands.executeCommand('ocadox.openApp');
         break;
     }
   }
@@ -169,10 +169,10 @@ summary{cursor:pointer;color:var(--vscode-descriptionForeground)}
 .worker{display:flex;flex-direction:column;gap:2px;padding:4px 0}
 .item{display:flex;flex-direction:column;gap:4px}
 </style></head><body>
-<div id="log" aria-live="polite"><p class="muted" id="hello">Ask about this project, or switch to Do and say what to change. Lobe runs it on your own models and shows which one did each part. Type / for commands and @ for files.</p></div>
+<div id="log" aria-live="polite"><p class="muted" id="hello">Ask about this project, or switch to Do and say what to change. Ocadox runs it on your own models and shows which one did each part. Type / for commands and @ for files.</p></div>
 <form id="f">
   <ul id="pop" role="listbox" hidden></ul>
-  <textarea id="t" placeholder="Ask about this project" aria-label="Message to Lobe"></textarea>
+  <textarea id="t" placeholder="Ask about this project" aria-label="Message to Ocadox"></textarea>
   <div class="row">
     <label><input type="radio" name="m" value="ask" checked>Ask</label>
     <label><input type="radio" name="m" value="build">Do</label>
@@ -244,7 +244,7 @@ $('t').addEventListener('keydown', e => {
   }
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('f').requestSubmit(); }
 });
-document.querySelectorAll('input[name=m]').forEach(r => r.addEventListener('change', () => { $('t').placeholder = mode() === 'ask' ? 'Ask about this project' : 'What should Lobe do? / for commands, @ for files or a worker'; }));
+document.querySelectorAll('input[name=m]').forEach(r => r.addEventListener('change', () => { $('t').placeholder = mode() === 'ask' ? 'Ask about this project' : 'What should Ocadox do? / for commands, @ for files or a worker'; }));
 $('f').addEventListener('submit', e => { e.preventDefault(); const text = $('t').value.trim(); if (!text) return; const m = text.startsWith('/') && mode() === 'ask' ? 'build' : mode(); vscode.postMessage({ type: 'send', text, mode: m, selection: $('sel').checked }); $('t').value = ''; showPop([], null); });
 document.body.addEventListener('click', e => {
   const a = e.target.closest('[data-a]'); if (a) vscode.postMessage({ type: a.dataset.a, id: a.dataset.id });
@@ -256,16 +256,16 @@ vscode.postMessage({ type: 'ready' });
   }
 }
 
-// "Fix with Lobe" on errors and warnings.
+// "Fix with Ocadox" on errors and warnings.
 const fixProvider = {
   provideCodeActions(doc, range, ctx) {
     const probs = ctx.diagnostics.filter(d => d.severity <= vscode.DiagnosticSeverity.Warning);
     if (!probs.length) return [];
-    const one = new vscode.CodeAction('Fix with Lobe', vscode.CodeActionKind.QuickFix);
-    one.command = { command: 'lobe.fixProblems', title: 'Fix with Lobe', arguments: [doc.uri, probs] };
+    const one = new vscode.CodeAction('Fix with Ocadox', vscode.CodeActionKind.QuickFix);
+    one.command = { command: 'ocadox.fixProblems', title: 'Fix with Ocadox', arguments: [doc.uri, probs] };
     one.diagnostics = probs;
-    const all = new vscode.CodeAction('Fix all problems in this file with Lobe', vscode.CodeActionKind.QuickFix);
-    all.command = { command: 'lobe.fixProblems', title: 'Fix all with Lobe', arguments: [doc.uri, null] };
+    const all = new vscode.CodeAction('Fix all problems in this file with Ocadox', vscode.CodeActionKind.QuickFix);
+    all.command = { command: 'ocadox.fixProblems', title: 'Fix all with Ocadox', arguments: [doc.uri, null] };
     return [one, all];
   },
 };

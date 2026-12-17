@@ -1,12 +1,12 @@
 #!/bin/sh
-# Installs the `lobe` command on macOS or Linux.
-#   curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | sh
-# Options (environment): LOBE_VERSION=v0.3.0 to pin a version (or nightly),
-# LOBE_DIR=/somewhere/bin to choose where it goes (default ~/.local/bin).
+# Installs the `ocadox` command on macOS or Linux.
+#   curl -fsSL https://raw.githubusercontent.com/kennethyork/Ocadox/main/install.sh | sh
+# Options (environment): OCADOX_VERSION=v0.3.0 to pin a version (or nightly),
+# OCADOX_DIR=/somewhere/bin to choose where it goes (default ~/.local/bin).
 set -eu
 
-repo="kennethyork/Lobe"
-dir="${LOBE_DIR:-$HOME/.local/bin}"
+repo="kennethyork/Ocadox"
+dir="${OCADOX_DIR:-$HOME/.local/bin}"
 
 case "$(uname -s)" in
   Darwin) os="apple-darwin" ;;
@@ -16,15 +16,15 @@ esac
 case "$(uname -m)" in
   x86_64 | amd64) arch="x86_64" ;;
   arm64 | aarch64) arch="aarch64" ;;
-  *) echo "There's no prebuilt lobe for $(uname -m). Build it from source: cargo build --release -p lobe-cli" >&2; exit 1 ;;
+  *) echo "There's no prebuilt ocadox for $(uname -m). Build it from source: cargo build --release -p ocadox-cli" >&2; exit 1 ;;
 esac
 target="$arch-$os"
-asset="lobe-$target.tar.gz"
+asset="ocadox-$target.tar.gz"
 
-if [ -n "${LOBE_BASE_URL:-}" ]; then
-  base="$LOBE_BASE_URL"
-elif [ -n "${LOBE_VERSION:-}" ]; then
-  base="https://github.com/$repo/releases/download/$LOBE_VERSION"
+if [ -n "${OCADOX_BASE_URL:-}" ]; then
+  base="$OCADOX_BASE_URL"
+elif [ -n "${OCADOX_VERSION:-}" ]; then
+  base="https://github.com/$repo/releases/download/$OCADOX_VERSION"
 else
   base="https://github.com/$repo/releases/latest/download"
 fi
@@ -34,7 +34,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 echo "Downloading $asset"
 if ! curl -fsSL "$base/$asset" -o "$tmp/$asset" 2>/dev/null; then
-  if [ -n "${LOBE_VERSION:-}${LOBE_BASE_URL:-}" ]; then
+  if [ -n "${OCADOX_VERSION:-}${OCADOX_BASE_URL:-}" ]; then
     echo "Couldn't download $base/$asset" >&2; exit 1
   fi
   # No release yet: use the nightly, the newest build of main that passed every check.
@@ -57,11 +57,11 @@ fi
 
 tar -xzf "$tmp/$asset" -C "$tmp"
 mkdir -p "$dir"
-install -m 755 "$tmp/lobe" "$dir/lobe"
-echo "Installed lobe to $dir/lobe"
+install -m 755 "$tmp/ocadox" "$dir/ocadox"
+echo "Installed ocadox to $dir/ocadox"
 
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) echo "Add it to your PATH: export PATH=\"$dir:\$PATH\"  (put that line in ~/.zshrc or ~/.bashrc)" ;;
 esac
-echo "Next: cd into a project and run: lobe setup"
+echo "Next: cd into a project and run: ocadox setup"

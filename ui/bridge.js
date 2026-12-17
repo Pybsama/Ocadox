@@ -1,8 +1,8 @@
-// Transport between the UI and Lobe's Rust engine.
+// Transport between the UI and Ocadox's Rust engine.
 //
-// Desktop (Tauri): calls are invoke('lobe_call', {method, args}); events
-// arrive in batches as the 'lobe-event' event.
-// Browser mode (lobe serve): calls are POST /api/<method>, events are SSE.
+// Desktop (Tauri): calls are invoke('ocadox_call', {method, args}); events
+// arrive in batches as the 'ocadox-event' event.
+// Browser mode (ocadox serve): calls are POST /api/<method>, events are SSE.
 (function () {
   'use strict';
 
@@ -18,8 +18,8 @@
 
   const tauri = window.__TAURI__;
   // The desktop app serves this page itself (tauri://localhost, or
-  // http://tauri.localhost on Windows). The Lobe phone app also has Tauri,
-  // but shows this page from your PC over the network: it talks to Lobe
+  // http://tauri.localhost on Windows). The Ocadox phone app also has Tauri,
+  // but shows this page from your PC over the network: it talks to Ocadox
   // like a browser does, and uses Tauri only for notifications.
   const own = location.protocol === 'tauri:' || location.hostname === 'tauri.localhost';
   const isDesktop = !!(tauri && tauri.core) && own;
@@ -30,8 +30,8 @@
     const fromUrl = new URLSearchParams(location.search).get('t');
     // Kept per device, so a phone's home-screen icon still works after the link's token is stripped.
     try {
-      if (fromUrl) localStorage.setItem('lobe-token', fromUrl);
-      token = fromUrl || localStorage.getItem('lobe-token') || sessionStorage.getItem('lobe-token') || '';
+      if (fromUrl) localStorage.setItem('ocadox-token', fromUrl);
+      token = fromUrl || localStorage.getItem('ocadox-token') || localStorage.getItem('lobe-token') || sessionStorage.getItem('ocadox-token') || '';
     } catch (_) {
       token = fromUrl || '';
     }
@@ -41,14 +41,14 @@
   async function call(method, ...args) {
     if (isDesktop) {
       try {
-        return await tauri.core.invoke('lobe_call', { method, args });
+        return await tauri.core.invoke('ocadox_call', { method, args });
       } catch (e) {
         throw new Error(typeof e === 'string' ? e : (e && e.message) || 'Request failed');
       }
     }
     const res = await fetch('/api/' + method, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Lobe-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Ocadox-Token': token },
       body: JSON.stringify(args),
     });
     const body = await res.json();
@@ -58,7 +58,7 @@
 
   function connect(onStatus) {
     if (isDesktop) {
-      tauri.event.listen('lobe-event', ev => dispatch(ev.payload));
+      tauri.event.listen('ocadox-event', ev => dispatch(ev.payload));
       onStatus(true);
       return;
     }
@@ -72,7 +72,7 @@
     open();
   }
 
-  window.Lobe = {
+  window.Ocadox = {
     call,
     connect,
     on: fn => listeners.push(fn),
@@ -83,7 +83,7 @@
     // The corner chat (desktop only).
     isDesktop,
     isPhoneApp,
-    // A notification on the phone (the Lobe phone app only).
+    // A notification on the phone (the Ocadox phone app only).
     notify: async (title, body) => {
       if (!isPhoneApp) return;
       try {

@@ -1,11 +1,11 @@
-// The Lobe phone app's own screen: your paired PCs, and pairing a new one.
-// Opening a PC loads the page its Lobe serves (phone access); press back
+// The Ocadox phone app's own screen: your paired PCs, and pairing a new one.
+// Opening a PC loads the page its Ocadox serves (phone access); press back
 // to come here again.
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
   const T = window.__TAURI__ || null;
-  const KEY = 'lobe-pcs';
+  const KEY = 'ocadox-pcs';
 
   const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (_) { return []; } };
   const save = pcs => { try { localStorage.setItem(KEY, JSON.stringify(pcs)); } catch (_) {} };
@@ -24,9 +24,9 @@
   // A link from the PC: http://<home>:<port>/?t=<token>[&away=<tailscale ip>]
   function parse(link) {
     let u;
-    try { u = new URL(String(link).trim()); } catch (_) { throw new Error("That isn't a Lobe link. Scan the code under Limits > Phone access on your PC."); }
+    try { u = new URL(String(link).trim()); } catch (_) { throw new Error("That isn't an Ocadox link. Scan the code under Limits > Phone access on your PC."); }
     const token = u.searchParams.get('t');
-    if (u.protocol !== 'http:' || !token) throw new Error("That isn't a Lobe phone-access link. Scan the code under Limits > Phone access on your PC.");
+    if (u.protocol !== 'http:' || !token) throw new Error("That isn't an Ocadox phone-access link. Scan the code under Limits > Phone access on your PC.");
     if (!ownHost(u.hostname)) throw new Error(`${u.hostname} isn't on your home network or Tailscale, so the app won't connect to it.`);
     const port = u.port || '80';
     const away = u.searchParams.get('away');
@@ -48,7 +48,7 @@
     return same || pcs[pcs.length - 1];
   }
 
-  // Is Lobe answering there? (A quick look, so a dead address doesn't hang.)
+  // Is Ocadox answering there? (A quick look, so a dead address doesn't hang.)
   async function reachable(base) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 2500);
@@ -69,14 +69,14 @@
     await askNotifications();
     for (const base of [pc.home, pc.away].filter(Boolean)) {
       if (await reachable(base)) {
-        sessionStorage.setItem('lobe-opened', '1');
+        sessionStorage.setItem('ocadox-opened', '1');
         location.href = `${base}/m?t=${encodeURIComponent(pc.token)}`;
         return;
       }
     }
     say(pc.away
-      ? `Couldn't reach ${pc.name} at home or over Tailscale. Check that Lobe is running there with phone access on, and that Tailscale is connected on both.`
-      : `Couldn't reach ${pc.name}. Check that you're on the same Wi-Fi and that Lobe is running there with phone access on. To use it away from home, set up Tailscale (below).`, true);
+      ? `Couldn't reach ${pc.name} at home or over Tailscale. Check that Ocadox is running there with phone access on, and that Tailscale is connected on both.`
+      : `Couldn't reach ${pc.name}. Check that you're on the same Wi-Fi and that Ocadox is running there with phone access on. To use it away from home, set up Tailscale (below).`, true);
   }
 
   function render() {
@@ -123,13 +123,13 @@
 
   $('scan').addEventListener('click', async () => {
     const bs = T && T.barcodeScanner;
-    if (!bs && !(T && T.core)) { say('Scanning needs the Lobe app on your phone. Paste the link instead.', true); return; }
+    if (!bs && !(T && T.core)) { say('Scanning needs the Ocadox app on your phone. Paste the link instead.', true); return; }
     $('scan').disabled = true;
     try {
       let r;
       if (bs) {
         const perm = await bs.requestPermissions();
-        if (perm !== 'granted') throw new Error('Lobe needs the camera to scan the code. Allow it in Android settings, or paste the link instead.');
+        if (perm !== 'granted') throw new Error('Ocadox needs the camera to scan the code. Allow it in Android settings, or paste the link instead.');
         r = await bs.scan({ windowed: false, formats: [bs.Format ? bs.Format.QRCode : 'QR_CODE'] });
       } else {
         r = await T.core.invoke('plugin:barcode-scanner|scan', { windowed: false, formats: ['QR_CODE'] });
@@ -157,5 +157,5 @@
   render();
   // With one PC, go straight to it when the app starts (not when you press back).
   const pcs = load();
-  if (pcs.length === 1 && !sessionStorage.getItem('lobe-opened')) open(pcs[0]);
+  if (pcs.length === 1 && !sessionStorage.getItem('ocadox-opened')) open(pcs[0]);
 })();

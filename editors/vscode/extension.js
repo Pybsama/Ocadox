@@ -1,4 +1,4 @@
-// Lobe for VS Code. Talks to the Lobe app (or `lobe serve`) open on the same project.
+// Ocadox for VS Code. Talks to the Ocadox app (or `ocadox serve`) open on the same project.
 // Plain JavaScript and the VS Code API only: no build step, no dependencies.
 'use strict';
 const vscode = require('vscode');
@@ -18,14 +18,14 @@ function root() {
   return f && f.length ? f[0].uri.fsPath : null;
 }
 
-// Where is Lobe? Settings first, then .lobe/serve.json written by the app or `lobe serve`.
+// Where is Ocadox? Settings first, then .ocadox/serve.json written by the app or `ocadox serve`.
 function connection() {
-  const cfg = vscode.workspace.getConfiguration('lobe');
+  const cfg = vscode.workspace.getConfiguration('ocadox');
   if (cfg.get('url') && cfg.get('token')) return { url: cfg.get('url').replace(/\/$/, ''), token: cfg.get('token') };
   const r = root();
   if (!r) return null;
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(r, '.lobe', 'serve.json'), 'utf8'));
+    const j = JSON.parse(fs.readFileSync(path.join(r, '.ocadox', 'serve.json'), 'utf8'));
     return { url: j.url, token: j.token };
   } catch {
     return null;
@@ -34,15 +34,15 @@ function connection() {
 
 async function call(method, ...args) {
   conn = conn || connection();
-  if (!conn) throw new Error('Lobe isn’t open on this project. Open the Lobe app on this folder, or run `lobe serve` in it.');
+  if (!conn) throw new Error('Ocadox isn’t open on this project. Open the Ocadox app on this folder, or run `ocadox serve` in it.');
   let res;
   try {
-    res = await fetch(`${conn.url}/api/${method}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-lobe-token': conn.token }, body: JSON.stringify(args) });
+    res = await fetch(`${conn.url}/api/${method}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ocadox-token': conn.token }, body: JSON.stringify(args) });
   } catch {
     conn = null;
-    throw new Error('Couldn’t reach Lobe. Is the Lobe app (or `lobe serve`) still open on this project?');
+    throw new Error('Couldn’t reach Ocadox. Is the Ocadox app (or `ocadox serve`) still open on this project?');
   }
-  if (res.status === 401) { conn = null; throw new Error('Lobe was restarted. Run “Lobe: Reconnect”.'); }
+  if (res.status === 401) { conn = null; throw new Error('Ocadox was restarted. Run “Ocadox: Reconnect”.'); }
   const j = await res.json();
   if (!j.ok) throw new Error(j.error);
   return j.result;
@@ -63,7 +63,7 @@ function selectionContext(editor) {
 async function startTask(opts = {}) {
   const editor = vscode.window.activeTextEditor;
   const text = await vscode.window.showInputBox({
-    prompt: opts.ask ? 'What do you want to know?' : 'What should Lobe build? Start with / for a command, like /tests.',
+    prompt: opts.ask ? 'What do you want to know?' : 'What should Ocadox build? Start with / for a command, like /tests.',
     placeHolder: opts.ask ? 'e.g. Why does this return null for new users?' : 'e.g. Add input validation here',
   });
   if (!text) return;
@@ -74,7 +74,7 @@ async function startTask(opts = {}) {
       { label: 'Build', description: 'Plan, edit and check', mode: 'build' },
       { label: 'Build, but let me check the plan first', mode: 'build', review: true },
       { label: 'Ask', description: 'Answer without changing anything', mode: 'ask' },
-    ], { placeHolder: 'How should Lobe handle it?' });
+    ], { placeHolder: 'How should Ocadox handle it?' });
     if (!pick) return;
     mode = pick.mode; review = !!pick.review;
   }
@@ -82,7 +82,7 @@ async function startTask(opts = {}) {
   const r = await safe(() => call('startRun', task, { mode, review }));
   if (r) {
     mine.add(r.runId);
-    vscode.window.setStatusBarMessage(`Lobe started: ${text.slice(0, 60)}`, 4000);
+    vscode.window.setStatusBarMessage(`Ocadox started: ${text.slice(0, 60)}`, 4000);
     setTimeout(poll, 800);
   }
 }
@@ -105,7 +105,7 @@ async function showChanges() {
   const left = vscode.Uri.file(path.join(r, pick.f.path));
   const right = vscode.Uri.file(path.join(run.root, pick.f.path));
   const leftUri = fs.existsSync(left.fsPath) ? left : vscode.Uri.parse('untitled:' + pick.f.path + ' (new)');
-  await vscode.commands.executeCommand('vscode.diff', leftUri, right, `${pick.f.path}: your project ↔ Lobe`);
+  await vscode.commands.executeCommand('vscode.diff', leftUri, right, `${pick.f.path}: your project ↔ Ocadox`);
 }
 
 async function merge() {
@@ -141,13 +141,13 @@ async function message() {
 // Status bar + finished-run notifications, by polling state.
 async function poll() {
   let st;
-  try { st = await call('state'); } catch { status.text = '$(circle-slash) Lobe'; status.tooltip = 'Lobe isn’t open on this project. Open the Lobe app on this folder, or run `lobe serve`.'; if (chat) chat.refresh(); return; }
+  try { st = await call('state'); } catch { status.text = '$(circle-slash) Ocadox'; status.tooltip = 'Ocadox isn’t open on this project. Open the Ocadox app on this folder, or run `ocadox serve`.'; if (chat) chat.refresh(); return; }
   if (chat) chat.refresh();
   const run = latestRun(st);
-  if (!run) { status.text = '$(circuit-board) Lobe'; status.tooltip = 'Lobe is ready'; return; }
+  if (!run) { status.text = '$(circuit-board) Ocadox'; status.tooltip = 'Ocadox is ready'; return; }
   const working = (run.steps || []).find(s => s.status === 'working');
   const label = { planning: 'planning', running: working ? `${working.id} on ${working.model}` : 'working', checking: 'checking', review: 'plan ready', queued: 'queued', done: 'done', failed: 'failed', stopped: 'stopped', merged: 'merged', discarded: 'discarded' }[run.state] || run.state;
-  status.text = `$(circuit-board) Lobe: ${label}`;
+  status.text = `$(circuit-board) Ocadox: ${label}`;
   status.tooltip = run.task;
   const before = lastStates[run.id];
   lastStates[run.id] = run.state;
@@ -156,13 +156,13 @@ async function poll() {
   if (ended) mine.delete(run.id);
   if (news) {
     if (run.state === 'review') {
-      const a = await vscode.window.showInformationMessage('Lobe’s plan is ready for you to check.', 'Open the app');
+      const a = await vscode.window.showInformationMessage('Ocadox’s plan is ready for you to check.', 'Open the app');
       if (a) openApp();
     } else if (run.state === 'done' && run.mode === 'ask' && run.answer) {
       const doc = await vscode.workspace.openTextDocument({ language: 'markdown', content: `# ${run.task.split('\n')[0]}\n\n${run.answer}\n` });
       vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn.Beside });
     } else if (['done', 'failed', 'stopped'].includes(run.state) && run.mode !== 'ask') {
-      const a = await vscode.window.showInformationMessage(`Lobe ${run.state === 'done' ? 'finished' : run.state}: ${run.task.split('\n')[0].slice(0, 80)}`, 'Review in editor', 'Show changes', 'Merge');
+      const a = await vscode.window.showInformationMessage(`Ocadox ${run.state === 'done' ? 'finished' : run.state}: ${run.task.split('\n')[0].slice(0, 80)}`, 'Review in editor', 'Show changes', 'Merge');
       if (a === 'Review in editor') startReview();
       if (a === 'Show changes') showChanges();
       if (a === 'Merge') merge();
@@ -284,7 +284,7 @@ function decorate(ed) {
     const adds = h.text.split('\n').filter(l => l.startsWith('+')).length;
     if (!p.pureInsert && h.oldCount > 0) removed.push(new vscode.Range(p.start, 0, p.end, 0));
     const line = p.pureInsert ? Math.max(0, p.start) : p.end;
-    if (line < ed.document.lineCount) inserts.push({ range: new vscode.Range(line, 0, line, 0), renderOptions: { after: { contentText: adds ? `  Lobe adds ${adds} line${adds === 1 ? '' : 's'} here (hover to see)` : '  Lobe removes these lines' } } });
+    if (line < ed.document.lineCount) inserts.push({ range: new vscode.Range(line, 0, line, 0), renderOptions: { after: { contentText: adds ? `  Ocadox adds ${adds} line${adds === 1 ? '' : 's'} here (hover to see)` : '  Ocadox removes these lines' } } });
   }
   ed.setDecorations(removedLines, removed);
   ed.setDecorations(insertMark, inserts);
@@ -300,14 +300,14 @@ const lensProvider = {
     const lenses = [];
     const top = new vscode.Range(0, 0, 0, 0);
     if (todo.length > 1) {
-      lenses.push(new vscode.CodeLens(top, { title: `Lobe: accept all ${todo.length} changes in this file`, command: 'lobe.acceptFile', arguments: [f.path] }));
-      lenses.push(new vscode.CodeLens(top, { title: 'Reject all', command: 'lobe.rejectFile', arguments: [f.path] }));
+      lenses.push(new vscode.CodeLens(top, { title: `Ocadox: accept all ${todo.length} changes in this file`, command: 'ocadox.acceptFile', arguments: [f.path] }));
+      lenses.push(new vscode.CodeLens(top, { title: 'Reject all', command: 'ocadox.rejectFile', arguments: [f.path] }));
     }
     for (const h of todo) {
       const p = placed(f, h);
       const at = new vscode.Range(Math.min(p.start, doc.lineCount - 1), 0, Math.min(p.start, doc.lineCount - 1), 0);
-      lenses.push(new vscode.CodeLens(at, { title: '✓ Accept', tooltip: 'Stage this change in your project', command: 'lobe.acceptHunk', arguments: [f.path, h.index] }));
-      lenses.push(new vscode.CodeLens(at, { title: '✗ Reject', tooltip: 'Leave this line as it is', command: 'lobe.rejectHunk', arguments: [f.path, h.index] }));
+      lenses.push(new vscode.CodeLens(at, { title: '✓ Accept', tooltip: 'Stage this change in your project', command: 'ocadox.acceptHunk', arguments: [f.path, h.index] }));
+      lenses.push(new vscode.CodeLens(at, { title: '✗ Reject', tooltip: 'Leave this line as it is', command: 'ocadox.rejectHunk', arguments: [f.path, h.index] }));
     }
     return lenses;
   },
@@ -321,7 +321,7 @@ const hoverProvider = {
       const p = placed(f, h);
       if (pos.line >= p.start - 1 && pos.line <= p.end + 1) {
         const body = h.text.split('\n').slice(1).join('\n');
-        const md = new vscode.MarkdownString(`**Lobe's change**\n\n\`\`\`diff\n${body}\n\`\`\``);
+        const md = new vscode.MarkdownString(`**Ocadox's change**\n\n\`\`\`diff\n${body}\n\`\`\``);
         return new vscode.Hover(md);
       }
     }
@@ -331,17 +331,17 @@ const hoverProvider = {
 
 function openApp() {
   conn = conn || connection();
-  if (!conn) { vscode.window.showErrorMessage('Lobe isn’t open on this project. Open the Lobe app on this folder, or run `lobe serve` in it.'); return; }
+  if (!conn) { vscode.window.showErrorMessage('Ocadox isn’t open on this project. Open the Ocadox app on this folder, or run `ocadox serve` in it.'); return; }
   vscode.env.openExternal(vscode.Uri.parse(`${conn.url}/?t=${conn.token}`));
 }
 
-// Inline completion from a model Lobe already has in VRAM.
+// Inline completion from a model Ocadox already has in VRAM.
 function completionProvider() {
   let timer = null;
   return {
     async provideInlineCompletionItems(doc, pos, _ctx, token) {
-      if (!vscode.workspace.getConfiguration('lobe').get('autocomplete')) return [];
-      const delay = vscode.workspace.getConfiguration('lobe').get('autocompleteDelay') || 300;
+      if (!vscode.workspace.getConfiguration('ocadox').get('autocomplete')) return [];
+      const delay = vscode.workspace.getConfiguration('ocadox').get('autocompleteDelay') || 300;
       await new Promise(res => { clearTimeout(timer); timer = setTimeout(res, delay); });
       if (token.isCancellationRequested) return [];
       const full = doc.getText();
@@ -356,38 +356,38 @@ function completionProvider() {
 
 function activate(context) {
   status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
-  status.command = 'lobe.openApp';
-  status.text = '$(circuit-board) Lobe';
+  status.command = 'ocadox.openApp';
+  status.text = '$(circuit-board) Ocadox';
   status.show();
   const reg = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
-  reg('lobe.startTask', () => startTask({ withSelection: true }));
-  reg('lobe.taskFromSelection', () => startTask({ withSelection: true, quick: true }));
-  reg('lobe.askSelection', () => startTask({ withSelection: true, ask: true }));
-  reg('lobe.showChanges', showChanges);
-  reg('lobe.merge', merge);
-  reg('lobe.message', message);
-  reg('lobe.openApp', openApp);
-  reg('lobe.reconnect', () => { conn = null; poll(); });
-  reg('lobe.reviewInline', startReview);
-  reg('lobe.acceptHunk', (p, i) => decide(p, i, 'accepted'));
-  reg('lobe.rejectHunk', (p, i) => decide(p, i, 'rejected'));
-  reg('lobe.acceptFile', p => decideFile(p, 'accepted'));
-  reg('lobe.rejectFile', p => decideFile(p, 'rejected'));
+  reg('ocadox.startTask', () => startTask({ withSelection: true }));
+  reg('ocadox.taskFromSelection', () => startTask({ withSelection: true, quick: true }));
+  reg('ocadox.askSelection', () => startTask({ withSelection: true, ask: true }));
+  reg('ocadox.showChanges', showChanges);
+  reg('ocadox.merge', merge);
+  reg('ocadox.message', message);
+  reg('ocadox.openApp', openApp);
+  reg('ocadox.reconnect', () => { conn = null; poll(); });
+  reg('ocadox.reviewInline', startReview);
+  reg('ocadox.acceptHunk', (p, i) => decide(p, i, 'accepted'));
+  reg('ocadox.rejectHunk', (p, i) => decide(p, i, 'rejected'));
+  reg('ocadox.acceptFile', p => decideFile(p, 'accepted'));
+  reg('ocadox.rejectFile', p => decideFile(p, 'rejected'));
   chat = new ChatView(context, { call, startReview, showChanges, mine });
-  context.subscriptions.push(vscode.window.registerWebviewViewProvider('lobe.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
-  reg('lobe.focusChat', () => vscode.commands.executeCommand('lobe.chat.focus'));
-  reg('lobe.fixProblems', async (uri, diags) => {
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider('ocadox.chat', chat, { webviewOptions: { retainContextWhenHidden: true } }));
+  reg('ocadox.focusChat', () => vscode.commands.executeCommand('ocadox.chat.focus'));
+  reg('ocadox.fixProblems', async (uri, diags) => {
     const u = uri || (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.uri);
     if (!u) return;
     const r = await safe(() => call('startRun', problemsTask(u, diags), { mode: 'build' }));
     if (r) {
       mine.add(r.runId);
-      if (chat) { chat.runIds.push(r.runId); vscode.commands.executeCommand('lobe.chat.focus'); chat.refresh(); }
-      vscode.window.setStatusBarMessage('Lobe is fixing it', 4000);
+      if (chat) { chat.runIds.push(r.runId); vscode.commands.executeCommand('ocadox.chat.focus'); chat.refresh(); }
+      vscode.window.setStatusBarMessage('Ocadox is fixing it', 4000);
     }
   });
   context.subscriptions.push(vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, fixProvider, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }));
-  reg('lobe.endReview', () => { review.runId = null; review.files = []; refreshReview(); });
+  reg('ocadox.endReview', () => { review.runId = null; review.files = []; refreshReview(); });
   context.subscriptions.push(
     vscode.languages.registerCodeLensProvider({ scheme: 'file' }, lensProvider),
     vscode.languages.registerHoverProvider({ scheme: 'file' }, hoverProvider),

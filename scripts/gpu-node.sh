@@ -1,6 +1,6 @@
 #!/bin/sh
-# Run your Lobe models on a GPU server you rent (a GPU VPS, or a pod on a GPU
-# rental site) or own. Lobe and your code stay on your PC; this server only
+# Run your Ocadox models on a GPU server you rent (a GPU VPS, or a pod on a GPU
+# rental site) or own. Ocadox and your code stay on your PC; this server only
 # runs the models, reached privately over your own Tailscale network.
 #
 # It sets up:
@@ -9,13 +9,13 @@
 #   2. Tailscale
 #   3. Ollama, or for a Tesla K80 ollama37 (github.com/dogkeeper886/ollama37),
 #      a fork of Ollama that still supports it (current Ollama doesn't)
-#   4. `lobe node`, so your Lobe sees this GPU and its models
+#   4. `ocadox node`, so your Ocadox sees this GPU and its models
 #   5. models that fit its GPU
 #
 # Ollama has no password and a rented server is on the internet, so nothing
 # here listens on the server's public address: only on Tailscale.
 #
-# Run as root:   curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/scripts/gpu-node.sh | sh
+# Run as root:   curl -fsSL https://raw.githubusercontent.com/kennethyork/Ocadox/main/scripts/gpu-node.sh | sh
 # On a VPS that needs a driver it stops once for a reboot; run it again after.
 #
 # Options (environment):
@@ -30,14 +30,14 @@
 #                          for llama.cpp (default: one that fits the GPU)
 #   VLLM_MODEL=Qwen/Qwen3-14B-AWQ   the model vLLM serves
 #
-# Lobe itself on the server, all the time (SERVER=1): so it keeps working
+# Ocadox itself on the server, all the time (SERVER=1): so it keeps working
 # with your PC off. Your projects live on the server then (sync through git);
-# use it from the Lobe phone app, a browser, or your PC, over Tailscale.
-#   SERVER=1               also run Lobe here (a VPS, not a pod)
+# use it from the Ocadox phone app, a browser, or your PC, over Tailscale.
+#   SERVER=1               also run Ocadox here (a VPS, not a pod)
 #   REPO=https://github.com/you/project   clone this as the project (else an empty one)
-#   PACK=/root/my-brain.lobepack   what your PC's brain learned (lobe pack export
+#   PACK=/root/my-brain.ocadoxpack   what your PC's brain learned (ocadox pack export
 #                          my-brain --no-adapters on the PC, then copy it here)
-#   LOBE_PORT=7879         Lobe's port
+#   OCADOX_PORT=7879         Ocadox's port
 #   IMAGES=0               on a K80, skip building the K80 version of the image maker
 set -eu
 
@@ -67,7 +67,7 @@ if ! nvidia-smi -L >/dev/null 2>&1; then
   if lspci | grep -qi "K80\|GK210"; then IS_K80=yes; fi
   if [ "${ID:-}" = debian ]; then
     if ! grep -rqs "non-free" /etc/apt/sources.list /etc/apt/sources.list.d/; then
-      echo "deb http://deb.debian.org/debian ${VERSION_CODENAME:-bookworm} main contrib non-free non-free-firmware" > /etc/apt/sources.list.d/lobe-nonfree.list
+      echo "deb http://deb.debian.org/debian ${VERSION_CODENAME:-bookworm} main contrib non-free non-free-firmware" > /etc/apt/sources.list.d/ocadox-nonfree.list
     fi
     if [ "$IS_K80" = yes ]; then
       say "Installing the NVIDIA 470 Tesla driver (the K80's last driver)"
@@ -84,7 +84,7 @@ if ! nvidia-smi -L >/dev/null 2>&1; then
     fail "Install the NVIDIA driver for ${PRETTY_NAME:-this system} yourself (470 for a K80), reboot, and run this again."
   fi
   say "The driver is in. Reboot now (reboot), then run this script again to finish."
-  echo "LOBE-REBOOT"
+  echo "OCADOX-REBOOT"
   exit 0
 fi
 nvidia-smi -L | grep -qi "K80" && IS_K80=yes
@@ -106,10 +106,10 @@ fi
 if ! tailscale ip -4 >/dev/null 2>&1; then
   say "Signing this server in to your Tailscale"
   if [ -n "${TS_AUTHKEY:-}" ]; then
-    tailscale up --authkey="$TS_AUTHKEY" --hostname="lobe-gpu"
+    tailscale up --authkey="$TS_AUTHKEY" --hostname="ocadox-gpu"
   else
     [ "$KIND" = server ] || echo "Tip: in a pod, set TS_AUTHKEY (Tailscale admin > Keys) so this doesn't need a browser."
-    tailscale up --hostname="lobe-gpu"
+    tailscale up --hostname="ocadox-gpu"
   fi
 fi
 TS="$(tailscale ip -4 | head -1)"
@@ -151,7 +151,7 @@ docker_gpu() {
     nvidia-ctk runtime configure --runtime=docker
   fi
   # Docker starts after Tailscale has its address, so ports can bind to it.
-  after_tailscale /etc/systemd/system/docker.service.d/lobe-after-tailscale.conf ""
+  after_tailscale /etc/systemd/system/docker.service.d/ocadox-after-tailscale.conf ""
   systemctl daemon-reload
   systemctl restart docker
   DOCKER_READY=yes
@@ -205,7 +205,7 @@ else
     curl -fsSL https://ollama.com/install.sh | sh
   fi
   if [ "$KIND" = server ]; then
-    after_tailscale /etc/systemd/system/ollama.service.d/lobe.conf "Environment=OLLAMA_HOST=$LISTEN:11434"
+    after_tailscale /etc/systemd/system/ollama.service.d/ocadox.conf "Environment=OLLAMA_HOST=$LISTEN:11434"
     systemctl daemon-reload
     systemctl enable ollama >/dev/null 2>&1 || true
     systemctl restart ollama
@@ -221,7 +221,7 @@ fi
 
 # 4. Models that fit -----------------------------------------------------------
 if [ -z "${MODELS+set}" ]; then
-  # The names Lobe knows, so they turn up as lobes when you add this machine.
+  # The names Ocadox knows, so they turn up as lobes when you add this machine.
   if [ "$IS_K80" = yes ]; then MODELS="qwen3:14b qwen3.5:9b"
   elif [ "$VRAM_MB" -ge 40000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b gemma4:26b qwen3.5:9b"
   elif [ "$VRAM_MB" -ge 22000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b qwen3.5:9b"
@@ -244,10 +244,10 @@ if has_server llamacpp; then
     else LLAMACPP_MODELS="unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf"
     fi
   fi
-  MODEL_DIR=/var/lib/lobe-models
-  mkdir -p "$MODEL_DIR" /etc/lobe
+  MODEL_DIR=/var/lib/ocadox-models
+  mkdir -p "$MODEL_DIR" /etc/ocadox
   if [ "$IS_K80" = yes ]; then
-    build_k80 https://github.com/ggml-org/llama.cpp llama-server /opt/lobe-llama-k80 || fail "llama.cpp didn't build for the K80. SERVERS=ollama still works."
+    build_k80 https://github.com/ggml-org/llama.cpp llama-server /opt/ocadox-llama-k80 || fail "llama.cpp didn't build for the K80. SERVERS=ollama still works."
   else
     docker_gpu
     docker pull ghcr.io/ggml-org/llama.cpp:server-cuda
@@ -258,39 +258,39 @@ if has_server llamacpp; then
     [ -n "$url" ] || fail "Couldn't find llama-swap's download."
     curl -fsSL "$url" | tar -xz -C /usr/local/bin llama-swap
   fi
-  echo "models:" > /etc/lobe/llama-swap.yaml
-  : > /etc/lobe/gguf-sources
+  echo "models:" > /etc/ocadox/llama-swap.yaml
+  : > /etc/ocadox/gguf-sources
   for spec in $LLAMACPP_MODELS; do
-    grep -qx "$spec" /etc/lobe/gguf-sources || echo "$spec" >> /etc/lobe/gguf-sources
+    grep -qx "$spec" /etc/ocadox/gguf-sources || echo "$spec" >> /etc/ocadox/gguf-sources
     file="$(basename "$spec")"; repo="$(dirname "$spec")"; name="${file%.gguf}"
     if [ ! -s "$MODEL_DIR/$file" ]; then
       say "Downloading $file (this can take a while)"
       curl -fL --retry 3 -o "$MODEL_DIR/$file.part" "https://huggingface.co/$repo/resolve/main/$file" && mv "$MODEL_DIR/$file.part" "$MODEL_DIR/$file" || { echo "Couldn't download $spec; skipping it."; continue; }
     fi
     if [ "$IS_K80" = yes ]; then
-      cmd="/opt/lobe-llama-k80/llama-server-k80 --host 127.0.0.1 --port \${PORT} -m $MODEL_DIR/$file -ngl 99 -c 16384 --jinja"
+      cmd="/opt/ocadox-llama-k80/llama-server-k80 --host 127.0.0.1 --port \${PORT} -m $MODEL_DIR/$file -ngl 99 -c 16384 --jinja"
       stop=""
     else
-      cmd="docker run --rm --gpus all --name lobe-llama-\${PORT} -p 127.0.0.1:\${PORT}:\${PORT} -v $MODEL_DIR:/models ghcr.io/ggml-org/llama.cpp:server-cuda --host 0.0.0.0 --port \${PORT} -m /models/$file -ngl 99 -c 16384 --jinja"
-      stop="docker stop lobe-llama-\${PORT}"
+      cmd="docker run --rm --gpus all --name ocadox-llama-\${PORT} -p 127.0.0.1:\${PORT}:\${PORT} -v $MODEL_DIR:/models ghcr.io/ggml-org/llama.cpp:server-cuda --host 0.0.0.0 --port \${PORT} -m /models/$file -ngl 99 -c 16384 --jinja"
+      stop="docker stop ocadox-llama-\${PORT}"
     fi
-    { echo "  \"$name\":"; echo "    cmd: $cmd"; [ -n "$stop" ] && echo "    cmdStop: $stop"; echo "    ttl: 900"; } >> /etc/lobe/llama-swap.yaml
+    { echo "  \"$name\":"; echo "    cmd: $cmd"; [ -n "$stop" ] && echo "    cmdStop: $stop"; echo "    ttl: 900"; } >> /etc/ocadox/llama-swap.yaml
   done
-  cat > /etc/systemd/system/lobe-llama-swap.service <<EOF
+  cat > /etc/systemd/system/ocadox-llama-swap.service <<EOF
 [Unit]
-Description=llama-swap (llama.cpp models for Lobe, over Tailscale)
+Description=llama-swap (llama.cpp models for Ocadox, over Tailscale)
 After=network-online.target tailscaled.service docker.service
 Wants=tailscaled.service
 [Service]
 ExecStartPre=/bin/sh -c 'for i in \$(seq 1 60); do tailscale ip -4 >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
-ExecStart=/usr/local/bin/llama-swap --config /etc/lobe/llama-swap.yaml --listen $LISTEN:8080
+ExecStart=/usr/local/bin/llama-swap --config /etc/ocadox/llama-swap.yaml --listen $LISTEN:8080
 Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable lobe-llama-swap >/dev/null
-  systemctl restart lobe-llama-swap
+  systemctl enable ocadox-llama-swap >/dev/null
+  systemctl restart ocadox-llama-swap
   echo "llama.cpp models (through llama-swap) on $LISTEN:8080"
 fi
 
@@ -302,31 +302,31 @@ if has_server vllm; then
     if [ "$VRAM_MB" -ge 40000 ]; then VLLM_MODEL="Qwen/Qwen3-32B-AWQ"; else VLLM_MODEL="Qwen/Qwen3-14B-AWQ"; fi
   fi
   say "Starting vLLM with $VLLM_MODEL on $LISTEN:8000 (it downloads the model first)"
-  docker rm -f lobe-vllm >/dev/null 2>&1 || true
-  docker run -d --name lobe-vllm --restart unless-stopped --gpus all --ipc=host \
+  docker rm -f ocadox-vllm >/dev/null 2>&1 || true
+  docker run -d --name ocadox-vllm --restart unless-stopped --gpus all --ipc=host \
     -p "$LISTEN:8000:8000" -v vllm-cache:/root/.cache/huggingface \
     vllm/vllm-openai:latest --model "$VLLM_MODEL" --max-model-len 16384
 fi
 
-# 5. Lobe's node ------------------------------------------------------------
-if ! need lobe && [ ! -x /usr/local/bin/lobe ]; then
-  say "Installing the lobe command"
-  curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | LOBE_DIR=/usr/local/bin sh
+# 5. Ocadox's node ------------------------------------------------------------
+if ! need ocadox && [ ! -x /usr/local/bin/ocadox ]; then
+  say "Installing the ocadox command"
+  curl -fsSL https://raw.githubusercontent.com/kennethyork/Ocadox/main/install.sh | OCADOX_DIR=/usr/local/bin sh
 fi
-LOBE="$(command -v lobe || echo /usr/local/bin/lobe)"
+OCADOX="$(command -v ocadox || echo /usr/local/bin/ocadox)"
 NODE_ARGS="node --port=$NODE_PORT --bind=$LISTEN"
 has_server ollama && NODE_ARGS="$NODE_ARGS --ollama=http://$LISTEN:11434"
 if [ "$KIND" = server ]; then
-  cat > /etc/systemd/system/lobe-node.service <<EOF
+  cat > /etc/systemd/system/ocadox-node.service <<EOF
 [Unit]
-Description=Lobe node (runs your Lobe models on this GPU, over Tailscale)
+Description=Ocadox node (runs your Ocadox models on this GPU, over Tailscale)
 After=network-online.target tailscaled.service docker.service ollama.service
 Wants=network-online.target tailscaled.service
 
 [Service]
 Environment=HOME=/root
 ExecStartPre=/bin/sh -c 'for i in \$(seq 1 60); do tailscale ip -4 >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
-ExecStart=$LOBE $NODE_ARGS
+ExecStart=$OCADOX $NODE_ARGS
 Restart=on-failure
 RestartSec=5
 
@@ -334,54 +334,54 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable lobe-node >/dev/null
-  systemctl restart lobe-node
+  systemctl enable ocadox-node >/dev/null
+  systemctl restart ocadox-node
 else
-  pkill -f "lobe node" 2>/dev/null || true
-  HOME=/root nohup "$LOBE" $NODE_ARGS >/var/log/lobe-node.log 2>&1 &
+  pkill -f "ocadox node" 2>/dev/null || true
+  HOME=/root nohup "$OCADOX" $NODE_ARGS >/var/log/ocadox-node.log 2>&1 &
 fi
-for i in $(seq 1 20); do [ -s /root/.lobe-node-token ] && break; sleep 1; done
-TOKEN="$(cat /root/.lobe-node-token 2>/dev/null || echo "see the node's log")"
+for i in $(seq 1 20); do [ -s /root/.ocadox-node-token ] && break; sleep 1; done
+TOKEN="$(cat /root/.ocadox-node-token 2>/dev/null || echo "see the node's log")"
 
-# 6. Lobe itself, all the time (SERVER=1) ------------------------------------
+# 6. Ocadox itself, all the time (SERVER=1) ------------------------------------
 if [ "${SERVER:-}" = 1 ]; then
-  [ "$KIND" = server ] || fail "Lobe all the time needs a VPS (with systemd), not a pod that stops."
-  LOBE_PORT="${LOBE_PORT:-7879}"
+  [ "$KIND" = server ] || fail "Ocadox all the time needs a VPS (with systemd), not a pod that stops."
+  OCADOX_PORT="${OCADOX_PORT:-7879}"
   need git || apt_install git
-  [ -n "$(git config --global user.name || true)" ] || git config --global user.name "Lobe on $(hostname)"
-  [ -n "$(git config --global user.email || true)" ] || git config --global user.email "lobe@$(hostname)"
+  [ -n "$(git config --global user.name || true)" ] || git config --global user.name "Ocadox on $(hostname)"
+  [ -n "$(git config --global user.email || true)" ] || git config --global user.email "ocadox@$(hostname)"
   if [ -n "${REPO:-}" ]; then
-    WS="${WORKSPACE:-/root/lobe/projects/$(basename "$REPO" .git)}"
+    WS="${WORKSPACE:-/root/ocadox/projects/$(basename "$REPO" .git)}"
     [ -d "$WS/.git" ] || { say "Cloning $REPO"; git clone "$REPO" "$WS"; }
   else
-    WS="${WORKSPACE:-/root/lobe/projects/main}"
+    WS="${WORKSPACE:-/root/ocadox/projects/main}"
     if [ ! -d "$WS/.git" ]; then
       mkdir -p "$WS" && git -C "$WS" init -q && echo "# main" > "$WS/README.md" && git -C "$WS" add . && git -C "$WS" commit -qm "Start"
     fi
   fi
-  # Your PC can push the project straight into this copy (lobe vps push).
+  # Your PC can push the project straight into this copy (ocadox vps push).
   git -C "$WS" config receive.denyCurrentBranch updateInstead
-  say "Setting up Lobe in $WS, with the models on this GPU"
-  ( cd "$WS" && OLLAMA_HOST="http://$LISTEN:11434" "$LOBE" setup --yes --only-pulled --workspace="$WS" ) || fail "lobe setup didn't finish. Run it again by hand: cd $WS && OLLAMA_HOST=http://$LISTEN:11434 lobe setup"
+  say "Setting up Ocadox in $WS, with the models on this GPU"
+  ( cd "$WS" && OLLAMA_HOST="http://$LISTEN:11434" "$OCADOX" setup --yes --only-pulled --workspace="$WS" ) || fail "ocadox setup didn't finish. Run it again by hand: cd $WS && OLLAMA_HOST=http://$LISTEN:11434 ocadox setup"
   if [ -n "${PACK:-}" ]; then
     if [ -f "$PACK" ]; then
       say "Bringing over what your PC's brain learned"
-      "$LOBE" pack import "$PACK" --yes --no-lineup --no-adapters --workspace="$WS" >/dev/null && echo "Imported scores, lessons and commands from $PACK."
+      "$OCADOX" pack import "$PACK" --yes --no-lineup --no-adapters --workspace="$WS" >/dev/null && echo "Imported scores, lessons and commands from $PACK."
     else
       echo "PACK=$PACK isn't a file here; skipping it."
     fi
   fi
   # Images on the K80: stable-diffusion.cpp built for it (CUDA 11.4, arch 37)
   # in ollama37's build image, with the CUDA libraries it needs beside it.
-  # (Voices and music use PyTorch, which no longer supports the K80: Lobe
+  # (Voices and music use PyTorch, which no longer supports the K80: Ocadox
   # runs those on this server's processor instead.)
   if [ "$IS_K80" = yes ] && [ "${IMAGES:-1}" = 1 ]; then
-    SD=/opt/lobe-sd-k80
+    SD=/opt/ocadox-sd-k80
     build_k80 https://github.com/leejet/stable-diffusion.cpp sd-cli "$SD" || echo "Images won't run on this server; everything else does."
     if [ -x "$SD/sd-cli-k80" ] && "$SD/sd-cli-k80" --help 2>&1 | grep -qi "usage"; then
       need python3 || apt_install python3
-      # Point Lobe at it, and give a slow card more time per image.
-      python3 - "$WS/lobe.config.json" "$SD/sd-cli-k80" <<'PY'
+      # Point Ocadox at it, and give a slow card more time per image.
+      python3 - "$WS/ocadox.config.json" "$SD/sd-cli-k80" <<'PY'
 import json, sys
 p, b = sys.argv[1], sys.argv[2]
 c = json.load(open(p))
@@ -394,10 +394,10 @@ PY
     fi
   fi
 
-  cat > /etc/systemd/system/lobe.service <<EOF
+  cat > /etc/systemd/system/ocadox.service <<EOF
 [Unit]
-Description=Lobe (runs all the time; use it from your phone or browser over Tailscale)
-After=network-online.target tailscaled.service docker.service ollama.service lobe-node.service
+Description=Ocadox (runs all the time; use it from your phone or browser over Tailscale)
+After=network-online.target tailscaled.service docker.service ollama.service ocadox-node.service
 Wants=network-online.target tailscaled.service
 
 [Service]
@@ -405,7 +405,7 @@ Environment=HOME=/root
 Environment=OLLAMA_HOST=http://$LISTEN:11434
 WorkingDirectory=$WS
 ExecStartPre=/bin/sh -c 'for i in \$(seq 1 60); do tailscale ip -4 >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
-ExecStart=$LOBE serve --bind=tailscale --port=$LOBE_PORT --workspace=$WS
+ExecStart=$OCADOX serve --bind=tailscale --port=$OCADOX_PORT --workspace=$WS
 Restart=on-failure
 RestartSec=5
 
@@ -413,35 +413,35 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable lobe >/dev/null
-  systemctl restart lobe
-  for i in $(seq 1 20); do curl -fs "http://$LISTEN:$LOBE_PORT/" >/dev/null && break; sleep 1; done
-  say "Lobe runs here now, all the time"
-  ( cd "$WS" && "$LOBE" pair --port="$LOBE_PORT" --workspace="$WS" ) || true
+  systemctl enable ocadox >/dev/null
+  systemctl restart ocadox
+  for i in $(seq 1 20); do curl -fs "http://$LISTEN:$OCADOX_PORT/" >/dev/null && break; sleep 1; done
+  say "Ocadox runs here now, all the time"
+  ( cd "$WS" && "$OCADOX" pair --port="$OCADOX_PORT" --workspace="$WS" ) || true
   cat <<EOF
 
-Scan that with the Lobe phone app (or open the link in a browser on any of
+Scan that with the Ocadox phone app (or open the link in a browser on any of
 your Tailscale devices). It keeps working with your PC off: tasks, workers,
 routines and Telegram all run here. Your project is in $WS; push and pull
 with git to sync it with your PC (give it access first, e.g. gh auth login).
-More projects: clone them under /root/lobe/projects and run
-  lobe serve --bind=tailscale --port=<another port> --workspace=<folder>
+More projects: clone them under /root/ocadox/projects and run
+  ocadox serve --bind=tailscale --port=<another port> --workspace=<folder>
 EOF
 fi
 
-say "Done. This GPU is ready to run your Lobe models."
+say "Done. This GPU is ready to run your Ocadox models."
 cat <<EOF
 
 On your PC (signed in to the same Tailscale), add it:
 
-  lobe machines add http://$TS:$NODE_PORT $TOKEN
+  ocadox machines add http://$TS:$NODE_PORT $TOKEN
 
 or in the app: Limits > Machines > Add a machine, with
   Address: http://$TS:$NODE_PORT
   Token:   $TOKEN
 
 Then choose where models run: Limits > Machines > Models run on, or
-  lobe machines local off     (only on your other machines; the 3090 stays free)
+  ocadox machines local off     (only on your other machines; the 3090 stays free)
 
 More models:  $PULL <model>
 EOF
@@ -454,7 +454,7 @@ TS_AUTHKEY set). Pulled models stay if /root/.ollama is on its volume.
 EOF
 fi
 
-# For Lobe on your PC (it set this up over SSH): what it needs to add this machine.
-printf 'LOBE-RESULT {"tailscale":"%s","node":"http://%s:%s","token":"%s","kind":"%s","k80":"%s","servers":"%s","lobe":"%s","workspace":"%s"}\n' \
+# For Ocadox on your PC (it set this up over SSH): what it needs to add this machine.
+printf 'OCADOX-RESULT {"tailscale":"%s","node":"http://%s:%s","token":"%s","kind":"%s","k80":"%s","servers":"%s","ocadox":"%s","workspace":"%s"}\n' \
   "$TS" "$TS" "$NODE_PORT" "$TOKEN" "$KIND" "$IS_K80" "$SERVERS" \
-  "$( [ "${SERVER:-}" = 1 ] && echo "http://$TS:${LOBE_PORT:-7879}" )" "${WS:-}"
+  "$( [ "${SERVER:-}" = 1 ] && echo "http://$TS:${OCADOX_PORT:-7879}" )" "${WS:-}"

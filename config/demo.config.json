@@ -19,6 +19,6 @@
   "routing": "scores",
   "governor": { "vram_budget_gb": 23, "max_concurrency": 1, "temp_limit_c": 83, "pause_when_running": [] },
   "sandbox": { "mode": "none", "approval": "ask", "worktrees": true, "network": false },
-  "checker": { "commands": ["git ls-files --error-unmatch lobe-demo/NOTES.md"], "max_retries": 2, "detect": false },
+  "checker": { "commands": ["git ls-files --error-unmatch ocadox-demo/NOTES.md"], "max_retries": 2, "detect": false },
   "max_turns": 8
 }

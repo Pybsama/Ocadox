@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Lets the Lobe window call the engine and receive its events.",
+  "description": "Lets the Ocadox window call the engine and receive its events.",
   "windows": ["main", "mini"],
   "permissions": ["core:default"]
 }

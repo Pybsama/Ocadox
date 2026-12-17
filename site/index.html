@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lobe: a coding agent that runs on your own GPU</title>
-<meta name="description" content="Lobe splits each coding task into steps and hands every step to the local model that's best at it. Open source, nothing leaves your machine.">
-<meta property="og:title" content="Lobe: a coding agent that runs on your own GPU">
+<title>Ocadox: a coding agent that runs on your own GPU</title>
+<meta name="description" content="Ocadox splits each coding task into steps and hands every step to the local model that's best at it. Open source, nothing leaves your machine.">
+<meta property="og:title" content="Ocadox: a coding agent that runs on your own GPU">
 <meta property="og:description" content="A small brain model plans the work; each step goes to whichever of your local models is best at it.">
 <meta property="og:image" content="screenshot-run.png">
 <link rel="icon" href="icon.png">
@@ -14,13 +14,13 @@
 <body>
 
 <header class="bar">
-  <a class="mark" href="#top" aria-label="Lobe home"><img src="icon.png" alt="" width="28" height="28">lobe</a>
+  <a class="mark" href="#top" aria-label="Ocadox home"><img src="icon.png" alt="" width="28" height="28">ocadox</a>
   <nav aria-label="Sections">
     <a href="#how">How it works</a>
     <a href="#local">Only local</a>
     <a href="#measure">Measure it</a>
     <a href="#install">Install</a>
-    <a href="https://github.com/kennethyork/Lobe">GitHub</a>
+    <a href="https://github.com/kennethyork/Ocadox">GitHub</a>
   </nav>
 </header>
 
@@ -28,9 +28,9 @@
   <section class="hero">
     <div class="hero-copy">
       <h1>One task. Four models. One GPU.</h1>
-      <p class="lede">Lobe is a coding agent for local models. A small brain model splits your task into steps, and each step goes to whichever of your models is best at it: a coder for edits, a reasoner for debugging, a vision model to look at what it built. It swaps them through your VRAM so it all fits on one card.</p>
+      <p class="lede">Ocadox is a coding agent for local models. A small brain model splits your task into steps, and each step goes to whichever of your models is best at it: a coder for edits, a reasoner for debugging, a vision model to look at what it built. It swaps them through your VRAM so it all fits on one card.</p>
       <div class="cta">
-        <a class="btn btn-hot" href="https://github.com/kennethyork/Lobe/releases/latest">Download Lobe</a>
+        <a class="btn btn-hot" href="https://github.com/kennethyork/Ocadox/releases/latest">Download Ocadox</a>
         <a class="btn" href="#install">Install the command line</a>
       </div>
       <p class="small">Free and open source. Windows, macOS and Linux. Local models only: no cloud model ever sees your code.</p>
@@ -63,18 +63,18 @@
       <li><h3>Check</h3><p>Your tests run. If something fails, the brain plans a fix with the error in hand. If it built a page, a vision model looks at it.</p></li>
       <li><h3>Review</h3><p>Nothing touches your files until you merge. Take all of it, or pick changes one at a time, in the app or in VS Code.</p></li>
     </ol>
-    <img class="shot" src="screenshot-run.png" alt="The Lobe app during a run: the brain view shows which model is working, the VRAM bar shows what's loaded, and a command waits for approval." width="1400" height="900" loading="lazy">
+    <img class="shot" src="screenshot-run.png" alt="The Ocadox app during a run: the brain view shows which model is working, the VRAM bar shows what's loaded, and a command waits for approval." width="1400" height="900" loading="lazy">
   </section>
 
   <section class="local" id="local">
     <h2>Things only a local setup can do</h2>
-    <p class="section-lede">Your GPU is already paid for. Lobe spends its spare time getting better at your code, and it can prove that nothing left your network.</p>
+    <p class="section-lede">Your GPU is already paid for. Ocadox spends its spare time getting better at your code, and it can prove that nothing left your network.</p>
     <dl class="features">
-      <div><dt>A leaderboard of your own tasks</dt><dd>Lobe replays the tasks you've finished on each model and scores who passes your checks. Routing follows how models do on your repo, not on public benchmarks.</dd></div>
+      <div><dt>A leaderboard of your own tasks</dt><dd>Ocadox replays the tasks you've finished on each model and scores who passes your checks. Routing follows how models do on your repo, not on public benchmarks.</dd></div>
       <div><dt>A night shift</dt><dd>While you sleep, it trains small adapters on the work you merged, and keeps one only if it beats what you have on your own leaderboard.</dd></div>
       <div><dt>Tournaments</dt><dd>Hard steps can go to several models at once. Your tests pick the winner. It costs electricity, not money.</dd></div>
-      <div><dt>Offline you can check</dt><dd>Offline mode blocks anything leaving your network and lists every connection Lobe made, so you don't have to take it on trust.</dd></div>
-      <div><dt>Your house as the cluster</dt><dd>Run <code>lobe node</code> on another computer and its GPU joins in, with its own VRAM budget.</dd></div>
+      <div><dt>Offline you can check</dt><dd>Offline mode blocks anything leaving your network and lists every connection Ocadox made, so you don't have to take it on trust.</dd></div>
+      <div><dt>Your house as the cluster</dt><dd>Run <code>ocadox node</code> on another computer and its GPU joins in, with its own VRAM budget.</dd></div>
       <div><dt>Hardware limits</dt><dd>A VRAM budget, a power cap, a temperature limit, and a pause while your games or renders run.</dd></div>
       <div><dt>From your phone</dt><dd>Scan a QR code to start tasks, approve commands and merge from your phone on your home network. No cloud relay.</dd></div>
       <div><dt>Brain packs</dt><dd>Share your whole setup as one file: the model lineup, measured scores, lessons, commands and trained adapters.</dd></div>
@@ -84,16 +84,16 @@
   <section class="measure" id="measure">
     <div>
       <h2>Don't take our word for it</h2>
-      <p>Lobe comes with a head-to-head harness. It gives the same tasks to Lobe and to other agents, each alone in a fresh folder with nobody watching, then adds tests none of them saw. Run it with your models on your card and you get a table you can publish.</p>
-      <p>Pool your leaderboard with other people's with <code>lobe bench share</code>: model names, scores and your GPU, never your code or task text.</p>
+      <p>Ocadox comes with a head-to-head harness. It gives the same tasks to Ocadox and to other agents, each alone in a fresh folder with nobody watching, then adds tests none of them saw. Run it with your models on your card and you get a table you can publish.</p>
+      <p>Pool your leaderboard with other people's with <code>ocadox bench share</code>: model names, scores and your GPU, never your code or task text.</p>
     </div>
-    <pre class="term" aria-label="Example commands"><code><span class="p">$</span> lobe compare --with=aider,opencode
-<span class="c">5 task(s) × lobe, aider, opencode. Each runs alone in a fresh folder; hidden tests decide.</span>
+    <pre class="term" aria-label="Example commands"><code><span class="p">$</span> ocadox compare --with=aider,opencode
+<span class="c">5 task(s) × ocadox, aider, opencode. Each runs alone in a fresh folder; hidden tests decide.</span>
 
-<span class="p">$</span> lobe bench mine --skill=code
+<span class="p">$</span> ocadox bench mine --skill=code
 <span class="c">Replaying your last 6 tasks with each of: coder-24b, qwen3-14b…</span>
 
-<span class="p">$</span> lobe bench share --send</code></pre>
+<span class="p">$</span> ocadox bench share --send</code></pre>
   </section>
 
   <section class="runs-on">
@@ -113,23 +113,23 @@
       <div class="way">
         <h3>The app</h3>
         <p>Installers for Windows, macOS and Linux. It updates itself.</p>
-        <a class="btn btn-hot" href="https://github.com/kennethyork/Lobe/releases/latest">Download</a>
+        <a class="btn btn-hot" href="https://github.com/kennethyork/Ocadox/releases/latest">Download</a>
       </div>
       <div class="way">
         <h3>The command line on macOS or Linux</h3>
-        <div class="copy"><code id="c1">curl -fsSL https://raw.githubusercontent.com/kennethyork/Lobe/main/install.sh | sh</code><button class="btn btn-small" type="button" data-copy="c1">Copy</button></div>
+        <div class="copy"><code id="c1">curl -fsSL https://raw.githubusercontent.com/kennethyork/Ocadox/main/install.sh | sh</code><button class="btn btn-small" type="button" data-copy="c1">Copy</button></div>
         <h3>On Windows, in PowerShell</h3>
-        <div class="copy"><code id="c2">irm https://raw.githubusercontent.com/kennethyork/Lobe/main/install.ps1 | iex</code><button class="btn btn-small" type="button" data-copy="c2">Copy</button></div>
-        <p>Then, in a project: <code>lobe setup</code></p>
+        <div class="copy"><code id="c2">irm https://raw.githubusercontent.com/kennethyork/Ocadox/main/install.ps1 | iex</code><button class="btn btn-small" type="button" data-copy="c2">Copy</button></div>
+        <p>Then, in a project: <code>ocadox setup</code></p>
       </div>
     </div>
-    <p class="section-lede">Want to try it first without models? <code>lobe serve --demo</code> runs a whole task on a simulated GPU.</p>
+    <p class="section-lede">Want to try it first without models? <code>ocadox serve --demo</code> runs a whole task on a simulated GPU.</p>
   </section>
 </main>
 
 <footer class="foot">
-  <p>Lobe is open source under the Apache 2.0 license. Made by <a href="https://kennethyork.com">Kenneth York</a>.</p>
-  <p><a href="https://github.com/kennethyork/Lobe">Source</a> <a href="https://github.com/kennethyork/Lobe/issues">Report a problem</a></p>
+  <p>Ocadox is open source under the Apache 2.0 license. Made by <a href="https://kennethyork.com">Kenneth York</a>.</p>
+  <p><a href="https://github.com/kennethyork/Ocadox">Source</a> <a href="https://github.com/kennethyork/Ocadox/issues">Report a problem</a></p>
 </footer>
 
 <script>

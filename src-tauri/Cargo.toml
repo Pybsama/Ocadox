@@ -1,20 +1,20 @@
 [package]
-name = "lobe-app"
+name = "ocadox-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Lobe desktop app (Tauri)."
+description = "Ocadox desktop app (Tauri)."
 
 [lib]
-name = "lobe_app_lib"
+name = "ocadox_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-lobe-core = { path = "../crates/lobe-core", features = ["server"] }
+ocadox-core = { path = "../crates/ocadox-core", features = ["server"] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-updater = "2"
 serde_json.workspace = true

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set Lobe's version everywhere and make a release:
+# Set Ocadox's version everywhere and make a release:
 #   scripts/bump.sh 0.4.0          set the version, commit and tag v0.4.0
 #   scripts/bump.sh 0.4.0 --push   also push, which starts the release build
 # The version lives in Cargo.toml, src-tauri/tauri.conf.json and the VS Code
@@ -26,9 +26,9 @@ for p in ["src-tauri/tauri.conf.json", "editors/vscode/package.json"]:
     j["version"] = v
     open(p, "w").write(json.dumps(j, indent=2) + "\n")
 PY
-cargo update -w -q 2>/dev/null || cargo check -q -p lobe-core
+cargo update -w -q 2>/dev/null || cargo check -q -p ocadox-core
 git add Cargo.toml Cargo.lock src-tauri/tauri.conf.json editors/vscode/package.json
-git commit -qm "Lobe $v"
+git commit -qm "Ocadox $v"
 git tag "v$v"
 echo "Committed and tagged v$v."
 if [ "${2:-}" = "--push" ]; then

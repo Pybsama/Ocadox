@@ -1,9 +1,9 @@
 """Start the built desktop app in demo mode and check it really works.
 
-    python scripts/app-smoke.py path/to/lobe-app
+    python scripts/app-smoke.py path/to/ocadox-app
 
 It makes a small git project, opens the app on it, waits for the app's
-local port (.lobe/serve.json, used by the VS Code extension and `lobe mcp`),
+local port (.ocadox/serve.json, used by the VS Code extension and `ocadox mcp`),
 then through that port asks a question and runs a task with the demo models,
 and checks both finish. The app is closed at the end. Used by CI on every
 push and before every release; works on Windows, macOS and Linux.
@@ -29,7 +29,7 @@ def fail(msg, app=None, log=None):
 
 def main():
     exe = os.path.abspath(sys.argv[1])
-    ws = tempfile.mkdtemp(prefix="lobe-smoke-")
+    ws = tempfile.mkdtemp(prefix="ocadox-smoke-")
     git = lambda *a: subprocess.run(["git", *a], cwd=ws, check=True, capture_output=True)
     git("init", "-q")
     with open(os.path.join(ws, "README.md"), "w") as f:
@@ -40,7 +40,7 @@ def main():
     log = os.path.join(ws, "app.log")
     out = open(log, "w")
     app = subprocess.Popen([exe, "--demo", "--workspace=" + ws], stdout=out, stderr=subprocess.STDOUT)
-    info_path = os.path.join(ws, ".lobe", "serve.json")
+    info_path = os.path.join(ws, ".ocadox", "serve.json")
     info = None
     for _ in range(120):
         if app.poll() is not None:
@@ -53,11 +53,11 @@ def main():
                 pass
         time.sleep(1)
     if not info:
-        fail("the app never opened its local port (.lobe/serve.json)", app, log)
+        fail("the app never opened its local port (.ocadox/serve.json)", app, log)
     print("App is up on " + info["url"])
 
     def call(method, *args):
-        req = urllib.request.Request(info["url"] + "/api/" + method, data=json.dumps(list(args)).encode(), headers={"content-type": "application/json", "x-lobe-token": info["token"]})
+        req = urllib.request.Request(info["url"] + "/api/" + method, data=json.dumps(list(args)).encode(), headers={"content-type": "application/json", "x-ocadox-token": info["token"]})
         with urllib.request.urlopen(req, timeout=30) as r:
             j = json.load(r)
         if not j.get("ok"):

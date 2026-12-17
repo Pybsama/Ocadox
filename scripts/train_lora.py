@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Train a LoRA adapter on Lobe's verified examples (the night shift's default trainer).
+"""Train a LoRA adapter on Ocadox's verified examples (the night shift's default trainer).
 
     python scripts/train_lora.py --base Qwen/Qwen2.5-Coder-14B-Instruct --data train.jsonl --out adapter/
 
-The data is what Lobe exports: one {"messages": [...]} conversation per line,
+The data is what Ocadox exports: one {"messages": [...]} conversation per line,
 taken only from steps whose work passed your checks, got merged, or won a
 tournament.
 
