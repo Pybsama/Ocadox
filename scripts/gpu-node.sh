@@ -20,7 +20,7 @@
 #
 # Options (environment):
 #   TS_AUTHKEY=tskey-...   sign in to Tailscale without a browser (needed in a pod)
-#   MODELS="a b"           models to pull (default: picked for the GPU; "" pulls none)
+#   MODELS="a b|c"         models to pull ("b|c": b, or c if b won't run here; default: a lineup for the GPU; "" pulls none)
 #   NODE_PORT=7880         the node's port
 #   SERVERS="ollama"       model servers to run: ollama (ollama37 on a K80),
 #                          llamacpp (llama.cpp; built for the K80 there, with
@@ -220,20 +220,50 @@ curl -fs "http://$LISTEN:11434/api/tags" >/dev/null || fail "Ollama didn't start
 fi
 
 # 4. Models that fit -----------------------------------------------------------
+# A lineup that covers every kind of step the brain routes (code, reasoning,
+# planning, quick answers, pictures), so it has a lobe for each. These are
+# names Ocadox knows, so each turns up with its scores when you add this
+# machine. "a|b" means a, or b if a can't be pulled or won't run here (ollama37
+# is an older Ollama and may not run the newest models).
 if [ -z "${MODELS+set}" ]; then
-  # The names Ocadox knows, so they turn up as lobes when you add this machine.
-  if [ "$IS_K80" = yes ]; then MODELS="qwen3:14b qwen3.5:9b"
-  elif [ "$VRAM_MB" -ge 40000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b gemma4:26b qwen3.5:9b"
-  elif [ "$VRAM_MB" -ge 22000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b qwen3.5:9b"
-  elif [ "$VRAM_MB" -ge 14000 ]; then MODELS="qwen3:14b gpt-oss:20b qwen3.5:9b"
-  else MODELS="qwen3.5:9b qwen3:8b"
+  if [ "$IS_K80" = yes ]; then
+    # Each fits one of the K80's two 12 GB GPUs, so two run at once.
+    MODELS="qwen3:14b deepseek-r1:14b phi4:14b qwen3.5:9b|qwen3:8b qwen3-vl:8b|gemma4:e4b granite4.2:3b|lfm3:1.7b"
+  elif [ "$VRAM_MB" -ge 40000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b gemma4:26b deepseek-r1:14b qwen3-vl:8b qwen3.5:9b granite4.2:3b"
+  elif [ "$VRAM_MB" -ge 22000 ]; then MODELS="qwen3.6:27b-coding gpt-oss:20b deepseek-r1:14b qwen3-vl:8b qwen3.5:9b granite4.2:3b"
+  elif [ "$VRAM_MB" -ge 14000 ]; then MODELS="qwen3:14b gpt-oss:20b deepseek-r1:14b qwen3-vl:8b qwen3.5:9b granite4.2:3b"
+  else MODELS="qwen3.5:9b qwen3:8b gemma4:e4b|qwen3-vl:8b granite4.2:3b|lfm3:1.7b"
   fi
 fi
 if has_server ollama; then
-  for m in $MODELS; do
-    say "Pulling $m (this can take a while)"
-    $PULL "$m" || echo "Couldn't pull $m; carrying on."
+  API="http://$LISTEN:11434"
+  free_gb() { g=$(df -Pk /var/lib 2>/dev/null | awk 'NR==2 {print int($4/1048576)}'); echo "${g:-999}"; }
+  # Pulled and answers a one-word prompt on this GPU.
+  try_model() {
+    $PULL "$1" || return 1
+    curl -fs --max-time 600 "$API/api/generate" -d "{\"model\":\"$1\",\"prompt\":\"Say ok.\",\"stream\":false,\"options\":{\"num_predict\":4}}" >/dev/null && return 0
+    echo "$1 downloaded but won't run here; removing it."
+    curl -fs -X DELETE "$API/api/delete" -d "{\"model\":\"$1\"}" >/dev/null || true
+    return 1
+  }
+  GOT=""; MISSED=""
+  for slot in $MODELS; do
+    if [ "$(free_gb)" -lt 12 ]; then
+      echo "Only $(free_gb) GB of disk left, so $slot is skipped. Free some space and pull it later (ocadox vps pull-model)."
+      MISSED="$MISSED $slot"; continue
+    fi
+    done_slot=""
+    for m in $(echo "$slot" | tr '|' ' '); do
+      say "Pulling $m (this can take a while)"
+      if try_model "$m"; then GOT="$GOT $m"; done_slot=yes; break; fi
+      echo "Couldn't use $m here."
+    done
+    [ -n "$done_slot" ] || MISSED="$MISSED $slot"
   done
+  # Unload them all again; Ocadox loads what each step needs.
+  for m in $GOT; do curl -fs "$API/api/generate" -d "{\"model\":\"$m\",\"keep_alive\":0}" >/dev/null || true; done
+  say "Models ready:${GOT:- none}"
+  [ -z "$MISSED" ] || echo "Not pulled:$MISSED"
 fi
 
 # 4b. llama.cpp, with llama-swap switching between its models -----------------

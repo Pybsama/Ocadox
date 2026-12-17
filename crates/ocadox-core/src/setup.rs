@@ -341,6 +341,35 @@ mod ollama_host_tests {
     }
 
     #[test]
+    fn the_vps_lineups_give_the_brain_a_lobe_for_every_kind_of_step() {
+        // The model lists gpu-node.sh pulls, per GPU size ("a|b": b if a won't run).
+        let script = crate::vps::SCRIPT;
+        let lists: Vec<(&str, f64)> = script
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim();
+                let vram = if l.starts_with("MODELS=\"qwen3:14b deepseek") { 22.35 } else if l.contains("-ge 40000 ]; then MODELS=") { 44.0 } else if l.contains("-ge 22000 ]; then MODELS=") { 24.0 } else if l.contains("-ge 14000 ]; then MODELS=") { 16.0 } else if l.starts_with("else MODELS=") { 12.0 } else { return None };
+                Some((l.split("MODELS=\"").nth(1)?.split('"').next()?, vram))
+            })
+            .collect();
+        assert_eq!(lists.len(), 5, "{lists:?}");
+        let known: Vec<String> = preset_models().iter().map(|m| m.model.clone()).collect();
+        for (list, vram) in lists {
+            // Every name is one Ocadox has scores for.
+            for name in list.split([' ', '|']) {
+                assert!(known.contains(&name.to_string()), "{name} isn't a preset model");
+            }
+            // With each slot's first choice, every kind of step has a lobe.
+            let first: Vec<String> = list.split(' ').map(|s| s.split('|').next().unwrap_or("").to_string()).collect();
+            let got = pulled_lineup(vram, &first);
+            for s in crate::config::SKILLS {
+                assert!(got.iter().any(|m| m.skills.get(s).copied().unwrap_or(0.0) > 0.0), "{s} has no lobe on {vram} GB: {first:?}");
+            }
+            assert!(got.len() >= 4, "only {} lobes on {vram} GB", got.len());
+        }
+    }
+
+    #[test]
     fn ollama_host_is_read_like_ollama_reads_it() {
         let cases = [
             ("100.101.102.103", "http://100.101.102.103:11434"),
