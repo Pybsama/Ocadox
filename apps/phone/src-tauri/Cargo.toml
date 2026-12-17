@@ -3,7 +3,7 @@
 # CI builds it with the Android tools. See apps/phone/README.md.
 [package]
 name = "ocadox-phone"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2021"
 license = "MIT"
 description = "The Ocadox phone app: Ocadox on your PC, from your phone."
