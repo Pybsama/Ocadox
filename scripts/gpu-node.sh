@@ -388,9 +388,14 @@ if has_server llamacpp; then
   fi
   if ! need llama-swap; then
     say "Installing llama-swap"
-    url="$(curl -fsSL https://api.github.com/repos/mostlygeek/llama-swap/releases/latest | grep -o 'https://[^"]*linux_amd64\.tar\.gz' | head -1)"
+    url="$(curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused https://api.github.com/repos/mostlygeek/llama-swap/releases/latest | grep -o 'https://[^"]*linux_amd64\.tar\.gz' | head -1)"
     [ -n "$url" ] || fail "Couldn't find llama-swap's download."
-    curl -fsSL "$url" | tar -xz -C /usr/local/bin llama-swap
+    # Download first, retrying (a refused connection is often a brief blip),
+    # so a failed download says so instead of tar choking on nothing.
+    curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o /tmp/llama-swap.tar.gz "$url" \
+      || fail "Couldn't download llama-swap from GitHub. Check this server can reach it (curl -sI https://github.com), then run the setup again."
+    tar -xzf /tmp/llama-swap.tar.gz -C /usr/local/bin llama-swap || fail "llama-swap's download was damaged. Run the setup again."
+    rm -f /tmp/llama-swap.tar.gz
   fi
   echo "models:" > /etc/ocadox/llama-swap.yaml
   : > /etc/ocadox/gguf-sources
