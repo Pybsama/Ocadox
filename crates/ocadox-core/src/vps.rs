@@ -457,6 +457,8 @@ pub struct SetupOpts {
     pub llamacpp_models: String,
     pub vllm_model: String,
     pub images: Option<bool>,
+    /// A folder on a bigger disk for models, Docker's storage and builds.
+    pub data_dir: String,
     /// Sign in to Tailscale without a browser (not saved).
     pub ts_authkey: String,
 }
@@ -484,6 +486,9 @@ fn env_line(o: &SetupOpts) -> String {
     }
     if o.images == Some(false) {
         put("IMAGES", "0");
+    }
+    if !o.data_dir.trim().is_empty() {
+        put("DATA_DIR", o.data_dir.trim());
     }
     if !o.ts_authkey.trim().is_empty() {
         put("TS_AUTHKEY", o.ts_authkey.trim());
@@ -909,6 +914,18 @@ mod tests {
     }
 
     #[test]
+    fn models_and_docker_can_live_on_a_bigger_disk() {
+        let o = SetupOpts { data_dir: " /mnt/data ".into(), ..Default::default() };
+        assert!(super::env_line(&o).contains("DATA_DIR='/mnt/data'"));
+        assert!(!super::env_line(&SetupOpts::default()).contains("DATA_DIR"));
+        let s = super::SCRIPT;
+        // Refuses a folder on the system disk, moves Docker's storage, and remembers it.
+        assert!(s.contains("is on the same disk as the system"));
+        assert!(s.contains("c[\"data-root\"] = sys.argv[1]") && s.contains("RequiresMountsFor="));
+        assert!(s.contains("/etc/ocadox/data-dir") && s.contains("MODEL_DIR=\"$BIG/ocadox-models\""));
+    }
+
+    #[test]
     fn llama_cpp_for_the_k80_is_the_commit_ollama37_builds() {
         // The newest llama.cpp stopped compiling with CUDA 11.4, the last CUDA
         // for a K80; the commit ollama37 vendors does.
@@ -926,7 +943,7 @@ mod tests {
         // the lookup after it stopped the setup with the program already built.
         let after = &s[s.find("set -o pipefail").expect("pipefail")..];
         assert!(after.find("set +o pipefail").expect("turned off") < after.find("bin=\"\"").expect("the lookup"));
-        assert!(s.contains("/var/cache/ocadox-k80/$prog"));
+        assert!(s.contains("${DATA_DIR:-/var/cache}/ocadox-k80/$prog"));
     }
 
     #[test]

@@ -348,6 +348,7 @@ ocadox machines run here        # only this computer (the others are kept)</code
 <p><strong>Connecting is one step.</strong> Paste the server the way your provider sent it (<code>root@203.0.113.5</code>, <code>root@203.0.113.5:2222</code>, or the whole <code>ssh -p 2222 root@203.0.113.5</code> line) and its password, and press <em>Connect</em>. Ocadox logs in with the password once, adds its own SSH key to the server, and from then on uses the key; the password isn't saved anywhere. Then it goes straight on to choosing what runs there. If the server has no password (some providers only take keys), Ocadox shows one line to paste into the provider's web console, and <em>Connect</em> works after that.</p>
 <pre><code class="lang-bash">ocadox vps add root@203.0.113.5     # connects; asks for the password once if the server doesn&#x27;t know Ocadox&#x27;s key yet
 ocadox vps setup --server           # driver (it reboots the server once and carries on), Tailscale, ollama37 on a K80, models, Ocadox all the time
+ocadox vps setup --data-dir=/mnt/data   # models, Docker&#x27;s storage and builds on a bigger disk mounted at /mnt/data (what&#x27;s there already moves)
 ocadox vps status                   # GPU, services, models, disk
 ocadox vps pull-model qwen3:14b     # or a GGUF for llama.cpp: unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf
 ocadox vps restart k80 ollama37     # or ocadox, ocadox-node, ocadox-llama-swap, ollama, vllm, tailscaled

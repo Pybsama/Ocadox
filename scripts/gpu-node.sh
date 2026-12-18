@@ -40,6 +40,10 @@
 #                          my-brain --no-adapters on the PC, then copy it here)
 #   OCADOX_PORT=7879         Ocadox's port
 #   IMAGES=0               on a K80, skip building the K80 version of the image maker
+#   DATA_DIR=/mnt/data     keep models, Docker's storage and builds on this disk
+#                          (a bigger one mounted there) instead of the main disk;
+#                          what's already downloaded is moved there, and later
+#                          setups keep using it
 set -eu
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -155,7 +159,71 @@ docker_gpu() {
   after_tailscale /etc/systemd/system/docker.service.d/ocadox-after-tailscale.conf ""
   systemctl daemon-reload
   systemctl restart docker
+  docker_on_data_dir
   DOCKER_READY=yes
+}
+
+# DATA_DIR: keep big things on another disk ------------------------------------
+# Check it's a folder on a different disk from the system, before anything is
+# put there.
+# Remembered, so running the setup again without it keeps using that disk.
+[ -n "${DATA_DIR:-}" ] || DATA_DIR=$(cat /etc/ocadox/data-dir 2>/dev/null || true)
+if [ -n "${DATA_DIR:-}" ]; then
+  DATA_DIR="${DATA_DIR%/}"
+  [ -d "$DATA_DIR" ] || fail "There's no folder $DATA_DIR. Mount the disk there first (see lsblk), then run the setup again."
+  if [ "$(df -P "$DATA_DIR" | awk 'NR==2 {print $1}')" = "$(df -P / | awk 'NR==2 {print $1}')" ]; then
+    fail "$DATA_DIR is on the same disk as the system. Mount the bigger disk there first (mount /dev/... $DATA_DIR, and add it to /etc/fstab), then run the setup again."
+  fi
+  mkdir -p /etc/ocadox && echo "$DATA_DIR" > /etc/ocadox/data-dir
+  say "Keeping models and builds on $DATA_DIR ($(df -Ph "$DATA_DIR" | awk 'NR==2 {print $4}') free)"
+fi
+BIG="${DATA_DIR:-/var/lib}"
+
+# Move Docker's storage (Ollama's models, vLLM's cache, images) to DATA_DIR,
+# once, keeping every container and volume.
+docker_on_data_dir() {
+  [ -n "${DATA_DIR:-}" ] || return 0
+  new="$DATA_DIR/docker"
+  old=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)
+  [ "$old" = "$new" ] && return 0
+  need python3 || apt_install python3
+  used=$(du -sk "$old" 2>/dev/null | awk '{print $1}')
+  free=$(df -Pk "$DATA_DIR" | awk 'NR==2 {print $4}')
+  [ "${used:-0}" -lt "${free:-0}" ] || fail "Docker's storage doesn't fit on $DATA_DIR."
+  say "Moving Docker's storage (models included) to $new"
+  systemctl stop docker docker.socket
+  mkdir -p "$new"
+  cp -a "$old/." "$new/" || { systemctl start docker; fail "Couldn't copy Docker's storage to $new. Nothing was changed."; }
+  python3 - "$new" <<'PY'
+import json, os, sys
+p = "/etc/docker/daemon.json"
+c = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
+c["data-root"] = sys.argv[1]
+os.makedirs("/etc/docker", exist_ok=True)
+json.dump(c, open(p, "w"), indent=2)
+PY
+  # Docker waits for the disk to be mounted at boot.
+  mkdir -p /etc/systemd/system/docker.service.d
+  printf '[Unit]\nRequiresMountsFor=%s\n' "$DATA_DIR" > /etc/systemd/system/docker.service.d/ocadox-data-dir.conf
+  systemctl daemon-reload
+  systemctl start docker
+  if [ "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null)" = "$new" ]; then
+    rm -rf "$old"
+    echo "Docker's storage is on $DATA_DIR now."
+  else
+    fail "Docker didn't start with its storage on $new; the old copy is still in $old."
+  fi
+}
+
+# Move a folder of downloads to DATA_DIR, once.
+move_to_data() {
+  from="$1"; to="$2"
+  [ "$from" = "$to" ] && return 0
+  if [ -d "$from" ] && [ -n "$(ls -A "$from" 2>/dev/null)" ]; then
+    say "Moving $from to $to"
+    mkdir -p "$to"
+    cp -a "$from/." "$to/" && rm -rf "$from"
+  fi
 }
 
 # The llama.cpp commit ollama37 builds for the K80. Newer llama.cpp stops
@@ -189,7 +257,7 @@ build_k80() {
   mkdir -p "$out"
   # The source and build folders stay on this server until the build works,
   # so running the setup again only rebuilds what's left, not everything.
-  work="/var/cache/ocadox-k80/$prog"
+  work="${DATA_DIR:-/var/cache}/ocadox-k80/$prog"
   mkdir -p "$work"
   docker run --rm -v "$out:/out" -v "$work:/work" -e REPO="$repo" -e PROG="$prog" -e PKGS="$pkgs" -e REF="$ref" -e JOBS="$(build_jobs)" dogkeeper886/ollama37-builder:latest bash -lc '
     set -e
@@ -339,7 +407,7 @@ if [ -z "${MODELS+set}" ]; then
 fi
 if has_server ollama; then
   API="http://$LISTEN:11434"
-  free_gb() { g=$(df -Pk /var/lib 2>/dev/null | awk 'NR==2 {print int($4/1048576)}'); echo "${g:-999}"; }
+  free_gb() { g=$(df -Pk "$BIG" 2>/dev/null | awk 'NR==2 {print int($4/1048576)}'); echo "${g:-999}"; }
   # Pulled and answers a one-word prompt on this GPU.
   try_model() {
     $PULL "$1" || return 1
@@ -378,7 +446,8 @@ if has_server llamacpp; then
     else LLAMACPP_MODELS="unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf"
     fi
   fi
-  MODEL_DIR=/var/lib/ocadox-models
+  MODEL_DIR="$BIG/ocadox-models"
+  move_to_data /var/lib/ocadox-models "$MODEL_DIR"
   mkdir -p "$MODEL_DIR" /etc/ocadox
   if [ "$IS_K80" = yes ]; then
     build_k80 https://github.com/ggml-org/llama.cpp llama-server /opt/ocadox-llama-k80 "" "$(llamacpp_k80_commit)" || fail "llama.cpp didn't build for the K80. SERVERS=ollama still works."

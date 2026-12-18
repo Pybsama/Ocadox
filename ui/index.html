@@ -203,6 +203,7 @@
             <label class="field"><span>Ollama models (blank: a lobe for every kind of step, sized for its GPU; a|b means b if a won't run there)</span><input type="text" id="vsModels" placeholder="qwen3:14b deepseek-r1:14b qwen3-vl:8b|gemma4:e4b"></label>
             <label class="field"><span>llama.cpp GGUF files (owner/repo/file.gguf)</span><input type="text" id="vsGguf" placeholder="unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf"></label>
             <label class="field"><span>vLLM model</span><input type="text" id="vsVllmModel" placeholder="Qwen/Qwen3-14B-AWQ"></label>
+            <label class="field"><span>Keep models on another disk (a folder where it's mounted; what's already downloaded moves there)</span><input type="text" id="vsDataDir" placeholder="/mnt/data" spellcheck="false"></label>
             <label class="field"><span>Tailscale auth key (optional: signs it in without the link)</span><input type="password" id="vsAuth" autocomplete="off"></label>
             <label class="check"><input type="checkbox" id="vsImages" checked> On a K80, build its image maker too</label>
           </details>

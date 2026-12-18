@@ -779,6 +779,7 @@ You don't have to log in to the server yourself: Limits > Machines > **Set up a 
 ```bash
 ocadox vps add root@203.0.113.5     # connects; asks for the password once if the server doesn't know Ocadox's key yet
 ocadox vps setup --server           # driver (it reboots the server once and carries on), Tailscale, ollama37 on a K80, models, Ocadox all the time
+ocadox vps setup --data-dir=/mnt/data   # models, Docker's storage and builds on a bigger disk mounted at /mnt/data (what's there already moves)
 ocadox vps status                   # GPU, services, models, disk
 ocadox vps pull-model qwen3:14b     # or a GGUF for llama.cpp: unsloth/Qwen3-14B-GGUF/Qwen3-14B-Q4_K_M.gguf
 ocadox vps restart k80 ollama37     # or ocadox, ocadox-node, ocadox-llama-swap, ollama, vllm, tailscaled

@@ -856,7 +856,8 @@ async fn real_main() -> Result<()> {
   ocadox tune                       write faster server settings (llama-swap, Ollama) to .ocadox/tune/
   ocadox docs [query] [--package=x]  your locked packages, or search their real APIs offline
   ocadox vps add root@<address>     connect a VPS or rented GPU server over SSH (an address, or paste the ssh line your provider gave you; asks for the password once)
-  ocadox vps setup [id] [--server]  set it up: driver, Tailscale, Ollama/ollama37, models; --server runs Ocadox there all the time
+  ocadox vps setup [id] [--server]  set it up: driver, Tailscale, Ollama/ollama37, models; --server runs Ocadox there all the time;
+                                    --data-dir=/mnt/data keeps models and Docker's storage on a bigger disk mounted there
              [--servers='ollama llamacpp vllm'] [--models=...] [--llamacpp=owner/repo/file.gguf] [--repo=URL]
   ocadox vps status|logs [id]       its GPU, services and models; a service's log
   ocadox vps pull-model|remove-model [id] <model>   qwen3:14b, or owner/repo/file.gguf for llama.cpp
@@ -2015,6 +2016,7 @@ async fn vps_cmd(a: &Args) -> anyhow::Result<()> {
                 llamacpp_models: flag("llamacpp"),
                 vllm_model: flag("vllm"),
                 images: a.flags.contains_key("no-images").then_some(false),
+                data_dir: flag("data-dir"),
                 ts_authkey: flag("ts-authkey"),
             };
             let mut rx = e.bus.subscribe();

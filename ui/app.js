@@ -1923,7 +1923,7 @@
       if (!servers) { toast('Choose at least one model server.'); return; }
       const opts = {
         server: $('vsServer').checked, repo: $('vsRepo').value.trim(), servers,
-        llamacpp_models: $('vsGguf').value.trim(), vllm_model: $('vsVllmModel').value.trim(),
+        llamacpp_models: $('vsGguf').value.trim(), vllm_model: $('vsVllmModel').value.trim(), data_dir: $('vsDataDir').value.trim(),
         images: $('vsImages').checked, ts_authkey: $('vsAuth').value.trim(),
       };
       if ($('vsModels').value.trim()) opts.models = $('vsModels').value.trim();
