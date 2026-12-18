@@ -909,6 +909,26 @@ mod tests {
     }
 
     #[test]
+    fn ollama37_is_seen_using_the_k80_whatever_case_it_logs() {
+        // The newest ollama37 logs "library=CUDA"; older builds wrote "cuda".
+        // A case-sensitive check stopped the setup with a working K80.
+        let s = super::SCRIPT;
+        let line = s.lines().find(|l| l.contains("docker logs ollama37") && l.contains("inference compute")).expect("the GPU check");
+        let pattern = "grep -ic 'inference compute.*library=cuda'";
+        assert!(line.contains(pattern), "{line}");
+        #[cfg(unix)]
+        {
+            let count = |log: &str| {
+                let out = std::process::Command::new("sh").arg("-c").arg(format!("printf '%s\\n' \"$1\" | {pattern} || true")).arg("sh").arg(log).output().expect("sh");
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            };
+            assert_eq!(count("level=INFO msg=\"inference compute\" id=GPU-0 library=CUDA compute=3.7"), "1");
+            assert_eq!(count("msg=\"inference compute\" id=GPU-0 library=cuda compute=3.7"), "1");
+            assert_eq!(count("msg=\"inference compute\" id=cpu library=cpu"), "0");
+        }
+    }
+
+    #[test]
     fn update_keeps_ollama37_on_the_newest_build() {
         let u = super::OLLAMA37_UPDATE;
         assert!(u.contains("docker pull -q dogkeeper886/ollama37:latest") && u.contains("-v ollama-data:/root/.ollama") && u.contains("nvidia-modprobe -u -c=0"));

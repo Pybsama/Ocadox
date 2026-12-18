@@ -232,10 +232,12 @@ UNIT
       -p "$LISTEN:11434:11434" \
       dogkeeper886/ollama37:latest >/dev/null
   }
-  # Ollama logs "inference compute ... library=cuda" for each GPU it can use.
+  # Ollama logs "inference compute ... library=CUDA" for each GPU it can use
+  # (older builds wrote "cuda"; with no GPU it logs "library=cpu"). Finding
+  # both of a K80's GPUs can take a while, so wait up to a minute.
   sees_gpus() {
-    for i in $(seq 1 20); do
-      n=$(docker logs ollama37 2>&1 | grep -c 'inference compute.*library=cuda' || true)
+    for i in $(seq 1 60); do
+      n=$(docker logs ollama37 2>&1 | grep -ic 'inference compute.*library=cuda' || true)
       [ "${n:-0}" -gt 0 ] && { echo "ollama37 sees $n GPU(s)."; return 0; }
       sleep 1
     done
