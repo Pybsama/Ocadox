@@ -2,7 +2,7 @@
   "name": "ocadox",
   "displayName": "Ocadox",
   "description": "Ocadox in VS Code: chat with your local-model agents in the sidebar, see which model did each part, fix problems with one click, use /commands and @files, give jobs to your workers, review and merge changes hunk by hunk, and inline completion from your own GPU.",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "publisher": "kennethyork",
   "license": "MIT",
   "repository": {

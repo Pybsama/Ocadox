@@ -17,9 +17,9 @@ Drive Ocadox from your editor. It talks to the Ocadox app open on the same proje
 
 1. Open the Ocadox app on your project folder, or run `ocadox serve` in it. Either writes `.ocadox/serve.json`, which the extension reads to connect.
 2. Install the extension, either way:
-   - Copy this folder to your extensions folder as `kennethyork.ocadox-0.4.4`
+   - Copy this folder to your extensions folder as `kennethyork.ocadox-0.4.5`
      (Windows: `%USERPROFILE%\.vscode\extensions\`, macOS/Linux: `~/.vscode/extensions/`), then restart VS Code.
-   - Or package it: `npx @vscode/vsce package` in this folder, then `code --install-extension ocadox-0.4.4.vsix`.
+   - Or package it: `npx @vscode/vsce package` in this folder, then `code --install-extension ocadox-0.4.5.vsix`.
 
 If Ocadox runs somewhere else (another machine through an SSH tunnel), set `ocadox.url` and `ocadox.token` in your settings.
 

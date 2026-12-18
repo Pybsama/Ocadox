@@ -4,7 +4,7 @@ members = ["crates/ocadox-core", "crates/ocadox-cli", "src-tauri"]
 default-members = ["crates/ocadox-core", "crates/ocadox-cli"]
 
 [workspace.package]
-version = "0.4.4"
+version = "0.4.5"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/kennethyork/Ocadox"
