@@ -156,3 +156,47 @@ main > section + section { border-top: 1px solid var(--rule); }
   .st { grid-template-columns: 52px 1fr; }
   .who { grid-column: 2; text-align: left; }
 }
+
+/* Wherever you work: the terminal wide, the phone in a frame beside it. */
+.places { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr); gap: clamp(28px, 4vw, 56px); align-items: start; margin: 36px 0 8px; }
+.place { margin: 0; }
+.place figcaption { margin-top: 16px; color: var(--bone-dim); font-size: 16px; max-width: 60ch; }
+.place figcaption b { color: var(--bone); font-weight: 700; }
+.phone { border: 1px solid var(--rule-strong); border-radius: 34px; padding: 10px; background: var(--deep); max-width: 300px; }
+.phone img { display: block; width: 100%; height: auto; border-radius: 26px; }
+.features.three { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 40px; }
+
+/* All your GPUs: copy beside a replica of the top bar, one line per machine. */
+.gpus { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(32px, 5vw, 72px); align-items: start; }
+.gpus .features { grid-template-columns: 1fr; margin-top: 24px; }
+.machines { background: var(--deep); border: 1px solid var(--rule-strong); padding: 22px 24px; position: sticky; top: 24px; }
+.m-row { display: grid; grid-template-columns: 1.15fr 1.5fr 1.1fr 1fr 1fr; gap: 14px; align-items: end; padding: 12px 0; border-bottom: 1px solid var(--rule); font-size: 15px; white-space: nowrap; }
+.m-head { color: var(--bone-dim); font-size: 13px; padding-top: 0; }
+.m-who { display: flex; align-items: center; gap: 8px; color: var(--bone-dim); overflow: hidden; text-overflow: ellipsis; }
+.m-who i { width: 8px; height: 8px; border-radius: 50%; background: var(--rule-strong); flex: none; }
+.m-who i.on { background: var(--cold); }
+.m-vram b { display: block; font-weight: 500; }
+.m-bar { display: block; height: 4px; background: var(--panel); margin-top: 6px; }
+.m-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--hot-1), var(--hot-2)); }
+.m-bar.cold i { background: var(--cold); }
+.m-note { margin: 16px 0 0; font-size: 15px; color: var(--bone-dim); }
+
+/* Not just code: one ruled line per kind of thing it makes. */
+.kinds { list-style: none; padding: 0; margin: 32px 0 0; border-top: 2px solid var(--hot-1); }
+.kinds li { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--rule); align-items: baseline; }
+.kinds b { font-size: 24px; letter-spacing: -.01em; }
+.kinds span { color: var(--bone-dim); max-width: 60ch; }
+
+@media (max-width: 1100px) {
+  .gpus { grid-template-columns: 1fr; }
+  .machines { position: static; }
+}
+@media (max-width: 900px) {
+  .places, .features.three { grid-template-columns: 1fr; }
+  .phone { max-width: 280px; }
+  .m-row { grid-template-columns: 1fr 1.4fr 1fr; }
+  .m-row > :nth-child(4), .m-row > :nth-child(5) { display: none; }
+}
+@media (max-width: 560px) {
+  .kinds li { grid-template-columns: 1fr; gap: 4px; }
+}

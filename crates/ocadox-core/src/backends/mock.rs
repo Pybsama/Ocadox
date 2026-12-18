@@ -188,6 +188,22 @@ fn act(system: &str, last_user: &str, turn: usize, model: &str) -> String {
         }
         return json!({"tool": "finish", "args": {"summary": format!("Decided: new code goes in ocadox-demo/. ({goal})")}}).to_string();
     }
+    let none = file.is_empty() || file == "none named";
+    // Fixing what the demo's checker asked for (agent mode names no files).
+    if none && goal.contains("ocadox-demo/NOTES.md") && turn == 1 {
+        return json!({"tool": "write_file", "args": {"path": "ocadox-demo/NOTES.md", "content": "# Notes\n\nAdded because this project's checks expect it.\n"}}).to_string();
+    }
+    // Agent mode: the whole task in one go, the module and then its test.
+    // It also adds the NOTES.md this project's checks want, as a model that
+    // read the project's lessons would.
+    if none && !goal.contains("ocadox-demo/NOTES.md") && !goal.starts_with("Answer the question") && (1..=3).contains(&turn) {
+        let (path, content) = match turn {
+            1 => ("ocadox-demo/main.rs", format!("// {goal}\npub fn ocadox_demo(name: &str) -> String {{\n    format!(\"hello, {{name}}\")\n}}\n")),
+            2 => ("ocadox-demo/main_test.rs", "use super::ocadox_demo;\n\n#[test]\nfn greets() {\n    assert_eq!(ocadox_demo(\"ada\"), \"hello, ada\");\n}\n".to_string()),
+            _ => ("ocadox-demo/NOTES.md", format!("# Notes\n\n{goal}: the greeting is in main.rs, tested in main_test.rs.\n")),
+        };
+        return json!({"tool": "write_file", "args": {"path": path, "content": content}}).to_string();
+    }
     if !file.is_empty() && file != "none named" && turn == 1 {
         let content = if file.ends_with(".html") {
             page(goal.starts_with("Fix these visual problems"), model, system)
