@@ -158,22 +158,27 @@ docker_gpu() {
   DOCKER_READY=yes
 }
 
-# A K80 build of a ggml program (llama.cpp, stable-diffusion.cpp): CUDA 11.4,
-# architecture 37, in ollama37's build image, with its CUDA libraries beside
-# it and a wrapper that finds them. $1: repo URL, $2: program, $3: folder.
+# A K80 build of a ggml program (llama.cpp, stable-diffusion.cpp, kokoro.cpp):
+# CUDA 11.4, architecture 37, in ollama37's build image, with its CUDA
+# libraries beside it and a wrapper that finds them. $1: repo URL, $2: program,
+# $3: folder, $4: packages the build needs (yum/dnf names; apt names after a /).
 build_k80() {
-  repo="$1"; prog="$2"; out="$3"
+  repo="$1"; prog="$2"; out="$3"; pkgs="${4:-}"
   [ -x "$out/$prog-k80" ] && return 0
   docker_gpu
   say "Building $prog for the K80 (this takes a while)"
   mkdir -p "$out"
-  docker run --rm -v "$out:/out" -e REPO="$repo" -e PROG="$prog" dogkeeper886/ollama37-builder:latest bash -lc '
+  docker run --rm -v "$out:/out" -e REPO="$repo" -e PROG="$prog" -e PKGS="$pkgs" dogkeeper886/ollama37-builder:latest bash -lc '
     set -e
     command -v git >/dev/null || { (dnf -y install git || yum -y install git || (apt-get update && apt-get install -y git)) >/dev/null; }
+    if [ -n "$PKGS" ]; then
+      rpm=${PKGS%%/*}; deb=${PKGS#*/}
+      { (dnf -y install epel-release || yum -y install epel-release || true) && (dnf -y install $rpm || yum -y install $rpm); } >/dev/null 2>&1 || { apt-get update && apt-get install -y $deb; } >/dev/null
+    fi
     git clone --recursive --depth 1 "$REPO" /src
-    cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DSD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF
+    cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DSD_CUDA=ON -DKOKORO_CUDA=ON -DKOKORO_VULKAN=OFF -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF
     cmake --build /b -j"$(nproc)"
-    bin=$(ls /b/bin/$PROG /b/bin/${PROG%-cli} 2>/dev/null | head -1)
+    bin=$(ls /b/bin/$PROG /b/bin/${PROG%-cli} /b/$PROG 2>/dev/null | head -1)
     cp "$bin" /out/$PROG
     for lib in $(ldd /out/$PROG | awk "/cublas|cudart|libggml|libllama|libmtmd/ {print \$3}"); do cp -L "$lib" /out/; done
   ' || { echo "Couldn't build $prog for the K80."; return 1; }
@@ -472,7 +477,32 @@ m["bin"] = b
 m["timeout_secs"] = max(int(m.get("timeout_secs", 1800)), 5400)
 json.dump(c, open(p, "w"), indent=2)
 PY
-      echo "Images will run on the K80 (slowly: expect minutes per image)."
+      echo "Images and video will run on the K80 (slowly: minutes per image, an hour or more per short video)."
+    fi
+    # Voices on the K80: kokoro.cpp built for it (Qwen3-TTS needs PyTorch, which
+    # dropped the K80, so it would run on the processor). espeak-ng reads the text.
+    KO=/opt/ocadox-kokoro-k80
+    apt_install libespeak-ng1 espeak-ng-data >/dev/null 2>&1 || true
+    if build_k80 https://github.com/simonfxr/kokoro.cpp kokoro-cli "$KO" "espeak-ng-devel/libespeak-ng-dev" && "$KO/kokoro-cli-k80" --help 2>&1 | grep -qi "usage"; then
+      python3 - "$WS/ocadox.config.json" "$KO/kokoro-cli-k80" <<'PY'
+import json, sys
+p, b = sys.argv[1], sys.argv[2]
+c = json.load(open(p))
+c.setdefault("audio", {})["kokoro_bin"] = b
+json.dump(c, open(p, "w"), indent=2)
+PY
+      echo "Voices will run on the K80 (Kokoro, 54 built-in voices)."
+    else
+      echo "Kokoro couldn't be built for the K80, so voices run on the processor (Qwen3-TTS), more slowly."
+    fi
+    # Download what they use now, rather than on the first request.
+    FREE_GB=$(df -Pk /root | awk 'NR==2 {print int($4/1048576)}')
+    if [ "${FREE_GB:-0}" -ge 30 ]; then
+      say "Downloading the K80's image, video and voice models (about 22 GB)"
+      (cd "$WS" && OCADOX_HOME=/root/.ocadox "$OCADOX" media setup k80-image,k80-video) || echo "The image and video models didn't all download; Ocadox fetches the rest on first use."
+      [ -x "$KO/kokoro-cli-k80" ] && { (cd "$WS" && OCADOX_HOME=/root/.ocadox "$OCADOX" audio setup kokoro) || echo "Kokoro's voices didn't download; run: ocadox audio setup kokoro"; }
+    else
+      echo "Only ${FREE_GB:-?} GB of disk left, so the image, video and voice models weren't downloaded. Free space, then run: ocadox media setup k80-image,k80-video and ocadox audio setup kokoro"
     fi
   fi
 

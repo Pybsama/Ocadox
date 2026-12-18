@@ -132,6 +132,40 @@ pub const PRESETS: &[Preset] = &[
         height: 704,
         fps: 24,
     },
+    // For a Tesla K80 (the VPS setup builds sd-cli for it): fits one of its
+    // 12 GB GPUs, text encoders on the processor, no flash attention (Kepler
+    // has none). Picked over the others whenever the GPU is a Kepler.
+    Preset {
+        id: "k80-image",
+        kind: "image",
+        quality: "k80",
+        label: "K80 images: Flux.1 schnell (smaller), 4 steps; minutes each",
+        files: &[
+            File { flag: "--diffusion-model", repo: "second-state/FLUX.1-schnell-GGUF", path: "flux1-schnell-Q4_0.gguf", gb: 6.8 },
+            File { flag: "--vae", repo: "second-state/FLUX.1-schnell-GGUF", path: "ae.safetensors", gb: 0.34 },
+            File { flag: "--clip_l", repo: "second-state/FLUX.1-schnell-GGUF", path: "clip_l.safetensors", gb: 0.25 },
+            File { flag: "--t5xxl", repo: "second-state/FLUX.1-schnell-GGUF", path: "t5xxl-Q8_0.gguf", gb: 5.1 },
+        ],
+        args: &["--cfg-scale", "1.0", "--sampling-method", "euler", "--steps", "4", "--clip-on-cpu", "--vae-tiling"],
+        width: 768,
+        height: 768,
+        fps: 0,
+    },
+    Preset {
+        id: "k80-video",
+        kind: "video",
+        quality: "k80",
+        label: "K80 video: Wan 2.1 1.3B, short 480p clips; an hour or more each",
+        files: &[
+            File { flag: "--diffusion-model", repo: "Comfy-Org/Wan_2.1_ComfyUI_repackaged", path: "split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors", gb: 2.84 },
+            File { flag: "--vae", repo: "Comfy-Org/Wan_2.1_ComfyUI_repackaged", path: "split_files/vae/wan_2.1_vae.safetensors", gb: 0.25 },
+            UMT5,
+        ],
+        args: &["-M", "vid_gen", "--cfg-scale", "6.0", "--sampling-method", "euler", "--clip-on-cpu", "--vae-tiling", "--flow-shift", "3.0"],
+        width: 832,
+        height: 480,
+        fps: 16,
+    },
 ];
 
 const VIDEO_NEGATIVE: &str = "blurry, low quality, distorted, deformed, static, still frame, watermark, subtitles, text artifacts, jpeg artifacts, ugly";
@@ -202,7 +236,8 @@ pub fn status(engine: &Engine) -> Value {
         "program": bin(engine),
         "image_quality": cfg.image_quality,
         "video_quality": cfg.video_quality,
-        "presets": PRESETS.iter().map(|p| {
+        // The K80 settings only where there's a K80.
+        "presets": PRESETS.iter().filter(|p| p.quality != "k80" || on_kepler(engine)).map(|p| {
             let missing: f64 = p.files.iter().filter(|f| !model_path(engine, f).is_file()).map(|f| f.gb).sum();
             json!({"id": p.id, "kind": p.kind, "quality": p.quality, "label": p.label, "installed": installed(engine, p),
                    "gb": p.files.iter().map(|f| f.gb).sum::<f64>(), "to_download_gb": (missing * 10.0).round() / 10.0})
@@ -309,7 +344,7 @@ fn unzip(zip: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn download(engine: &Engine, http: &reqwest::Client, url: &str, to: &Path, label: &str) -> Result<()> {
+pub(crate) async fn download(engine: &Engine, http: &reqwest::Client, url: &str, to: &Path, label: &str) -> Result<()> {
     use futures_util::StreamExt;
     use std::io::Write;
     crate::net::record(url, "image and video model download");
@@ -380,6 +415,11 @@ pub fn command(engine: &Engine, p: &Preset, ask: &Ask, out: &Path) -> Vec<String
     a
 }
 
+/// A Tesla K80 or another Kepler card: only the K80 settings run well there.
+pub fn on_kepler(engine: &Engine) -> bool {
+    crate::cluster::kepler(engine.monitor.last()["gpu"]["name"].as_str().unwrap_or(""))
+}
+
 /// One image, video or audio job at a time; they need the whole GPU.
 pub(crate) fn gpu_lock() -> &'static tokio::sync::Mutex<()> {
     static L: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -412,7 +452,13 @@ pub async fn make(engine: &Engine, run_id: &str, caller: Option<&str>, kind: &st
         let m = engine.cfg.read().unwrap().media.clone();
         if kind == "image" { m.image_quality } else { m.video_quality }
     });
-    let p = PRESETS.iter().find(|p| p.kind == kind && p.quality == want && installed(engine, p)).or_else(|| PRESETS.iter().find(|p| p.kind == kind && installed(engine, p)));
+    let k80 = on_kepler(engine);
+    let want = if k80 { "k80".to_string() } else { want };
+    // Off a K80, its settings are just slower versions of the others.
+    let p = PRESETS
+        .iter()
+        .find(|p| p.kind == kind && p.quality == want && installed(engine, p))
+        .or_else(|| PRESETS.iter().find(|p| p.kind == kind && (k80 || p.quality != "k80") && installed(engine, p)));
     let Some(p) = p else {
         bail!("{} models aren't set up. Set them up in Improve > Images and video, or run `ocadox media setup`.", if kind == "image" { "Image" } else { "Video" })
     };
@@ -429,10 +475,31 @@ pub async fn make(engine: &Engine, run_id: &str, caller: Option<&str>, kind: &st
     let made = tmp.join(format!("{}-{:06x}.{ext}", kind, rand::random::<u32>() & 0xff_ffff));
     let args = command(engine, p, ask, &made);
     let started = std::time::Instant::now();
-    let timeout = engine.cfg.read().unwrap().media.timeout_secs;
+    let mut timeout = engine.cfg.read().unwrap().media.timeout_secs;
+    if k80 {
+        // A K80 is slow: up to 90 minutes an image, 8 hours a video.
+        timeout = timeout.max(if kind == "video" { 8 * 3600 } else { 5400 });
+    }
     let mut argv: Vec<&str> = vec![program.to_str().unwrap_or("sd-cli")];
     argv.extend(args.iter().map(String::as_str));
+    // Long jobs say they're still going, every few minutes.
+    let ticking = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    {
+        let (bus, ticking, run_id, kind) = (engine.bus.clone(), ticking.clone(), run_id.to_string(), kind.to_string());
+        tokio::spawn(async move {
+            let mut mins = 0;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                if !ticking.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                mins += 5;
+                bus.emit(json!({"type": "media", "state": "working", "runId": run_id, "kind": kind, "minutes": mins}));
+            }
+        });
+    }
     let r = crate::proc::run_str(&argv, Some(&tmp.to_string_lossy()), timeout).await;
+    ticking.store(false, std::sync::atomic::Ordering::SeqCst);
     give_back(engine, caller).await;
     if r.code != 0 || !made.is_file() {
         let tail: String = r.err.lines().chain(r.out.lines()).filter(|l| !l.trim().is_empty()).rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -566,7 +633,12 @@ mod tests {
                 assert!(f.url().starts_with("https://huggingface.co/") && f.url().contains("/resolve/main/"), "{}", f.url());
             }
         }
-        assert_eq!(PRESETS.iter().map(|p| p.id).collect::<Vec<_>>(), vec!["fast-image", "quality-image", "fast-video", "quality-video"]);
+        assert_eq!(PRESETS.iter().map(|p| p.id).collect::<Vec<_>>(), vec!["fast-image", "quality-image", "fast-video", "quality-video", "k80-image", "k80-video"]);
+        // A K80's settings have no flash attention (Kepler can't) and keep the text encoders on the processor.
+        for p in PRESETS.iter().filter(|p| p.quality == "k80") {
+            assert!(!p.args.contains(&"--diffusion-fa") && p.args.contains(&"--clip-on-cpu"), "{}", p.id);
+            assert!(p.files.iter().find(|f| f.flag == "--diffusion-model").map(|f| f.gb < 11.0).unwrap_or(false), "{} must fit one 12 GB K80 GPU", p.id);
+        }
     }
 
     #[test]

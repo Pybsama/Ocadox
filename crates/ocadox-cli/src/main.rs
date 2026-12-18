@@ -1312,7 +1312,7 @@ async fn media(a: &Args) -> Result<()> {
         }
         "setup" => {
             let which = a.pos.get(1).cloned().unwrap_or_else(|| "fast-image,fast-video".into());
-            let ids: Vec<String> = if which == "all" { ocadox_core::media::PRESETS.iter().map(|p| p.id.to_string()).collect() } else { which.split(',').map(|s| s.trim().to_string()).collect() };
+            let ids: Vec<String> = if which == "all" { ocadox_core::media::PRESETS.iter().filter(|p| p.quality != "k80").map(|p| p.id.to_string()).collect() } else { which.split(',').map(|s| s.trim().to_string()).collect() };
             let mut rx = engine.bus.subscribe();
             let show = tokio::spawn(async move {
                 while let Ok(e) = rx.recv().await {

@@ -29,11 +29,14 @@ pub struct AudioSpec {
     pub music_url: String,
     /// Longest a single voice line or song may take.
     pub timeout_secs: u64,
+    /// kokoro.cpp's kokoro-cli, for voices on GPUs PyTorch no longer
+    /// supports (a Tesla K80: the VPS setup builds it for the K80).
+    pub kokoro_bin: String,
 }
 
 impl Default for AudioSpec {
     fn default() -> Self {
-        Self { python: String::new(), music_url: String::new(), timeout_secs: 1800 }
+        Self { python: String::new(), music_url: String::new(), timeout_secs: 1800, kokoro_bin: String::new() }
     }
 }
 
@@ -102,6 +105,19 @@ pub fn voice_ready(engine: &Engine) -> bool {
     voice_python(engine).is_some()
 }
 
+fn kokoro_dir(engine: &Engine) -> PathBuf {
+    dir(engine).join("kokoro")
+}
+
+fn kokoro_bin(engine: &Engine) -> Option<PathBuf> {
+    let b = engine.cfg.read().unwrap().audio.kokoro_bin.clone();
+    (!b.is_empty() && Path::new(&b).is_file()).then(|| PathBuf::from(b))
+}
+
+pub fn kokoro_ready(engine: &Engine) -> bool {
+    kokoro_bin(engine).is_some() && kokoro_dir(engine).join(KOKORO_MODEL).is_file()
+}
+
 pub fn music_ready(engine: &Engine) -> bool {
     !engine.cfg.read().unwrap().audio.music_url.is_empty() || (ace_dir(engine).join(".ocadox-ready").is_file() && uv(engine).is_some())
 }
@@ -111,7 +127,7 @@ pub fn ffmpeg_ready() -> bool {
 }
 
 pub fn status(engine: &Engine) -> Value {
-    json!({"dir": dir(engine), "voice": voice_ready(engine), "music": music_ready(engine), "sound": true, "mix": ffmpeg_ready(),
+    json!({"dir": dir(engine), "voice": voice_ready(engine) || kokoro_ready(engine), "music": music_ready(engine), "sound": true, "mix": ffmpeg_ready(),
            "engines": ENGINES.iter().map(|e| json!({"id": e.id, "kind": e.kind, "label": e.label, "ready": ready(engine, e.id)})).collect::<Vec<_>>()})
 }
 
@@ -129,6 +145,7 @@ pub const ENGINES: &[AudioEngine] = &[
     AudioEngine { id: "qwen3-tts-clone", kind: "voice", label: "Qwen3-TTS, speaking in the voice of a sample clip", base: 82.0 },
     AudioEngine { id: "qwen3-tts-design", kind: "voice", label: "Qwen3-TTS, a voice designed from your description", base: 80.0 },
     AudioEngine { id: "qwen3-tts-preset", kind: "voice", label: "Qwen3-TTS, a built-in voice", base: 72.0 },
+    AudioEngine { id: "kokoro", kind: "voice", label: "Kokoro 82M (kokoro.cpp), one of 54 built-in voices", base: 70.0 },
     AudioEngine { id: "ace-step", kind: "music", label: "ACE-Step 1.5, songs and instrumentals", base: 80.0 },
     AudioEngine { id: "synth", kind: "sound", label: "Sound synthesizer (no AI)", base: 80.0 },
 ];
@@ -137,7 +154,19 @@ fn ready(engine: &Engine, id: &str) -> bool {
     match id {
         "qwen3-tts-clone" | "qwen3-tts-design" | "qwen3-tts-preset" => voice_ready(engine),
         "ace-step" => music_ready(engine),
+        "kokoro" => kokoro_ready(engine),
         _ => true,
+    }
+}
+
+/// Starting score here. On a Kepler GPU (a K80) PyTorch can't use the card, so
+/// Qwen3-TTS runs on the processor and Kokoro, which runs on the K80, goes first.
+fn base(engine: &Engine, e: &AudioEngine) -> f64 {
+    let kepler = crate::cluster::kepler(engine.monitor.last()["gpu"]["name"].as_str().unwrap_or(""));
+    match (kepler, e.id) {
+        (true, "kokoro") => 88.0,
+        (true, id) if id.starts_with("qwen3-tts") => e.base - 15.0,
+        _ => e.base,
     }
 }
 
@@ -151,7 +180,8 @@ pub fn route(engine: &Engine, run_id: &str, kind: &str, fits: &[&str]) -> Result
         .map(|e| {
             let (p, f) = engine.history.get(e.id, kind);
             let n = (p + f) as f64;
-            let score = if n > 0.0 { (e.base / 100.0 * 4.0 + p as f64) / (4.0 + n) * 100.0 } else { e.base };
+            let b = base(engine, e);
+            let score = if n > 0.0 { (b / 100.0 * 4.0 + p as f64) / (4.0 + n) * 100.0 } else { b };
             (e, score, if n > 0.0 { format!("{p}/{} worked", p + f) } else { "estimate".to_string() })
         })
         .collect();
@@ -230,9 +260,12 @@ pub async fn setup(engine: &Engine, which: &[String]) -> Result<Value> {
     let root = dir(engine);
     std::fs::create_dir_all(&root)?;
     let http = reqwest::Client::builder().user_agent("ocadox").build()?;
-    step(engine, "Getting uv (it manages the audio models' Python)...");
-    let uv = install_uv(engine, &http).await?;
-    let uvs = uv.to_string_lossy().to_string();
+    let uvs = if which.iter().any(|w| w == "voice" || w == "music") {
+        step(engine, "Getting uv (it manages the audio models' Python)...");
+        install_uv(engine, &http).await?.to_string_lossy().to_string()
+    } else {
+        String::new()
+    };
     let env = hf_env(engine);
     let nvidia = crate::hw::gpu::detect() == crate::hw::gpu::Vendor::Nvidia;
     for w in which {
@@ -277,7 +310,26 @@ pub async fn setup(engine: &Engine, which: &[String]) -> Result<Value> {
                 }
                 std::fs::write(ace.join(".ocadox-ready"), "")?;
             }
-            other => bail!("There's nothing called {other} to set up. Use voice or music."),
+            "kokoro" => {
+                if kokoro_bin(engine).is_none() {
+                    bail!("kokoro-cli isn't set: build kokoro.cpp and set audio.kokoro_bin to it (the K80 setup does this).");
+                }
+                let kd = kokoro_dir(engine);
+                std::fs::create_dir_all(kd.join("voices"))?;
+                step(engine, "Downloading Kokoro and its 54 voices (about 180 MB)...");
+                let base_url = "https://huggingface.co/simonfxr/kokoro.cpp-GGUF/resolve/main";
+                let model = kd.join(KOKORO_MODEL);
+                if !model.is_file() {
+                    crate::media::download(engine, &http, &format!("{base_url}/{KOKORO_MODEL}"), &model, "Kokoro").await?;
+                }
+                for (name, _, _) in KOKORO_VOICES {
+                    let f = kd.join("voices").join(format!("kokoro-voice-{name}.gguf"));
+                    if !f.is_file() {
+                        crate::media::download(engine, &http, &format!("{base_url}/voices/kokoro-voice-{name}.gguf"), &f, name).await?;
+                    }
+                }
+            }
+            other => bail!("There's nothing called {other} to set up. Use voice, music or kokoro."),
         }
     }
     step(engine, "");
@@ -322,6 +374,76 @@ pub struct Speak {
     pub speaker: String,
 }
 
+const KOKORO_MODEL: &str = "kokoro-82m-f16.gguf";
+
+/// Kokoro's voices: name, language (as Ocadox's voice requests say it), and
+/// the espeak-ng code that reads that language. The first letter of a name
+/// is the language, the second f or m.
+const KOKORO_VOICES: &[(&str, &str, &str)] = &[
+    ("af_heart", "English", "en-us"), ("af_alloy", "English", "en-us"), ("af_aoede", "English", "en-us"), ("af_bella", "English", "en-us"),
+    ("af_jessica", "English", "en-us"), ("af_kore", "English", "en-us"), ("af_nicole", "English", "en-us"), ("af_nova", "English", "en-us"),
+    ("af_river", "English", "en-us"), ("af_sarah", "English", "en-us"), ("af_sky", "English", "en-us"), ("am_adam", "English", "en-us"),
+    ("am_echo", "English", "en-us"), ("am_eric", "English", "en-us"), ("am_fenrir", "English", "en-us"), ("am_liam", "English", "en-us"),
+    ("am_michael", "English", "en-us"), ("am_onyx", "English", "en-us"), ("am_puck", "English", "en-us"), ("am_santa", "English", "en-us"),
+    ("bf_alice", "British", "en-gb"), ("bf_emma", "British", "en-gb"), ("bf_isabella", "British", "en-gb"), ("bf_lily", "British", "en-gb"),
+    ("bm_daniel", "British", "en-gb"), ("bm_fable", "British", "en-gb"), ("bm_george", "British", "en-gb"), ("bm_lewis", "British", "en-gb"),
+    ("ef_dora", "Spanish", "es"), ("em_alex", "Spanish", "es"), ("em_santa", "Spanish", "es"),
+    ("ff_siwis", "French", "fr-fr"),
+    ("hf_alpha", "Hindi", "hi"), ("hf_beta", "Hindi", "hi"), ("hm_omega", "Hindi", "hi"), ("hm_psi", "Hindi", "hi"),
+    ("if_sara", "Italian", "it"), ("im_nicola", "Italian", "it"),
+    ("jf_alpha", "Japanese", "ja"), ("jf_gongitsune", "Japanese", "ja"), ("jf_nezumi", "Japanese", "ja"), ("jf_tebukuro", "Japanese", "ja"), ("jm_kumo", "Japanese", "ja"),
+    ("pf_dora", "Portuguese", "pt-br"), ("pm_alex", "Portuguese", "pt-br"), ("pm_santa", "Portuguese", "pt-br"),
+    ("zf_xiaobei", "Chinese", "cmn"), ("zf_xiaoni", "Chinese", "cmn"), ("zf_xiaoxiao", "Chinese", "cmn"), ("zf_xiaoyi", "Chinese", "cmn"),
+    ("zm_yunjian", "Chinese", "cmn"), ("zm_yunxi", "Chinese", "cmn"), ("zm_yunxia", "Chinese", "cmn"), ("zm_yunyang", "Chinese", "cmn"),
+];
+
+/// Which Kokoro voice says this: the one named, else one for the language,
+/// a man's when the description asks for one.
+fn kokoro_voice(s: &Speak) -> (&'static str, &'static str) {
+    if let Some(v) = KOKORO_VOICES.iter().find(|v| v.0.eq_ignore_ascii_case(s.speaker.trim())) {
+        return (v.0, v.2);
+    }
+    let asked = s.language.to_lowercase();
+    let lang = if asked.contains("mandarin") {
+        "Chinese"
+    } else if asked.contains("uk") || asked.contains("england") {
+        "British"
+    } else {
+        KOKORO_VOICES.iter().map(|v| v.1).find(|l| asked.contains(&l.to_lowercase())).unwrap_or("English")
+    };
+    let d = format!(" {} ", s.voice.to_lowercase().replace(|c: char| !c.is_alphanumeric(), " "));
+    let male = [" man ", " male ", " boy ", " guy ", " he ", " his ", " father ", " dwarf ", " king "].iter().any(|w| d.contains(w))
+        && ![" woman ", " female ", " girl ", " she ", " her "].iter().any(|w| d.contains(w));
+    let of_lang: Vec<&(&str, &str, &str)> = KOKORO_VOICES.iter().filter(|v| v.1 == lang).collect();
+    let pick = of_lang.iter().find(|v| (v.0.as_bytes()[1] == b'm') == male).or(of_lang.first()).copied().unwrap_or(&KOKORO_VOICES[0]);
+    (pick.0, pick.2)
+}
+
+async fn speak_kokoro(engine: &Engine, run_id: &str, caller: Option<&str>, s: &Speak, out: &Path, pick: &AudioEngine) -> Result<String> {
+    let bin = kokoro_bin(engine).ok_or_else(|| anyhow!("Kokoro isn't set up."))?;
+    let (voice, lang) = kokoro_voice(s);
+    let kd = kokoro_dir(engine);
+    let work = dir(engine).join("work");
+    std::fs::create_dir_all(&work)?;
+    let tmp = work.join(format!("voice-{:06x}.wav", rand::random::<u32>() & 0xff_ffff));
+    let _gpu = crate::media::gpu_lock().lock().await;
+    engine.bus.emit(json!({"type": "media", "state": "making", "runId": run_id, "kind": "voice", "prompt": s.text.chars().take(80).collect::<String>()}));
+    crate::media::clear_gpu(engine, caller).await;
+    let started = std::time::Instant::now();
+    let timeout = engine.cfg.read().unwrap().audio.timeout_secs;
+    let (m, v, o) = (kd.join(KOKORO_MODEL), kd.join("voices").join(format!("kokoro-voice-{voice}.gguf")), tmp.to_string_lossy().to_string());
+    let r = run_env(&[&bin.to_string_lossy(), "-m", &m.to_string_lossy(), "-v", &v.to_string_lossy(), "-l", lang, "-o", &o, &s.text], Some(&work), &[], timeout).await;
+    crate::media::give_back(engine, caller).await;
+    let ok = r.code == 0 && tmp.is_file();
+    engine.history.record(pick.id, "voice", ok);
+    if !ok {
+        return Err(fail("Making the voice line with Kokoro", &r));
+    }
+    save(&tmp, out)?;
+    engine.bus.emit(json!({"type": "media", "state": "made", "runId": run_id, "kind": "voice", "path": out, "seconds": started.elapsed().as_secs()}));
+    Ok(format!("Saved {} (Kokoro, the {voice} voice).", out.display()))
+}
+
 pub async fn speak(engine: &Engine, run_id: &str, caller: Option<&str>, s: &Speak, out: &Path) -> Result<String> {
     if s.text.trim().is_empty() {
         bail!("Say what the voice should say (text).");
@@ -329,8 +451,11 @@ pub async fn speak(engine: &Engine, run_id: &str, caller: Option<&str>, s: &Spea
     if out.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("wav")) != Some(true) {
         bail!("Voice lines are saved as .wav.");
     }
-    let fits: &[&str] = if s.like.is_some() { &["qwen3-tts-clone"] } else if !s.voice.is_empty() { &["qwen3-tts-design", "qwen3-tts-preset"] } else { &["qwen3-tts-preset", "qwen3-tts-design"] };
+    let fits: &[&str] = if s.like.is_some() { &["qwen3-tts-clone"] } else if !s.voice.is_empty() { &["qwen3-tts-design", "qwen3-tts-preset", "kokoro"] } else { &["qwen3-tts-preset", "qwen3-tts-design", "kokoro"] };
     let pick = route(engine, run_id, "voice", fits)?;
+    if pick.id == "kokoro" {
+        return speak_kokoro(engine, run_id, caller, s, out, pick).await;
+    }
     let py = voice_python(engine).ok_or_else(|| anyhow!("Voices aren't set up. Run `ocadox audio setup voice`."))?;
     let mode = pick.id.trim_start_matches("qwen3-tts-");
     let work = dir(engine).join("work");
@@ -544,4 +669,26 @@ pub async fn mix(video: &Path, audio: &Path, out: &Path, volume: f64, keep: bool
         bail!("ffmpeg couldn't put the sound on: {}", r.err.trim());
     }
     Ok(format!("Saved {} with the sound{}.", out.display(), if keep { " mixed in" } else { "" }))
+}
+
+#[cfg(test)]
+mod kokoro_tests {
+    use super::{kokoro_voice, Speak, KOKORO_VOICES};
+
+    fn ask(lang: &str, voice: &str, speaker: &str) -> Speak {
+        Speak { text: "Hi".into(), language: lang.into(), voice: voice.into(), speaker: speaker.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn kokoro_picks_a_voice_for_the_language_and_the_description() {
+        assert_eq!(kokoro_voice(&ask("", "", "")), ("af_heart", "en-us"));
+        assert_eq!(kokoro_voice(&ask("English", "a gruff old man, slow", "")), ("am_adam", "en-us"));
+        assert_eq!(kokoro_voice(&ask("English", "a calm woman", "")), ("af_heart", "en-us"));
+        assert_eq!(kokoro_voice(&ask("Spanish", "", "")), ("ef_dora", "es"));
+        assert_eq!(kokoro_voice(&ask("Japanese", "a young man", "")), ("jm_kumo", "ja"));
+        assert_eq!(kokoro_voice(&ask("English", "", "bm_george")), ("bm_george", "en-gb"));
+        assert_eq!(kokoro_voice(&ask("Mandarin", "", "")).1, "cmn");
+        // 54 voices, 20 of them American English, as kokoro.cpp ships them.
+        assert_eq!((KOKORO_VOICES.len(), KOKORO_VOICES.iter().filter(|v| v.2 == "en-us").count()), (54, 20));
+    }
 }

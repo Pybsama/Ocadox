@@ -1527,6 +1527,8 @@
       loadMedia();
     } else if (e.state === 'making' && e.runId === S.runId) {
       activity('a-note', `<b>Making ${({ image: 'an image', video: 'a video', voice: 'a voice line', music: 'music', promo: 'a promo' })[e.kind] || 'it'}</b> ${esc(e.prompt)}`);
+    } else if (e.state === 'working' && e.runId === S.runId) {
+      activity('a-note', `<b>Still making ${({ image: 'the image', video: 'the video' })[e.kind] || 'it'}</b> ${e.minutes} minutes so far${e.kind === 'video' ? '. On a K80 a short video can take an hour or more.' : '.'}`);
     } else if (e.state === 'made' && e.runId === S.runId) {
       activity('a-pass', `<b>Made</b> ${esc(String(e.path).split(/[\\/]/).pop())} in ${e.seconds}s`);
     }
