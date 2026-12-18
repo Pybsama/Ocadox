@@ -1,0 +1,43 @@
+name: Docs page
+# The website is docs/, which GitHub Pages serves straight from main
+# (Settings > Pages > Deploy from a branch: main, /docs). Its /docs page,
+# docs/docs/index.html, is made from README.md: this remakes it whenever the
+# README changes and commits it, so the docs always match the code.
+on:
+  push:
+    branches: [main]
+    paths: ["README.md", "scripts/site_docs.py", ".github/workflows/docs-page.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: docs-page
+  cancel-in-progress: false
+
+jobs:
+  remake:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the docs page from the README
+        run: python3 scripts/site_docs.py
+      - name: Commit it if it changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- docs/docs; then
+            echo "The docs page already matches the README."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/docs
+          git commit -m "Docs page: remade from the README"
+          git pull --rebase origin main
+          git push origin HEAD:main
+          # A push made by this workflow's token may not start a Pages build on its own.
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" >/dev/null \
+            || echo "::warning::Couldn't ask Pages to rebuild; the next push to main will publish the new docs page."

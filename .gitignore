@@ -7,5 +7,3 @@ __pycache__/
 /apps/phone/src-tauri/target/
 /apps/phone/src-tauri/gen/
 
-# Made from README.md by scripts/site_docs.py when the site publishes.
-site/docs/

@@ -71,4 +71,4 @@ Start a new chat with Claude and paste:
 3. The `ocadox compare` table and the `ocadox bench mine` results
 
 Ask for the problems to be fixed in order of how often they happened. After
-that, the launch checklist is in `docs/launch.md`.
+that, the launch checklist is in `notes/launch.md`.

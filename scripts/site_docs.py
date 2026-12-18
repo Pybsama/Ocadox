@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Make the website's /docs page from README.md.
 
-    python3 scripts/site_docs.py            writes site/docs/index.html
+    python3 scripts/site_docs.py            writes docs/docs/index.html
 
-The README is the manual, so the docs page is always the README: the site
-workflow runs this before publishing. No packages needed; it reads the
+The README is the manual, so the docs page is always the README: the Docs
+page workflow runs this and commits the result whenever the README changes. No packages needed; it reads the
 Markdown the README uses (headings, paragraphs, lists, tables, code blocks,
 quotes, links, `code`, **bold** and *italics*).
 """
@@ -265,7 +265,7 @@ document.querySelectorAll('.docs-body h2[id], .docs-body h3[id]').forEach(h => s
 def main():
     md = (ROOT / "README.md").read_text(encoding="utf-8")
     body, toc = render(md)
-    out = ROOT / "site" / "docs" / "index.html"
+    out = ROOT / "docs" / "docs" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(PAGE.format(nav=nav(toc), body=body, repo=REPO), encoding="utf-8")
     print(f"Wrote {out.relative_to(ROOT)}: {sum(1 for t in toc if t[0] == 2)} sections, {len(toc)} headings.")

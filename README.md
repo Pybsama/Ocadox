@@ -6,7 +6,7 @@ It runs on Nvidia cards (Windows and Linux), Apple Silicon Macs (unified memory)
 
 It is a Rust engine with a [Tauri](https://tauri.app) desktop app and a plain HTML, CSS and JavaScript interface (no frontend framework, no bundler). The same engine also runs headless in your browser or terminal through the `ocadox` command.
 
-![A run in progress: the reasoner lobe is working, the coder is unloaded, and a command waits for approval](docs/screenshot-run.png)
+![A run in progress: the reasoner lobe is working, the coder is unloaded, and a command waits for approval](notes/screenshot-run.png)
 
 ## What it does
 
@@ -821,7 +821,7 @@ Ocadox can work on its own code. Run `scripts\self-host.ps1` (Windows) or `bash 
 
 On Windows, copy `scripts\Ocadox-dev.bat` to your desktop and double-click it. Each time, it updates your copy from GitHub, rebuilds `ocadox`, refreshes `Ocadox-dev`, and opens Ocadox on it (the desktop app if you have it, otherwise in your browser). If your copy isn't in `D:\Documents\Ocadox`, edit the `OCADOX` line at the top.
 
-`AGENTS.md` tells agents how the code is laid out and what the rules are, and the `ocadox-dev` skill (in `.agents/skills/`) has step-by-step recipes for the usual changes. Small, specific tasks work best, like an item from `docs/good-first-issues.md`.
+`AGENTS.md` tells agents how the code is laid out and what the rules are, and the `ocadox-dev` skill (in `.agents/skills/`) has step-by-step recipes for the usual changes. Small, specific tasks work best, like an item from `notes/good-first-issues.md`.
 
 ## Reporting a problem
 
@@ -837,7 +837,7 @@ npx @tauri-apps/cli signer generate -w ~/.tauri/ocadox.key
 
 Then, in the repository's Settings > Secrets and variables > Actions, add the private key as the secret `TAURI_SIGNING_PRIVATE_KEY` (and its password as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), and the public key as the variable `TAURI_UPDATER_PUBKEY`. Code-signing certificates for macOS and Windows are optional secrets listed at the top of `.github/workflows/release.yml`; without them the installers are unsigned.
 
-The site in `site/` is published to GitHub Pages by the Site workflow once Pages is set to deploy from GitHub Actions.
+The website is `docs/`, which GitHub Pages serves from `main` (Settings > Pages > Deploy from a branch, `main`, `/docs`). Its `/docs` page, `docs/docs/index.html`, is made from this README by `scripts/site_docs.py`; the Docs page workflow remakes and commits it whenever the README changes.
 
 ## How a run works
 
@@ -905,8 +905,8 @@ src-tauri/               The desktop app
 ui/                      Vanilla HTML, CSS, JS (scan.js draws the brain)
 editors/vscode/          The VS Code extension
 scripts/                 LoRA training and GGUF conversion for the night shift
-site/                    The project's web page (GitHub Pages)
-docs/                    Field-test checklist, launch drafts, good first issues
+docs/                    The website (GitHub Pages serves this folder)
+notes/                   Field-test checklist, launch drafts, good first issues
 ```
 
 ## Roadmap

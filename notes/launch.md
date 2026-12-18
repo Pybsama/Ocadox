@@ -1,6 +1,6 @@
 # Launch drafts
 
-Post these after the field-test week (see `docs/field-test.md`), once the
+Post these after the field-test week (see `notes/field-test.md`), once the
 comparison table has your real numbers. Fill in every `[…]`; don't post a
 number you didn't measure.
 
@@ -94,4 +94,4 @@ https://github.com/kennethyork/Ocadox
 - [ ] Site live (Settings > Pages > Source: GitHub Actions)
 - [ ] README screenshot shows the current app
 - [ ] A 60-second screen recording of a real run, linked from the README and site
-- [ ] Issues turned on, `good first issue` labels on the items in `docs/good-first-issues.md`
+- [ ] Issues turned on, `good first issue` labels on the items in `notes/good-first-issues.md`
