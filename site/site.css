@@ -200,3 +200,39 @@ main > section + section { border-top: 1px solid var(--rule); }
 @media (max-width: 560px) {
   .kinds li { grid-template-columns: 1fr; gap: 4px; }
 }
+
+/* Docs: contents down the side, the README as the page. */
+.bar nav a[aria-current="page"] { color: var(--bone); text-decoration: underline; text-decoration-color: var(--hot-1); }
+.docs { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: clamp(28px, 4vw, 64px); max-width: 1280px; margin: 0 auto; padding: 0 clamp(20px, 5vw, 64px); }
+.docs-nav { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; padding: 28px 8px 40px 0; font-size: 15px; }
+.docs-find input { width: 100%; font: 15px var(--font); color: var(--bone); background: var(--deep); border: 1px solid var(--rule-strong); padding: 9px 12px; margin-bottom: 14px; }
+.docs-nav ul { list-style: none; margin: 0; padding: 0; }
+.docs-nav li { margin: 0; }
+.docs-nav > ul > li > a { display: block; padding: 6px 0 4px; color: var(--bone); font-weight: 500; text-decoration: none; }
+.docs-nav ul ul { margin: 0 0 6px; border-left: 1px solid var(--rule); }
+.docs-nav ul ul a { display: block; padding: 3px 0 3px 12px; color: var(--bone-dim); text-decoration: none; }
+.docs-nav a:hover { color: var(--hot-1); }
+.docs-nav a[aria-current="location"] { color: var(--hot-1); }
+.docs-body { min-width: 0; padding: 40px 0 80px; max-width: 78ch; font-size: 17px; }
+.docs-body h1 { font-size: clamp(40px, 5vw, 60px); letter-spacing: -.02em; margin-bottom: 14px; }
+.docs-body h2 { font-size: 32px; margin: 64px 0 16px; padding-top: 22px; border-top: 2px solid var(--hot-1); scroll-margin-top: 16px; }
+.docs-body h3 { font-size: 21px; margin: 36px 0 10px; scroll-margin-top: 16px; }
+.docs-body h4 { font-size: 17px; margin: 24px 0 8px; }
+.docs-body .anchor { color: inherit; text-decoration: none; }
+.docs-body .anchor:hover { color: var(--hot-1); }
+.docs-body ul, .docs-body ol { padding-left: 22px; margin: 0 0 16px; }
+.docs-body li { margin: 4px 0; }
+.docs-body li > ul, .docs-body li > ol { margin: 4px 0; }
+.docs-body pre { background: var(--deep); border: 1px solid var(--rule-strong); padding: 16px 18px; overflow-x: auto; margin: 0 0 18px; }
+.docs-body pre code { background: none; border: 0; padding: 0; font-size: 14px; line-height: 1.6; }
+.docs-body .table { overflow-x: auto; margin: 0 0 18px; }
+.docs-body table { border-collapse: collapse; font-size: 15px; min-width: 100%; }
+.docs-body th, .docs-body td { text-align: left; vertical-align: top; padding: 8px 14px 8px 0; border-bottom: 1px solid var(--rule); }
+.docs-body th { color: var(--bone-dim); font-weight: 500; }
+.docs-body blockquote { margin: 0 0 18px; padding: 4px 0 4px 18px; border-left: 3px solid var(--cold); color: var(--bone-dim); }
+.docs-body img { max-width: 100%; height: auto; }
+.docs-body hr { border: 0; border-top: 1px solid var(--rule); margin: 32px 0; }
+@media (max-width: 900px) {
+  .docs { grid-template-columns: 1fr; }
+  .docs-nav { position: static; max-height: 40vh; border-bottom: 1px solid var(--rule); padding-bottom: 16px; }
+}
