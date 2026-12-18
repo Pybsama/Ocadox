@@ -236,6 +236,10 @@ async fn api(State(s): State<AppState>, axum::extract::ConnectInfo(peer): axum::
     if (method.starts_with("term") || method.starts_with("vps")) && !peer.ip().is_loopback() {
         return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "The terminal and VPS setup only work on the computer Ocadox runs on."}))).into_response();
     }
+    // Looking through this computer's folders, likewise.
+    if matches!(method.as_str(), "folderBrowse" | "recentFolders") && !peer.ip().is_loopback() {
+        return (StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": "You can change the project folder only on the computer Ocadox runs on."}))).into_response();
+    }
     let args = body.map(|Json(a)| a).unwrap_or_default();
     match s.engine.call(&method, args).await {
         Ok(r) => Json(json!({"ok": true, "result": r})).into_response(),

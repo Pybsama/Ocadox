@@ -16,7 +16,7 @@
   <header class="top">
     <div class="brand">
       <span class="wordmark">ocadox</span>
-      <span class="workspace" id="workspace" title="Project folder"></span>
+      <button class="workspace" id="workspace" type="button" title="Project folder. Click to open another."></button>
       <span class="offline-badge" id="offlineBadge" hidden>Offline</span>
       <span class="demo-tag" id="demoTag" hidden>Demo: simulated GPU and models</span>
       <button class="btn btn-quiet update-btn" id="updateBtn" type="button" hidden></button>
@@ -575,6 +575,31 @@
       <div id="setupCheck"></div>
       <button class="btn btn-hot" id="setupTry" type="button" hidden>Ask Ocadox about this project</button>
     </section>
+  </dialog>
+
+  <dialog class="folder-dialog" id="folderDialog" aria-labelledby="folderTitle">
+    <div class="folder-in">
+      <div class="picker-head">
+        <h2 class="col-title" id="folderTitle">Open a project folder</h2>
+        <button class="btn btn-quiet" id="folderClose" type="button">Cancel</button>
+      </div>
+      <form class="folder-go" id="folderGo">
+        <label class="visually-hidden" for="folderPath">Folder</label>
+        <input id="folderPath" spellcheck="false" autocomplete="off" placeholder="Paste a folder's path, then press Enter">
+        <button class="btn btn-hot" id="folderOpen" type="button">Open this folder</button>
+      </form>
+      <p class="hint" id="folderNote">Ocadox restarts in the folder you open, and opens it again next time.</p>
+      <div id="folderRecentPart">
+        <h3 class="folder-sub">Recent</h3>
+        <ul class="folder-list" id="folderRecent"></ul>
+      </div>
+      <div class="folder-sub-row">
+        <h3 class="folder-sub" id="folderHere">Folders here</h3>
+        <button class="btn btn-quiet" id="folderUp" type="button">Up</button>
+        <button class="btn btn-quiet" id="folderHome" type="button">Home</button>
+      </div>
+      <ul class="folder-list" id="folderDirs"></ul>
+    </div>
   </dialog>
 
   <dialog class="picker" id="picker" aria-labelledby="pickerTitle">

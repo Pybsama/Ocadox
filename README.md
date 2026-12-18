@@ -118,6 +118,8 @@ cargo run -p ocadox-app -- --workspace=/path/to/repo       # real use, with ocad
 cargo install tauri-cli --version "^2"; cargo tauri build   # installers in target/release/bundle/ (.deb/AppImage on Linux, .msi/.exe on Windows)
 ```
 
+**Changing the project folder.** Click the folder name at the top left of the app to open another project: paste a path, or look through your folders and recent projects. The desktop app restarts in the folder you open and starts there again next time (recent folders are kept in `~/.config/ocadox/recent-folders.json`). In browser mode, the picker shows the command to start Ocadox in that folder.
+
 ## A big model lineup for a 24 GB card
 
 ```bash

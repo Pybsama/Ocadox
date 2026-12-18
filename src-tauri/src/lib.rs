@@ -52,8 +52,9 @@ async fn app_update_install(app: tauri::AppHandle) -> Result<(), String> {
     app.restart();
 }
 
-/// Open Ocadox on another folder (a copy of the project): start a new window of
-/// the app there, with that folder's config if it has one, and close this one.
+/// Open Ocadox on another folder (one you picked, or a copy of the project):
+/// start a new window of the app there, with that folder's config if it has
+/// one, and close this one.
 #[tauri::command]
 fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -64,6 +65,8 @@ fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg(format!("--workspace={path}"));
     ocadox_core::oldname::move_project(dir);
+    // So the app starts here next time too.
+    let _ = ocadox_core::projects::remember(&path);
     let cfg = dir.join("ocadox.config.json");
     if cfg.is_file() {
         cmd.arg(format!("--config={}", cfg.display()));
@@ -388,6 +391,17 @@ fn opts() -> Opts {
             o.config = Some(v.into());
         }
     }
+    // Started from the menu or a shortcut (no folder given, and not inside a
+    // project with its own config): open the folder you had open last.
+    if !o.demo && o.workspace.is_none() && o.config.is_none() && !std::path::Path::new("ocadox.config.json").is_file() {
+        if let Some(last) = ocadox_core::projects::last() {
+            let own = std::path::Path::new(&last).join("ocadox.config.json");
+            if own.is_file() {
+                o.config = Some(own.to_string_lossy().into_owned());
+            }
+            o.workspace = Some(last);
+        }
+    }
     o
 }
 
@@ -419,6 +433,9 @@ pub fn run() {
         }
     };
     let demo = o.demo;
+    if !demo {
+        let _ = ocadox_core::projects::remember(&cfg.workspace);
+    }
 
     tauri::Builder::default()
         .setup(move |app| {

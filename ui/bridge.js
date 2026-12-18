@@ -78,8 +78,9 @@
     on: fn => listeners.push(fn),
     hasToken: () => isDesktop || token !== '',
     installUpdate: () => tauri.core.invoke('app_update_install'),
-    // Reopen the desktop app on another folder (a copy of the project).
-    openFolder: (path) => tauri.core.invoke('open_folder', { path }),
+    // Reopen the desktop app on another folder (one you picked, or a copy of
+    // the project). Desktop only: in a browser there's no app to restart.
+    openFolder: isDesktop ? (path) => tauri.core.invoke('open_folder', { path }) : undefined,
     // The corner chat (desktop only).
     isDesktop,
     isPhoneApp,

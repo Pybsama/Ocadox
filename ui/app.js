@@ -1478,6 +1478,47 @@
     toast(`Open it: in a terminal, cd "${path}" and run ocadox serve (or ocadox chat).`);
   }
 
+  // ---- project folder picker -----------------------------------------------------------------
+  const folderRow = f => `<li><button type="button" data-folder="${esc(f.path)}"><span>${esc(f.name)}</span>${f.project ? '<span class="tag">project</span>' : ''}<span class="where">${esc(f.where || '')}</span></button></li>`;
+
+  async function browseFolder(path) {
+    const r = await tryApi('folderBrowse', path || '');
+    if (!r) return;
+    S.folder = r;
+    $('folderPath').value = r.path;
+    $('folderHere').textContent = r.dirs.length ? `Folders in ${r.path}` : `No folders in ${r.path}`;
+    $('folderUp').disabled = !r.parent && !r.roots.length;
+    $('folderHome').hidden = !r.home;
+    $('folderDirs').innerHTML = r.dirs.map(folderRow).join('');
+  }
+
+  async function openFolderPicker() {
+    if (!$('folderDialog').open) $('folderDialog').showModal();
+    $('folderNote').textContent = Ocadox.openFolder
+      ? 'Ocadox restarts in the folder you open, and opens it there again next time. Pick a folder to look inside it.'
+      : 'In the browser, Ocadox can\'t switch folders itself: pick one and it shows the command to start Ocadox there.';
+    const recent = await tryApi('recentFolders') || [];
+    $('folderRecentPart').hidden = !recent.length;
+    $('folderRecent').innerHTML = recent.map(f => folderRow({ ...f, where: f.path })).join('');
+    await browseFolder(S.state && S.state.workspace);
+    $('folderPath').focus();
+  }
+
+  async function openPickedFolder() {
+    const path = $('folderPath').value.trim();
+    const r = await tryApi('folderBrowse', path);
+    if (!r) return;
+    if (S.state && r.path === S.state.workspace) { $('folderDialog').close(); toast('That folder is already open.'); return; }
+    const busy = ((S.state && S.state.runs) || []).filter(x => ['planning', 'running', 'checking', 'review', 'queued'].includes(x.state)).length;
+    if (busy && Ocadox.openFolder && S.folderSure !== r.path) {
+      S.folderSure = r.path;
+      $('folderNote').textContent = `${busy === 1 ? 'A task is' : busy + ' tasks are'} still working in this folder, and opening another stops ${busy === 1 ? 'it' : 'them'}. Press Open this folder again to go anyway.`;
+      return;
+    }
+    $('folderDialog').close();
+    await openFolder(r.path);
+  }
+
   async function loadKeep() {
     const p = await api('keepPlan').catch(() => null);
     if (!p) return;
@@ -2246,6 +2287,22 @@
     if (r) $('msgStat').innerHTML = `Send <code>/pair ${esc(r.code)}</code> to your bot within 10 minutes.`;
   });
   $('workerList').addEventListener('click', ev => { const o = ev.target.closest('[data-open-desk]'); if (o) openFolder(o.dataset.openDesk); });
+  $('workspace').addEventListener('click', openFolderPicker);
+  $('folderClose').addEventListener('click', () => $('folderDialog').close());
+  $('folderOpen').addEventListener('click', openPickedFolder);
+  $('folderGo').addEventListener('submit', ev => { ev.preventDefault(); browseFolder($('folderPath').value.trim()); });
+  $('folderUp').addEventListener('click', () => {
+    const f = S.folder;
+    if (!f) return;
+    if (f.parent) { browseFolder(f.parent); return; }
+    // The top of a drive on Windows: show the drives.
+    $('folderHere').textContent = 'Drives';
+    $('folderDirs').innerHTML = f.roots.map(d => folderRow({ name: d, path: d })).join('');
+  });
+  $('folderHome').addEventListener('click', () => S.folder && S.folder.home && browseFolder(S.folder.home));
+  for (const id of ['folderDirs', 'folderRecent']) {
+    $(id).addEventListener('click', ev => { const b = ev.target.closest('[data-folder]'); if (b) browseFolder(b.dataset.folder); });
+  }
   $('workerForm').addEventListener('submit', async ev => {
     ev.preventDefault();
     const r = await tryApi('workerNew', $('wName').value, $('wTemplate').value);

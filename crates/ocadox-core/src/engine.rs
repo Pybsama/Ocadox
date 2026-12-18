@@ -28,7 +28,7 @@ pub const API: &[&str] = &[
     "copyInfo", "copyMake", "copyBack", "copyUpdate", "artStatus", "setArtApp", "runInfo", "mcpSearch", "mcpInstall", "connectionUrl", "connectionLogin", "connections", "connectionAdd", "connectionRemove", "messagesStatus", "messagesToken", "messagesPair", "webRead", "deskList", "workers", "workerNew", "workerAsk", "workerTeach", "workerMemory", "workerForget", "workerRoutine", "workerRemove", "workerLog", "keepPlan", "keepModels", "audioStatus", "audioSetup", "setMusicUrl", "mediaStatus", "mediaSetup", "mediaQuality", "folders", "state", "startRun", "stopRun", "approve", "setGovernor", "pin", "setRouting", "preview", "diff", "undo", "redo", "merge", "discard", "loadModel", "unloadModel", "recheck", "setEnabled",
     "benchMine", "benchLatest", "benchApply", "setTournament", "nightStatus", "nightNow", "setNight",
     "design", "setDesign", "addDesignImage", "removeDesignImage", "pickEntrant",
-    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "pullModels", "network", "setOffline", "setLocalGpu", "setModelsRunOn", "setMachineSpeed", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "termOpen", "termWrite", "termResize", "termClose", "termList", "powerCapStatus", "allowPowerCap", "threads", "thread", "runFile", "threadSend", "threadRename", "threadDelete", "vpsList", "vpsConnect", "vpsKey", "vpsAdd", "vpsRemove", "vpsCheck", "vpsSetup", "vpsStatus", "vpsModel", "vpsService", "vpsLogs", "vpsPush", "vpsPull", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
+    "lessons", "addLesson", "removeLesson", "approvePlan", "replan", "say", "followUp", "instructions", "indexStatus", "findCode", "commands", "schedules", "saveSchedules", "runSchedule", "setParallel", "doctor", "doctorLatest", "tune", "hunks", "mergeHunks", "complete", "github", "fromIssue", "openPr", "reviewPr", "postReview", "setupScan", "setupApply", "folderBrowse", "recentFolders", "pullModels", "network", "setOffline", "setLocalGpu", "setModelsRunOn", "setMachineSpeed", "docsStatus", "docsSearch", "phone", "machines", "addMachine", "removeMachine", "packExport", "packPreview", "packImport", "packUpload", "benchShare", "benchSend", "compareLatest", "acceptHunks", "commitMessage", "commit", "termStart", "termInput", "termStop", "termOpen", "termWrite", "termResize", "termClose", "termList", "powerCapStatus", "allowPowerCap", "threads", "thread", "runFile", "threadSend", "threadRename", "threadDelete", "vpsList", "vpsConnect", "vpsKey", "vpsAdd", "vpsRemove", "vpsCheck", "vpsSetup", "vpsStatus", "vpsModel", "vpsService", "vpsLogs", "vpsPush", "vpsPull", "agents", "saveAgent", "skills", "saveSkill", "benchmarkStatus", "benchmarkStart", "benchmarkStop",
 ];
 
 /// How to start a run.
@@ -921,6 +921,12 @@ impl Engine {
             // Accept changes one at a time (from the editor): staged in your
             // project, and the run stays open for the rest.
             "folders" => Ok(json!(crate::folders::list(&self.cfg.read().unwrap().workspace))),
+            "folderBrowse" => {
+                let ws = self.cfg.read().unwrap().workspace.clone();
+                let path = args.first().and_then(Value::as_str).filter(|p| !p.trim().is_empty()).map(String::from).unwrap_or(ws);
+                crate::projects::browse(&path)
+            }
+            "recentFolders" => Ok(crate::projects::recent_json(&self.cfg.read().unwrap().workspace)),
             "skills" => Ok(json!(crate::skills::list(self).iter().map(|k| k.to_json()).collect::<Vec<_>>())),
             "saveSkill" => {
                 let path = crate::skills::save(self, &s(0), &s(1), &s(2), args.get(3).and_then(Value::as_bool).unwrap_or(false))?;

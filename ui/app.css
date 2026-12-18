@@ -48,7 +48,23 @@ button, input, textarea, select { font: inherit; color: inherit; }
 }
 .brand { display: flex; align-items: baseline; gap: var(--s4); min-width: 0; flex: 1; }
 .wordmark { font-size: var(--t-l); font-weight: 700; letter-spacing: -0.02em; }
-.workspace { color: var(--bone-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32ch; }
+.workspace { color: var(--bone-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32ch; background: none; border: 1px solid transparent; font: inherit; padding: 2px var(--s2); cursor: pointer; }
+.workspace:hover, .workspace:focus-visible { color: var(--bone); border-color: var(--rule-strong); }
+.folder-dialog { width: min(640px, 94vw); max-height: 86vh; padding: 0; background: var(--panel); color: var(--bone); border: 1px solid var(--rule-strong); }
+.folder-dialog::backdrop { background: color-mix(in srgb, var(--field) 80%, transparent); }
+.folder-in { padding: var(--s4); display: grid; gap: var(--s3); }
+.folder-go { display: flex; gap: var(--s2); }
+.folder-go input { flex: 1; min-width: 0; font: inherit; font-family: var(--code); background: var(--field); color: var(--bone); border: 1px solid var(--rule-strong); padding: var(--s2); }
+.folder-sub { font-size: var(--t-s); font-weight: 500; margin: 0; color: var(--bone-dim); }
+.folder-sub-row { display: flex; align-items: center; gap: var(--s2); }
+.folder-sub-row .folder-sub { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-list { list-style: none; margin: 0; padding: 0; max-height: 40vh; overflow: auto; border: 1px solid var(--rule); }
+.folder-list:empty { display: none; }
+.folder-list button { display: flex; width: 100%; gap: var(--s2); align-items: baseline; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--rule); color: var(--bone); font: inherit; padding: var(--s2) var(--s3); cursor: pointer; }
+.folder-list li:last-child button { border-bottom: 0; }
+.folder-list button:hover, .folder-list button:focus-visible { background: color-mix(in srgb, var(--bone) 8%, transparent); }
+.folder-list .tag { font-size: var(--t-xs); color: var(--hot-1); }
+.folder-list .where { font-size: var(--t-xs); color: var(--bone-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: auto; }
 .demo-tag { color: var(--hot-2); font-size: var(--t-xs); }
 .vitals { display: flex; gap: var(--s5); }
 .vital { display: grid; grid-template-columns: auto; line-height: 1.2; }

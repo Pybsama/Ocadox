@@ -57,6 +57,7 @@ pub mod oldname;
 pub mod pack;
 pub mod patch;
 pub mod proc;
+pub mod projects;
 pub mod pty;
 pub mod threads;
 pub mod vps;
