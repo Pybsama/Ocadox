@@ -201,6 +201,10 @@ build_k80() {
     else
       git clone --recursive --depth 1 "$REPO" /src
     fi
+    # The image puts GCC 10 in /usr/local, but its c++ is still the system
+    # GCC 8, which links without std::filesystem. Build with GCC 10, as
+    # ollama37 does.
+    if [ -x /usr/local/bin/g++ ]; then export CC=/usr/local/bin/gcc CXX=/usr/local/bin/g++; fi
     cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DSD_CUDA=ON -DKOKORO_CUDA=ON -DKOKORO_VULKAN=OFF -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
     # Only the program (llama.cpp has dozens), and without the harmless CUDA 11.4
     # warnings that would bury a real error.

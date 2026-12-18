@@ -919,6 +919,9 @@ mod tests {
         assert!(build.contains("\"$(llamacpp_k80_commit)\""), "{build}");
         // A memory cap on compile jobs, and a fetch of exactly that commit.
         assert!(s.contains("-j\"$JOBS\"") && s.contains("fetch -q --depth 1 origin \"$REF\""));
+        // With the image's GCC 10: its default c++ is GCC 8, and llama-server
+        // then fails to link (undefined std::filesystem).
+        assert!(s.contains("export CC=/usr/local/bin/gcc CXX=/usr/local/bin/g++"));
     }
 
     #[test]
