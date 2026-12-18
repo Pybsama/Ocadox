@@ -918,10 +918,15 @@ mod tests {
         let build = s.lines().find(|l| l.contains("build_k80 https://github.com/ggml-org/llama.cpp")).expect("the llama.cpp build");
         assert!(build.contains("\"$(llamacpp_k80_commit)\""), "{build}");
         // A memory cap on compile jobs, and a fetch of exactly that commit.
-        assert!(s.contains("-j\"$JOBS\"") && s.contains("fetch -q --depth 1 origin \"$REF\""));
+        assert!(s.contains("-j\"$JOBS\"") && s.contains("fetch -q --depth 1 origin \"${REF:-HEAD}\""));
         // With the image's GCC 10: its default c++ is GCC 8, and llama-server
         // then fails to link (undefined std::filesystem).
         assert!(s.contains("export CC=/usr/local/bin/gcc CXX=/usr/local/bin/g++"));
+        // pipefail only around the build: left on, a missing candidate path in
+        // the lookup after it stopped the setup with the program already built.
+        let after = &s[s.find("set -o pipefail").expect("pipefail")..];
+        assert!(after.find("set +o pipefail").expect("turned off") < after.find("bin=\"\"").expect("the lookup"));
+        assert!(s.contains("/var/cache/ocadox-k80/$prog"));
     }
 
     #[test]

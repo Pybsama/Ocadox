@@ -187,37 +187,48 @@ build_k80() {
   docker_gpu
   say "Building $prog for the K80 (this takes a while)"
   mkdir -p "$out"
-  docker run --rm -v "$out:/out" -e REPO="$repo" -e PROG="$prog" -e PKGS="$pkgs" -e REF="$ref" -e JOBS="$(build_jobs)" dogkeeper886/ollama37-builder:latest bash -lc '
+  # The source and build folders stay on this server until the build works,
+  # so running the setup again only rebuilds what's left, not everything.
+  work="/var/cache/ocadox-k80/$prog"
+  mkdir -p "$work"
+  docker run --rm -v "$out:/out" -v "$work:/work" -e REPO="$repo" -e PROG="$prog" -e PKGS="$pkgs" -e REF="$ref" -e JOBS="$(build_jobs)" dogkeeper886/ollama37-builder:latest bash -lc '
     set -e
     command -v git >/dev/null || { (dnf -y install git || yum -y install git || (apt-get update && apt-get install -y git)) >/dev/null; }
     if [ -n "$PKGS" ]; then
       rpm=${PKGS%%/*}; deb=${PKGS#*/}
       { (dnf -y install epel-release || yum -y install epel-release || true) && (dnf -y install $rpm || yum -y install $rpm); } >/dev/null 2>&1 || { apt-get update && apt-get install -y $deb; } >/dev/null
     fi
-    if [ -n "$REF" ]; then
-      git init -q /src && git -C /src remote add origin "$REPO"
-      git -C /src fetch -q --depth 1 origin "$REF" && git -C /src checkout -q FETCH_HEAD
-      git -C /src submodule update -q --init --recursive --depth 1
-    else
-      git clone --recursive --depth 1 "$REPO" /src
-    fi
+    # Get the commit (or the newest), updating the kept source in place: files
+    # that did not change keep their times, so they are not compiled again.
+    git config --global --add safe.directory "*"
+    [ -d /work/src/.git ] || { rm -rf /work/src; git init -q /work/src; git -C /work/src remote add origin "$REPO"; }
+    git -C /work/src fetch -q --depth 1 origin "${REF:-HEAD}"
+    [ "$(git -C /work/src rev-parse HEAD 2>/dev/null)" = "$(git -C /work/src rev-parse FETCH_HEAD)" ] || git -C /work/src checkout -q -f FETCH_HEAD
+    git -C /work/src submodule update -q --init --recursive --depth 1
     # The image puts GCC 10 in /usr/local, but its c++ is still the system
     # GCC 8, which links without std::filesystem. Build with GCC 10, as
     # ollama37 does.
     if [ -x /usr/local/bin/g++ ]; then export CC=/usr/local/bin/gcc CXX=/usr/local/bin/g++; fi
-    cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DSD_CUDA=ON -DKOKORO_CUDA=ON -DKOKORO_VULKAN=OFF -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+    cmake -S /work/src -B /work/b -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DSD_CUDA=ON -DKOKORO_CUDA=ON -DKOKORO_VULKAN=OFF -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF >/dev/null
     # Only the program (llama.cpp has dozens), and without the harmless CUDA 11.4
     # warnings that would bury a real error.
     tgt=""; [ "$PROG" = llama-server ] && tgt="--target llama-server"
     set -o pipefail
-    cmake --build /b -j"$JOBS" $tgt 2>&1 | { grep -v -e "missing return statement" -e "Wno-deprecated-gpu-targets" || true; } \
+    cmake --build /work/b -j"$JOBS" $tgt 2>&1 | { grep -v -e "missing return statement" -e "Wno-deprecated-gpu-targets" || true; } \
       || { echo "The build failed: the lines above with error: say why."; exit 1; }
-    bin=$(ls /b/bin/$PROG /b/bin/${PROG%-cli} /b/$PROG 2>/dev/null | head -1)
+    set +o pipefail
+    bin=""
+    for c in /work/b/bin/$PROG /work/b/bin/${PROG%-cli} /work/b/$PROG; do [ -x "$c" ] && { bin=$c; break; }; done
+    [ -n "$bin" ] || { echo "The build finished, but $PROG is not in /work/b/bin."; ls /work/b/bin 2>/dev/null; exit 1; }
     cp "$bin" /out/$PROG
-    for lib in $(ldd /out/$PROG | awk "/cublas|cudart|libggml|libllama|libmtmd/ {print \$3}"); do cp -L "$lib" /out/; done
-  ' || { echo "Couldn't build $prog for the K80."; return 1; }
+    for lib in $(ldd /out/$PROG | awk "/cublas|cudart|libggml|libllama|libmtmd/ {print \$3}"); do
+      cp -L "$lib" /out/ || { echo "Could not copy $lib beside $PROG."; exit 1; }
+    done
+  ' || { echo "Couldn't build $prog for the K80. Run the setup again to carry on from where it stopped."; return 1; }
   printf '#!/bin/sh\nLD_LIBRARY_PATH=%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} exec %s/%s "$@"\n' "$out" "$out" "$prog" > "$out/$prog-k80"
   chmod +x "$out/$prog-k80"
+  # Built: the source and build folders are not needed any more.
+  rm -rf "$work"
 }
 
 SERVERS="${SERVERS:-ollama}"
