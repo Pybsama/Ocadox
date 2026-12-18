@@ -923,4 +923,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Bug reports are most useful with your GP
 
 ## License
 
-Apache-2.0. The bundled Schibsted Grotesk font is under the SIL Open Font License (`ui/fonts/OFL-LICENSE.txt`).
+GNU Affero General Public License v3.0 (AGPL-3.0-only): you can use, change and share Ocadox, and if you share a changed version, or run one for other people over a network, you must make its source available under the same license. See `LICENSE`. The bundled Schibsted Grotesk font is under the SIL Open Font License (`ui/fonts/OFL-LICENSE.txt`).

@@ -43,7 +43,7 @@ tests:
 
 Works with Ollama, llama.cpp/llama-swap, LM Studio, vLLM. Nvidia on
 Windows/Linux, Apple Silicon, AMD on Linux. Rust engine, Tauri app, plain
-HTML/CSS/JS UI, Apache 2.0.
+HTML/CSS/JS UI, AGPL-3.0.
 
 Repo: https://github.com/kennethyork/Ocadox
 Try it without models: `ocadox serve --demo`
@@ -74,7 +74,7 @@ On [GPU] with [models], on 5 tasks graded by tests the agents never saw:
 (`ocadox compare`), so you can check this on your own setup.
 
 Rust engine, Tauri desktop app, vanilla JS UI, CLI and a VS Code extension.
-Apache 2.0. https://github.com/kennethyork/Ocadox
+AGPL-3.0. https://github.com/kennethyork/Ocadox
 
 ---
 
