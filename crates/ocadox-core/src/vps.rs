@@ -925,6 +925,9 @@ mod tests {
         // bind-mounted back, with Docker waiting for them at boot.
         assert!(s.contains("for d in /var/lib/docker /var/lib/containerd; do") && s.contains("mount --bind \"$to\" \"$d\""));
         assert!(s.contains("none bind,x-systemd.requires-mounts-for=$DATA_DIR") && s.contains("RequiresMountsFor="));
+        // A running container's image layers are unmounted first, or they stay
+        // behind on the system disk, hidden under the new mount.
+        assert!(s.contains("xargs -r docker stop") && s.contains("umount -l \"$m\""));
         assert!(s.contains("/etc/ocadox/data-dir") && s.contains("MODEL_DIR=\"$BIG/ocadox-models\""));
     }
 

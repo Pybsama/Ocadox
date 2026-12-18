@@ -197,7 +197,14 @@ docker_on_data_dir() {
   free=$(df -Pk "$DATA_DIR" | awk 'NR==2 {print $4}')
   [ "${used:-0}" -lt "${free:-0}" ] || fail "Docker's storage ($((used / 1048576)) GB) doesn't fit on $DATA_DIR."
   say "Moving Docker's storage (models and images included, $((used / 1048576)) GB) to $DATA_DIR"
+  # Stop the containers, then Docker and containerd, then unmount whatever
+  # is still mounted inside (a running container's image layers), so the
+  # copy is complete and the old folders can really be emptied.
+  docker ps -q 2>/dev/null | xargs -r docker stop -t 30 >/dev/null 2>&1 || true
   systemctl stop docker docker.socket containerd 2>/dev/null || true
+  for d in $todo; do
+    findmnt -rn -o TARGET 2>/dev/null | grep "^$d/" | sort -r | while read -r m; do umount -l "$m" 2>/dev/null || true; done
+  done
   for d in $todo; do
     to="$DATA_DIR/$(basename "$d")"
     mkdir -p "$to"
@@ -210,7 +217,9 @@ docker_on_data_dir() {
     to="$DATA_DIR/$(basename "$d")"
     # The copy is in place: free the system disk, then mount the copy here,
     # now and at every boot (after the disk itself).
-    find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+    left=$(du -sk "$d" 2>/dev/null | awk '{print int($1/1048576)}')
+    [ "${left:-0}" -eq 0 ] || echo "$left GB of the old $d couldn't be removed; after the setup: mount --bind / /mnt && rm -rf /mnt$d/* && umount /mnt"
     mount --bind "$to" "$d"
     grep -q " $d none bind" /etc/fstab || echo "$to $d none bind,x-systemd.requires-mounts-for=$DATA_DIR 0 0" >> /etc/fstab
   done
