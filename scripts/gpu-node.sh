@@ -179,40 +179,51 @@ if [ -n "${DATA_DIR:-}" ]; then
 fi
 BIG="${DATA_DIR:-/var/lib}"
 
-# Move Docker's storage (Ollama's models, vLLM's cache, images) to DATA_DIR,
-# once, keeping every container and volume.
+# Move Docker's storage to DATA_DIR, once, keeping every container, volume and
+# image: /var/lib/docker (volumes: ollama37's models, vLLM's cache) and
+# /var/lib/containerd (images, when Docker keeps them there). Each is copied to
+# DATA_DIR and mounted back where it was, so neither Docker nor containerd
+# needs a setting changed, whichever way this Docker stores things.
 docker_on_data_dir() {
   [ -n "${DATA_DIR:-}" ] || return 0
-  new="$DATA_DIR/docker"
-  old=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)
-  [ "$old" = "$new" ] && return 0
-  need python3 || apt_install python3
-  used=$(du -sk "$old" 2>/dev/null | awk '{print $1}')
+  todo=""
+  for d in /var/lib/docker /var/lib/containerd; do
+    [ -d "$d" ] || continue
+    [ "$(df -P "$d" | awk 'NR==2 {print $1}')" = "$(df -P "$DATA_DIR" | awk 'NR==2 {print $1}')" ] && continue
+    todo="$todo $d"
+  done
+  [ -n "$todo" ] || return 0
+  used=$(du -skx $todo 2>/dev/null | awk '{s+=$1} END {print s+0}')
   free=$(df -Pk "$DATA_DIR" | awk 'NR==2 {print $4}')
-  [ "${used:-0}" -lt "${free:-0}" ] || fail "Docker's storage doesn't fit on $DATA_DIR."
-  say "Moving Docker's storage (models included) to $new"
-  systemctl stop docker docker.socket
-  mkdir -p "$new"
-  cp -a "$old/." "$new/" || { systemctl start docker; fail "Couldn't copy Docker's storage to $new. Nothing was changed."; }
-  python3 - "$new" <<'PY'
-import json, os, sys
-p = "/etc/docker/daemon.json"
-c = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
-c["data-root"] = sys.argv[1]
-os.makedirs("/etc/docker", exist_ok=True)
-json.dump(c, open(p, "w"), indent=2)
-PY
-  # Docker waits for the disk to be mounted at boot.
-  mkdir -p /etc/systemd/system/docker.service.d
-  printf '[Unit]\nRequiresMountsFor=%s\n' "$DATA_DIR" > /etc/systemd/system/docker.service.d/ocadox-data-dir.conf
+  [ "${used:-0}" -lt "${free:-0}" ] || fail "Docker's storage ($((used / 1048576)) GB) doesn't fit on $DATA_DIR."
+  say "Moving Docker's storage (models and images included, $((used / 1048576)) GB) to $DATA_DIR"
+  systemctl stop docker docker.socket containerd 2>/dev/null || true
+  for d in $todo; do
+    to="$DATA_DIR/$(basename "$d")"
+    mkdir -p "$to"
+    if ! cp -a "$d/." "$to/"; then
+      systemctl start containerd docker 2>/dev/null || true
+      fail "Couldn't copy $d to $to. Nothing was changed; Docker is running as before."
+    fi
+  done
+  for d in $todo; do
+    to="$DATA_DIR/$(basename "$d")"
+    # The copy is in place: free the system disk, then mount the copy here,
+    # now and at every boot (after the disk itself).
+    find "$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    mount --bind "$to" "$d"
+    grep -q " $d none bind" /etc/fstab || echo "$to $d none bind,x-systemd.requires-mounts-for=$DATA_DIR 0 0" >> /etc/fstab
+  done
+  # Docker and containerd wait for those mounts at boot, so they never start
+  # with empty storage.
+  for unit in docker containerd; do
+    mkdir -p "/etc/systemd/system/$unit.service.d"
+    printf '[Unit]\nRequiresMountsFor=%s\n' "$todo" > "/etc/systemd/system/$unit.service.d/ocadox-data-dir.conf"
+  done
   systemctl daemon-reload
-  systemctl start docker
-  if [ "$(docker info -f '{{.DockerRootDir}}' 2>/dev/null)" = "$new" ]; then
-    rm -rf "$old"
-    echo "Docker's storage is on $DATA_DIR now."
-  else
-    fail "Docker didn't start with its storage on $new; the old copy is still in $old."
-  fi
+  systemctl start containerd 2>/dev/null || true
+  systemctl start docker || fail "Docker didn't start after the move. Its storage is in $DATA_DIR, mounted at$todo."
+  echo "Docker's storage is on $DATA_DIR now; $(df -Ph / | awk 'NR==2 {print $4}') free on the system disk."
 }
 
 # Move a folder of downloads to DATA_DIR, once.

@@ -921,7 +921,10 @@ mod tests {
         let s = super::SCRIPT;
         // Refuses a folder on the system disk, moves Docker's storage, and remembers it.
         assert!(s.contains("is on the same disk as the system"));
-        assert!(s.contains("c[\"data-root\"] = sys.argv[1]") && s.contains("RequiresMountsFor="));
+        // Docker's own folder and containerd's (where newer Dockers keep images),
+        // bind-mounted back, with Docker waiting for them at boot.
+        assert!(s.contains("for d in /var/lib/docker /var/lib/containerd; do") && s.contains("mount --bind \"$to\" \"$d\""));
+        assert!(s.contains("none bind,x-systemd.requires-mounts-for=$DATA_DIR") && s.contains("RequiresMountsFor="));
         assert!(s.contains("/etc/ocadox/data-dir") && s.contains("MODEL_DIR=\"$BIG/ocadox-models\""));
     }
 
