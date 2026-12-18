@@ -158,26 +158,56 @@ docker_gpu() {
   DOCKER_READY=yes
 }
 
+# The llama.cpp commit ollama37 builds for the K80. Newer llama.cpp stops
+# compiling with CUDA 11.4 (the last CUDA for a K80) now and then, so build the
+# commit ollama37 is known to work with; 7049736b if its repo can't be read.
+LLAMACPP_K80_FALLBACK=7049736b2dd9011bf819e298b844ebbc4b5afdc9
+llamacpp_k80_commit() {
+  c=$(curl -fsSL --max-time 20 https://raw.githubusercontent.com/dogkeeper886/ollama37/main/Makefile.sync 2>/dev/null | sed -n 's/^FETCH_HEAD=\([0-9a-f]\{40\}\)$/\1/p' | head -1)
+  echo "${c:-$LLAMACPP_K80_FALLBACK}"
+}
+
+# Compile jobs at once: one per core, but no more than one per 2 GB of free
+# memory, so a small server doesn't run out of memory partway through.
+build_jobs() {
+  cores=$(nproc)
+  mem=$(awk '/MemAvailable/ {print int($2/2097152)}' /proc/meminfo 2>/dev/null || echo "$cores")
+  [ "${mem:-0}" -ge 1 ] || mem=1
+  [ "$mem" -lt "$cores" ] && echo "$mem" || echo "$cores"
+}
+
 # A K80 build of a ggml program (llama.cpp, stable-diffusion.cpp, kokoro.cpp):
 # CUDA 11.4, architecture 37, in ollama37's build image, with its CUDA
 # libraries beside it and a wrapper that finds them. $1: repo URL, $2: program,
-# $3: folder, $4: packages the build needs (yum/dnf names; apt names after a /).
+# $3: folder, $4: packages the build needs (yum/dnf names; apt names after a /),
+# $5: the commit to build (the newest if not given).
 build_k80() {
-  repo="$1"; prog="$2"; out="$3"; pkgs="${4:-}"
+  repo="$1"; prog="$2"; out="$3"; pkgs="${4:-}"; ref="${5:-}"
   [ -x "$out/$prog-k80" ] && return 0
   docker_gpu
   say "Building $prog for the K80 (this takes a while)"
   mkdir -p "$out"
-  docker run --rm -v "$out:/out" -e REPO="$repo" -e PROG="$prog" -e PKGS="$pkgs" dogkeeper886/ollama37-builder:latest bash -lc '
+  docker run --rm -v "$out:/out" -e REPO="$repo" -e PROG="$prog" -e PKGS="$pkgs" -e REF="$ref" -e JOBS="$(build_jobs)" dogkeeper886/ollama37-builder:latest bash -lc '
     set -e
     command -v git >/dev/null || { (dnf -y install git || yum -y install git || (apt-get update && apt-get install -y git)) >/dev/null; }
     if [ -n "$PKGS" ]; then
       rpm=${PKGS%%/*}; deb=${PKGS#*/}
       { (dnf -y install epel-release || yum -y install epel-release || true) && (dnf -y install $rpm || yum -y install $rpm); } >/dev/null 2>&1 || { apt-get update && apt-get install -y $deb; } >/dev/null
     fi
-    git clone --recursive --depth 1 "$REPO" /src
-    cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DSD_CUDA=ON -DKOKORO_CUDA=ON -DKOKORO_VULKAN=OFF -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF
-    cmake --build /b -j"$(nproc)"
+    if [ -n "$REF" ]; then
+      git init -q /src && git -C /src remote add origin "$REPO"
+      git -C /src fetch -q --depth 1 origin "$REF" && git -C /src checkout -q FETCH_HEAD
+      git -C /src submodule update -q --init --recursive --depth 1
+    else
+      git clone --recursive --depth 1 "$REPO" /src
+    fi
+    cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DSD_CUDA=ON -DKOKORO_CUDA=ON -DKOKORO_VULKAN=OFF -DCMAKE_CUDA_ARCHITECTURES=37 -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+    # Only the program (llama.cpp has dozens), and without the harmless CUDA 11.4
+    # warnings that would bury a real error.
+    tgt=""; [ "$PROG" = llama-server ] && tgt="--target llama-server"
+    set -o pipefail
+    cmake --build /b -j"$JOBS" $tgt 2>&1 | { grep -v -e "missing return statement" -e "Wno-deprecated-gpu-targets" || true; } \
+      || { echo "The build failed: the lines above with error: say why."; exit 1; }
     bin=$(ls /b/bin/$PROG /b/bin/${PROG%-cli} /b/$PROG 2>/dev/null | head -1)
     cp "$bin" /out/$PROG
     for lib in $(ldd /out/$PROG | awk "/cublas|cudart|libggml|libllama|libmtmd/ {print \$3}"); do cp -L "$lib" /out/; done
@@ -336,7 +366,7 @@ if has_server llamacpp; then
   MODEL_DIR=/var/lib/ocadox-models
   mkdir -p "$MODEL_DIR" /etc/ocadox
   if [ "$IS_K80" = yes ]; then
-    build_k80 https://github.com/ggml-org/llama.cpp llama-server /opt/ocadox-llama-k80 || fail "llama.cpp didn't build for the K80. SERVERS=ollama still works."
+    build_k80 https://github.com/ggml-org/llama.cpp llama-server /opt/ocadox-llama-k80 "" "$(llamacpp_k80_commit)" || fail "llama.cpp didn't build for the K80. SERVERS=ollama still works."
   else
     docker_gpu
     docker pull ghcr.io/ggml-org/llama.cpp:server-cuda

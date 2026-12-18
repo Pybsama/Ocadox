@@ -909,6 +909,19 @@ mod tests {
     }
 
     #[test]
+    fn llama_cpp_for_the_k80_is_the_commit_ollama37_builds() {
+        // The newest llama.cpp stopped compiling with CUDA 11.4, the last CUDA
+        // for a K80; the commit ollama37 vendors does.
+        let s = super::SCRIPT;
+        assert!(s.contains("LLAMACPP_K80_FALLBACK=7049736b2dd9011bf819e298b844ebbc4b5afdc9"));
+        assert!(s.contains("dogkeeper886/ollama37/main/Makefile.sync"));
+        let build = s.lines().find(|l| l.contains("build_k80 https://github.com/ggml-org/llama.cpp")).expect("the llama.cpp build");
+        assert!(build.contains("\"$(llamacpp_k80_commit)\""), "{build}");
+        // A memory cap on compile jobs, and a fetch of exactly that commit.
+        assert!(s.contains("-j\"$JOBS\"") && s.contains("fetch -q --depth 1 origin \"$REF\""));
+    }
+
+    #[test]
     fn ollama37_is_seen_using_the_k80_whatever_case_it_logs() {
         // The newest ollama37 logs "library=CUDA"; older builds wrote "cuda".
         // A case-sensitive check stopped the setup with a working K80.
