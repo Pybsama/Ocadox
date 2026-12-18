@@ -2407,3 +2407,23 @@ async fn terminal_tabs_are_real_terminals() {
     assert!(e.call("termOpen", vec![json!("nope"), json!("")]).await.is_err());
     assert!(e.call("termOpen", vec![json!("shell"), json!("no-such-task")]).await.is_err());
 }
+
+#[test]
+fn every_api_method_is_answered() {
+    // A name in the API list with no arm in Engine::call fails in the app as
+    // "Unknown API method" (setupScan once lost its arm and the setup wizard broke).
+    let src = include_str!("../src/engine.rs");
+    let body = &src[src.find("pub async fn call(").expect("Engine::call")..];
+    let missing: Vec<&&str> = ocadox_core::engine::API
+        .iter()
+        .filter(|n| {
+            let q = format!("\"{n}\"");
+            !body.match_indices(&q).any(|(i, _)| {
+                let after = body[i + q.len()..].trim_start();
+                let before = body[..i].trim_end();
+                after.starts_with("=>") || after.starts_with('|') || before.ends_with('|')
+            })
+        })
+        .collect();
+    assert!(missing.is_empty(), "no arm in Engine::call for {missing:?}");
+}

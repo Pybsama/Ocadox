@@ -740,6 +740,7 @@ impl Engine {
                 Ok(json!({"text": text, "model": id}))
             }
             "github" => Ok(crate::github::status(self).await),
+            "setupScan" => Ok(crate::setup::scan(self).await),
             "phone" => self.phone_access(args.first().and_then(Value::as_bool)).await,
             "network" => Ok(crate::net::report(self)),
             "machines" => Ok(crate::cluster::status(self)),
