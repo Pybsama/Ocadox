@@ -2448,6 +2448,113 @@ async fn failed_work_goes_to_a_different_bigger_model() {
     assert!(e.router.escalate("code", &none, None, &["coder-24b".to_string()], true).is_none());
 }
 
+/// Three coders of different sizes, a planner and a model that can see, plus
+/// `extra` models. With `big_on` "simk80", the 32B runs on a machine a quarter
+/// as fast as this one.
+fn lineup(ws: &str, big_on: &str, extra: &[Value]) -> Config {
+    let mut models = vec![
+        json!({"id": "brain-7b", "backend": "sim", "model": "brain-7b", "params_b": 7, "file_gb": 4.4, "ctx": 8192, "skills": {"plan": 80, "reason": 58}}),
+        json!({"id": "small-coder-7b", "backend": "sim", "model": "small-coder-7b", "params_b": 7, "file_gb": 4.5, "ctx": 8192, "skills": {"code": 80}}),
+        json!({"id": "mid-coder-14b", "backend": "sim", "model": "mid-coder-14b", "params_b": 14, "file_gb": 9.0, "ctx": 8192, "skills": {"code": 75}}),
+        json!({"id": "big-32b", "backend": big_on, "model": "big-32b", "params_b": 32, "file_gb": 16.0, "ctx": 4096, "skills": {"code": 70}}),
+        json!({"id": "eyes-7b", "backend": "sim", "model": "eyes-7b", "params_b": 7, "file_gb": 5.1, "ctx": 8192, "vision": true, "skills": {"vision": 79}}),
+    ];
+    models.extend(extra.iter().cloned());
+    let raw = json!({
+        "routing": "scores",
+        "governor": {"vram_budget_gb": 23},
+        "machines": [{"id": "k80", "name": "K80", "vram_gb": 24, "speed": 0.25}],
+        "backends": [
+            {"id": "sim", "kind": "mock", "url": "mock://"},
+            {"id": "simk80", "kind": "mock", "url": "mock://", "machine": "k80"}
+        ],
+        "models": models
+    });
+    Config::from_json(raw, None, Some(ws)).unwrap()
+}
+
+#[tokio::test]
+async fn a_stuck_step_is_not_handed_to_a_model_whose_tool_calls_failed() {
+    let ws = tmp_repo();
+    let e = Engine::new(lineup(&ws, "sim", &[]), true);
+    let doctor = e.cfg.read().unwrap().state_dir().join("doctor.json");
+    std::fs::write(doctor, json!({"models": [{"model": "big-32b", "tool_calls": "broken", "native_tools": "broken"}]}).to_string()).unwrap();
+    let none = std::collections::BTreeMap::new();
+    // The 32B is the biggest, but its tool calls don't work: the 14B takes over.
+    let r = e.router.escalate("code", &none, None, &["small-coder-7b".to_string()], true).unwrap();
+    assert_eq!(r.model, "mid-coder-14b", "{}", r.reason);
+    // When it's the only one left, it still gets the step.
+    let r = e.router.escalate("code", &none, None, &["small-coder-7b".to_string(), "mid-coder-14b".to_string()], true).unwrap();
+    assert_eq!(r.model, "big-32b");
+    assert!(r.reason.contains("next best"), "{}", r.reason);
+}
+
+#[tokio::test]
+async fn a_stuck_step_stays_off_the_slow_machine_while_the_fast_gpu_is_free() {
+    let ws = tmp_repo();
+    let e = Engine::new(lineup(&ws, "simk80", &[]), true);
+    let none = std::collections::BTreeMap::new();
+    let tried = ["small-coder-7b".to_string()];
+    let r = e.router.escalate("code", &none, None, &tried, true).unwrap();
+    assert_eq!(r.model, "mid-coder-14b", "{}", r.reason);
+    // With this computer's GPU busy, the slower machine's 32B is the one to use.
+    e.scheduler.acquire("brain-7b", None).await.unwrap();
+    let r = e.router.escalate("code", &none, None, &tried, true).unwrap();
+    assert_eq!(r.model, "big-32b", "{}", r.reason);
+    e.scheduler.release("brain-7b");
+}
+
+#[tokio::test]
+async fn a_stuck_vision_step_only_goes_to_a_model_that_can_see() {
+    let ws = tmp_repo();
+    let none = std::collections::BTreeMap::new();
+    let tried = ["eyes-7b".to_string()];
+    // The only model that can see got stuck: nobody else can read the image.
+    let e = Engine::new(lineup(&ws, "sim", &[]), true);
+    assert!(e.router.escalate("vision", &none, None, &tried, true).is_none());
+    // With a second one, it takes over.
+    let more = json!({"id": "eyes-2-7b", "backend": "sim", "model": "eyes-2-7b", "params_b": 7, "file_gb": 5.0, "ctx": 8192, "vision": true, "skills": {"vision": 70}});
+    let e = Engine::new(lineup(&ws, "sim", &[more]), true);
+    assert_eq!(e.router.escalate("vision", &none, None, &tried, true).unwrap().model, "eyes-2-7b");
+}
+
+#[tokio::test]
+async fn steps_that_never_failed_go_to_the_best_model_not_the_biggest() {
+    let ws = tmp_repo();
+    let e = Engine::new(lineup(&ws, "sim", &[]), true);
+    // The 7B's work failed: the best of the other coders gets the next step, not the biggest.
+    let r = e.router.route_except("code", None, &["small-coder-7b".to_string()]).unwrap();
+    assert_eq!(r.model, "mid-coder-14b", "{}", r.reason);
+    assert!(r.reason.contains("left out small-coder-7b"), "{}", r.reason);
+    // Every coder failed: the best coder goes again rather than a model that doesn't code.
+    let coders: Vec<String> = ["small-coder-7b", "mid-coder-14b", "big-32b"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(e.router.route_except("code", None, &coders).unwrap().model, "small-coder-7b");
+    // Nobody else can see: the model that can keeps vision steps.
+    assert_eq!(e.router.route_except("vision", None, &["eyes-7b".to_string()]).unwrap().model, "eyes-7b");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_step_goes_to_a_coder_not_through_hand_on() {
+    let ws = tmp_repo();
+    // The demo's first check fails, so a fix round follows with every coder already tried.
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto"}, "look": {"enabled": false}, "default_style": "steps"})), true);
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    let mut routes = vec![];
+    loop {
+        match rx.try_recv() {
+            Ok(ev) if ev["type"] == "route" => routes.push((ev["stepId"].as_str().unwrap_or("").to_string(), ev["model"].as_str().unwrap_or("").to_string(), ev["reason"].as_str().unwrap_or("").to_string())),
+            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    let fix = routes.iter().find(|r| r.0.starts_with('f')).unwrap_or_else(|| panic!("no fix step: {routes:?}"));
+    assert_eq!(fix.1, "coder-24b", "{routes:?}");
+    assert!(!fix.2.contains("Handed on"), "{routes:?}");
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+}
+
 #[tokio::test]
 async fn a_language_record_counts_once_there_is_one() {
     let ws = tmp_repo();

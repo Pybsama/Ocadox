@@ -492,9 +492,11 @@ async fn review(engine: &Arc<Engine>, run: &Arc<Run>, done: &[Step]) -> Option<S
     Some(problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n"))
 }
 
-/// Who does a step: a pinned model, else (once something failed) another
-/// model than the ones that did, else the best for the job in this language.
-fn route_step(engine: &Engine, run: &Run, step: &Step) -> Result<crate::router::Route> {
+/// Who does a step: a pinned model; for a step handed on after its model got
+/// stuck, the one escalation picks (by default the biggest that fits); else
+/// the best for the job in this language, leaving out the models whose work
+/// failed earlier in the run while another of the same kind can do it.
+fn route_step(engine: &Engine, run: &Run, step: &Step, handed_on: bool) -> Result<crate::router::Route> {
     if run.pins.contains_key(&step.kind) {
         return engine.router.route_with(&step.kind, &run.pins);
     }
@@ -502,9 +504,12 @@ fn route_step(engine: &Engine, run: &Run, step: &Step) -> Result<crate::router::
     let tried = run.tried.lock().unwrap().clone();
     let esc = engine.cfg.read().unwrap().escalate.clone();
     if esc.enabled && !tried.is_empty() {
-        if let Some(r) = engine.router.escalate(&step.kind, &run.pins, lang.as_deref(), &tried, esc.prefer_bigger) {
-            return Ok(r);
+        if handed_on {
+            if let Some(r) = engine.router.escalate(&step.kind, &run.pins, lang.as_deref(), &tried, esc.prefer_bigger) {
+                return Ok(r);
+            }
         }
+        return engine.router.route_except(&step.kind, lang.as_deref(), &tried);
     }
     engine.router.route_lang(&step.kind, lang.as_deref())
 }
@@ -611,7 +616,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
         // Route all ready steps, then take one whose lobe is already loaded.
         let mut routed = vec![];
         for s in ready.drain(..) {
-            let r = route_step(engine, run, &s)?;
+            let r = route_step(engine, run, &s, handed.get(&s.id).is_some_and(|n| *n > 0))?;
             routed.push((s, r));
         }
         routed.sort_by(|a, b| engine.scheduler.swap_cost(&a.1.model).partial_cmp(&engine.scheduler.swap_cost(&b.1.model)).unwrap_or(std::cmp::Ordering::Equal));
