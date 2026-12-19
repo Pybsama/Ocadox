@@ -59,6 +59,9 @@ struct Cand {
     adapter: Option<String>,
     score: f64,
     note: String,
+    /// Marked down by more than its score: its tool calls failed the model
+    /// check, or it's on a slower machine while the fast GPU is free.
+    held_back: bool,
 }
 
 pub struct Router {
@@ -108,6 +111,13 @@ impl Router {
     /// Route for work in one language (rust, python...): a model's record on
     /// that language counts once it has a few results there.
     pub fn route_lang(&self, skill: &str, lang: Option<&str>) -> Result<Route> {
+        self.route_except(skill, lang, &[])
+    }
+
+    /// `route_lang` leaving out the models in `skip`, whose work failed
+    /// earlier in the run, while another model of the same kind can do the
+    /// step. When none can, it routes as if nobody had failed. Pins still win.
+    pub fn route_except(&self, skill: &str, lang: Option<&str>, skip: &[String]) -> Result<Route> {
         let (pin, rule, mode) = {
             let c = self.cfg.read().unwrap();
             (c.pins.get(skill).cloned(), c.rules.get(skill).cloned(), c.routing.clone())
@@ -121,14 +131,28 @@ impl Router {
         }
         if mode == "rules" {
             if let Some(m) = rule {
-                if self.usable(&m) {
+                if self.usable(&m) && !skip.contains(&m) {
                     return Ok(Route { model: m, adapter: None, reason: format!("Rule for {skill}"), candidates: vec![] });
                 }
-                skipped = format!("; rule's {m} isn't available");
+                if !skip.contains(&m) {
+                    skipped = format!("; rule's {m} isn't available");
+                }
             }
         }
 
         let mut cands = self.candidates(skill, &mode, lang);
+        if !skip.is_empty() {
+            let mut left_out: Vec<String> = cands.iter().filter(|c| skip.contains(&c.model)).map(|c| c.model.clone()).collect();
+            left_out.dedup();
+            cands.retain(|c| !skip.contains(&c.model));
+            if cands.is_empty() {
+                // Nobody else does this kind of work: someone who failed earlier is still the best bet.
+                return self.route_except(skill, lang, &[]);
+            }
+            if !left_out.is_empty() {
+                skipped.push_str(&format!("; left out {}, whose work failed earlier in this run", left_out.join(", ")));
+            }
+        }
         let mut label = skill.to_string();
         for fallback in ["reason", "code", "fast"] {
             if !cands.is_empty() {
@@ -186,7 +210,9 @@ impl Router {
         }
         let mode = self.cfg.read().unwrap().routing.clone();
         let mut cands: Vec<Cand> = vec![];
-        for kind in [skill, "code", "reason"] {
+        // A vision step needs a model that can see: only another vision model can take it.
+        let kinds: &[&str] = if skill == "vision" { &["vision"] } else { &[skill, "code", "reason"] };
+        for kind in kinds {
             cands = self.candidates(kind, &mode, lang).into_iter().filter(|c| !tried.contains(&c.model)).collect();
             if !cands.is_empty() {
                 break;
@@ -198,14 +224,16 @@ impl Router {
         let size = |id: &str| self.cfg.read().unwrap().model(id).map(size_b).unwrap_or(0.0);
         let tried_max = tried.iter().map(|t| size(t)).fold(0.0, f64::max);
         cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-        let pick = if bigger {
-            // The biggest one bigger than everything tried; if nothing is, the best score.
-            cands.iter().enumerate().filter(|(_, c)| size(&c.model) > tried_max).max_by(|a, b| size(&a.1.model).partial_cmp(&size(&b.1.model)).unwrap_or(std::cmp::Ordering::Equal)).map(|(i, _)| i).unwrap_or(0)
+        // The biggest one bigger than everything tried, among the models routing
+        // would use now (not one whose tool calls failed the model check, nor
+        // one on a slower machine while the fast GPU is free); else the best score.
+        let biggest = if bigger {
+            cands.iter().enumerate().filter(|(_, c)| !c.held_back && size(&c.model) > tried_max).max_by(|a, b| size(&a.1.model).partial_cmp(&size(&b.1.model)).unwrap_or(std::cmp::Ordering::Equal)).map(|(i, _)| i)
         } else {
-            0
+            None
         };
-        let top = cands.remove(pick);
-        let why = if bigger && size(&top.model) > tried_max {
+        let top = cands.remove(biggest.unwrap_or(0));
+        let why = if biggest.is_some() {
             format!("Handed on after {} couldn't finish it: the biggest model that fits ({:.0}B)", tried.join(", "), size(&top.model))
         } else {
             format!("Handed on after {} couldn't finish it: the next best for {skill} ({:.0})", tried.join(", "), top.score)
@@ -316,14 +344,17 @@ impl Router {
                     continue;
                 }
                 let (mut score, mut note) = self.blend_lang(&m.id, skill, lang, base, k, mode);
+                let mut held_back = false;
                 if broken.contains(&m.id) {
                     score -= BROKEN_TOOLS_PENALTY;
                     note.push_str(", tool calls failed the model check");
+                    held_back = true;
                 }
                 let speed = self.scheduler.speed_of(&m.id);
                 if compare_speed && speed < 0.99 {
                     if fast_free {
                         score -= (1.0 - speed) * SLOW_PENALTY;
+                        held_back = true;
                         note.push_str(", slower machine (used when the fast GPU is busy)");
                     } else {
                         note.push_str(", on the slower machine while the fast GPU is busy");
@@ -337,7 +368,7 @@ impl Router {
                 if swap > 0.0 {
                     note.push_str(", needs loading");
                 }
-                out.push(Cand { model: m.id.clone(), adapter, score, note });
+                out.push(Cand { model: m.id.clone(), adapter, score, note, held_back });
             }
         }
         out
