@@ -474,7 +474,7 @@ async fn review(engine: &Arc<Engine>, run: &Arc<Run>, done: &[Step]) -> Option<S
         return None;
     };
     let model = engine.model(&route.model).ok()?;
-    engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": "review", "kind": "reason", "model": route.model, "reason": format!("Reviews the change (it didn't write it)"), "candidates": route.candidates}));
+    engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": "review", "kind": "reason", "model": route.model, "reason": "Reviews the change (it didn't write it)", "candidates": route.candidates}));
     let schema = json!({"type": "object", "properties": {"approve": {"type": "boolean"}, "problems": {"type": "array", "items": {"type": "string"}}}, "required": ["approve", "problems"]});
     let system = "[[ocadox:review]] You review a code change made by another model. Look only for real problems: bugs, parts of the task left undone, broken behaviour, security holes. Not style or naming. Reply with JSON only: {\"approve\": true, \"problems\": []}, or approve false with each problem as one short sentence naming the file.";
     let d: String = diff.chars().take(24_000).collect();
