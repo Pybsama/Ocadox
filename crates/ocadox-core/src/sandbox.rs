@@ -127,6 +127,32 @@ impl Sandbox {
         (r.code == 0).then(|| r.out.trim().to_string())
     }
 
+    /// Put the run's folder back exactly as it was at `rev` (one of its own
+    /// commits): later commits and unsaved changes go. Ignored files (build
+    /// output) stay. False outside a worktree, where nothing is touched.
+    pub async fn reset_to(&self, rev: &str) -> bool {
+        let st = self.state.lock().unwrap().clone();
+        if !st.worktree || rev.trim().is_empty() {
+            return false;
+        }
+        let ok = git(&["reset", "-q", "--hard", rev], &st.root).await.code == 0;
+        if ok {
+            git(&["clean", "-q", "-fd"], &st.root).await;
+            self.redo.lock().unwrap().clear();
+        }
+        ok
+    }
+
+    /// What changed since `rev`, committed or not.
+    pub async fn diff_since(&self, rev: &str) -> String {
+        let st = self.state.lock().unwrap().clone();
+        if !st.worktree {
+            return String::new();
+        }
+        git(&["add", "-A"], &st.root).await;
+        git(&["diff", "--cached", rev], &st.root).await.out
+    }
+
     /// Where the run lives, for saving it.
     pub fn snapshot(&self) -> serde_json::Value {
         let st = self.state.lock().unwrap().clone();

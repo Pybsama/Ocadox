@@ -36,6 +36,8 @@ const BUSY_PENALTY: f64 = 15.0;
 /// Points subtracted from a model whose tool calls failed the model check
 /// (`ocadox doctor`): agents work through tools, so any working model should win.
 const BROKEN_TOOLS_PENALTY: f64 = 50.0;
+/// Results a model needs in one language before its record there is used.
+const LANG_MIN: u32 = 3;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Candidate {
@@ -81,7 +83,10 @@ impl Router {
                 return false;
             }
         }
-        let enabled = self.cfg.read().unwrap().model(id).map(|m| m.enabled).unwrap_or(false);
+        let enabled = {
+            let c = self.cfg.read().unwrap();
+            c.model(id).map(|m| m.enabled).unwrap_or(false) && c.runnable(id)
+        };
         enabled && self.availability.read().unwrap().get(id).map(|s| s == "ready").unwrap_or(true)
     }
 
@@ -97,6 +102,12 @@ impl Router {
     }
 
     pub fn route(&self, skill: &str) -> Result<Route> {
+        self.route_lang(skill, None)
+    }
+
+    /// Route for work in one language (rust, python...): a model's record on
+    /// that language counts once it has a few results there.
+    pub fn route_lang(&self, skill: &str, lang: Option<&str>) -> Result<Route> {
         let (pin, rule, mode) = {
             let c = self.cfg.read().unwrap();
             (c.pins.get(skill).cloned(), c.rules.get(skill).cloned(), c.routing.clone())
@@ -117,7 +128,7 @@ impl Router {
             }
         }
 
-        let mut cands = self.candidates(skill, &mode);
+        let mut cands = self.candidates(skill, &mode, lang);
         let mut label = skill.to_string();
         for fallback in ["reason", "code", "fast"] {
             if !cands.is_empty() {
@@ -125,7 +136,7 @@ impl Router {
             }
             // Nobody claims this skill (or nothing that does fits): use the next best kind.
             if fallback != skill {
-                cands = self.candidates(fallback, &mode);
+                cands = self.candidates(fallback, &mode, lang);
                 label = format!("{skill} (no {skill} model fits; using best {fallback})");
             }
         }
@@ -165,10 +176,49 @@ impl Router {
         })
     }
 
+    /// Who takes a step over after the models in `tried` couldn't do it: none
+    /// of those, and (with `bigger`) the biggest model that fits, since size
+    /// is the best guess at reasoning when the first choice already failed.
+    /// None when nobody else can, or the step is pinned to a model.
+    pub fn escalate(&self, skill: &str, pins: &std::collections::BTreeMap<String, String>, lang: Option<&str>, tried: &[String], bigger: bool) -> Option<Route> {
+        if pins.contains_key(skill) || self.cfg.read().unwrap().pins.get(skill).is_some_and(|m| self.usable(m)) {
+            return None;
+        }
+        let mode = self.cfg.read().unwrap().routing.clone();
+        let mut cands: Vec<Cand> = vec![];
+        for kind in [skill, "code", "reason"] {
+            cands = self.candidates(kind, &mode, lang).into_iter().filter(|c| !tried.contains(&c.model)).collect();
+            if !cands.is_empty() {
+                break;
+            }
+        }
+        if cands.is_empty() {
+            return None;
+        }
+        let size = |id: &str| self.cfg.read().unwrap().model(id).map(size_b).unwrap_or(0.0);
+        let tried_max = tried.iter().map(|t| size(t)).fold(0.0, f64::max);
+        cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        let pick = if bigger {
+            // The biggest one bigger than everything tried; if nothing is, the best score.
+            cands.iter().enumerate().filter(|(_, c)| size(&c.model) > tried_max).max_by(|a, b| size(&a.1.model).partial_cmp(&size(&b.1.model)).unwrap_or(std::cmp::Ordering::Equal)).map(|(i, _)| i).unwrap_or(0)
+        } else {
+            0
+        };
+        let top = cands.remove(pick);
+        let why = if bigger && size(&top.model) > tried_max {
+            format!("Handed on after {} couldn't finish it: the biggest model that fits ({:.0}B)", tried.join(", "), size(&top.model))
+        } else {
+            format!("Handed on after {} couldn't finish it: the next best for {skill} ({:.0})", tried.join(", "), top.score)
+        };
+        let mut rest: Vec<Candidate> = vec![Candidate { model: top.model.clone(), score: (top.score * 10.0).round() / 10.0, note: top.note.clone() }];
+        rest.extend(cands.iter().take(3).map(|c| Candidate { model: c.model.clone(), score: (c.score * 10.0).round() / 10.0, note: c.note.clone() }));
+        Some(Route { model: top.model, adapter: top.adapter, reason: why, candidates: rest })
+    }
+
     /// Usable (model, adapter) pairs for a skill, best first. Used by tournaments.
     pub fn ranked(&self, skill: &str) -> Vec<(String, Option<String>)> {
         let mode = self.cfg.read().unwrap().routing.clone();
-        let mut c = self.candidates(skill, &mode);
+        let mut c = self.candidates(skill, &mode, None);
         c.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
         let mut seen = std::collections::HashSet::new();
         c.into_iter().filter(|x| seen.insert(x.model.clone())).map(|x| (x.model, x.adapter)).collect()
@@ -195,10 +245,22 @@ impl Router {
 
     /// A score as routing sees it, before load-time penalties, and where it came from.
     fn blend(&self, model_id: &str, skill: &str, base: f64, k: f64, mode: &str) -> (f64, String) {
+        self.blend_lang(model_id, skill, None, base, k, mode)
+    }
+
+    /// `blend`, using the model's record in one language when it has enough of one.
+    fn blend_lang(&self, model_id: &str, skill: &str, lang: Option<&str>, base: f64, k: f64, mode: &str) -> (f64, String) {
         if mode != "learned" {
             return (base, "estimate".into());
         }
         let prior = (base / 100.0 * k).min(0.99);
+        if let Some(l) = lang {
+            let (p, f) = self.history.get(model_id, &format!("{skill}:{l}"));
+            if p + f >= LANG_MIN {
+                let n = (p + f) as f64;
+                return ((prior * PRIOR_WEIGHT + p as f64) / (PRIOR_WEIGHT + n) * 100.0, format!("{p}/{} passed in {l}", p + f));
+            }
+        }
         let (p, f) = self.history.get(model_id, skill);
         if p + f == 0 {
             return (prior * 100.0, "estimate".into());
@@ -230,7 +292,7 @@ impl Router {
         v["models"].as_array().into_iter().flatten().filter(|r| r["tool_calls"] == "broken" && r["native_tools"] != "works").filter_map(|r| r["model"].as_str().map(String::from)).collect()
     }
 
-    fn candidates(&self, skill: &str, mode: &str) -> Vec<Cand> {
+    fn candidates(&self, skill: &str, mode: &str, lang: Option<&str>) -> Vec<Cand> {
         let models = self.cfg.read().unwrap().models.clone();
         let broken = self.broken_tools();
         let k = if mode == "learned" { self.calibration(skill, &models) } else { 1.0 };
@@ -253,7 +315,7 @@ impl Router {
                 if base <= 0.0 {
                     continue;
                 }
-                let (mut score, mut note) = self.blend(&m.id, skill, base, k, mode);
+                let (mut score, mut note) = self.blend_lang(&m.id, skill, lang, base, k, mode);
                 if broken.contains(&m.id) {
                     score -= BROKEN_TOOLS_PENALTY;
                     note.push_str(", tool calls failed the model check");
@@ -279,5 +341,32 @@ impl Router {
             }
         }
         out
+    }
+}
+
+/// A model's size in billions of parameters: from the config, else from its
+/// name ("qwen3-coder-30b-a3b" is 30), else from its file size.
+pub fn size_b(m: &crate::config::ModelSpec) -> f64 {
+    if let Some(p) = m.params_b {
+        return p;
+    }
+    let re = regex::Regex::new(r"(?i)(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)\s*b(?:[^a-z]|$)").expect("valid regex");
+    let named = [m.id.as_str(), m.model.as_str()].iter().flat_map(|t| re.captures_iter(t).filter_map(|c| c[1].parse::<f64>().ok()).collect::<Vec<_>>()).fold(0.0, f64::max);
+    if named > 0.0 {
+        return named;
+    }
+    m.file_gb.map(|g| g / 0.6).unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod size_tests {
+    #[test]
+    fn reads_sizes_from_names() {
+        let m = |id: &str| serde_json::from_value::<crate::config::ModelSpec>(serde_json::json!({"id": id, "backend": "b", "model": id})).unwrap();
+        assert_eq!(super::size_b(&m("qwen3-coder-30b-a3b")), 30.0);
+        assert_eq!(super::size_b(&m("qwen3.5-9b")), 9.0);
+        assert_eq!(super::size_b(&m("gpt-oss:20b")), 20.0);
+        assert_eq!(super::size_b(&m("llama3.2:3b-instruct")), 3.0);
+        assert_eq!(super::size_b(&m("mystery")), 0.0);
     }
 }

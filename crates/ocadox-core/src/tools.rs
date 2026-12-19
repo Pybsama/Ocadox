@@ -333,7 +333,93 @@ pub fn canonical(tool: &str, args: &Map<String, Value>) -> (String, Map<String, 
         t if t.contains("__") && !t.starts_with("__") => return (t.replacen("__", ".", 1), a),
         t => t,
     };
+    alias_args(name, &mut a);
     (name.to_string(), a)
+}
+
+/// Files longer than this are read from the failing line, when a check points into them.
+const WINDOW_OVER: usize = 300;
+
+/// The line the run's last failed check points at in `rel`, for a file long
+/// enough that reading it whole would bury the error.
+fn failing_line(run: &Run, root: &str, rel: &str) -> Option<usize> {
+    let failure = run.board.lock().unwrap().last_failure.clone()?;
+    let rel = rel.trim().trim_start_matches("./").replace('\\', "/");
+    let line = crate::failure::line_in(root, &failure, &rel)?;
+    let p = resolve(root, &rel).ok()?;
+    let lines = std::fs::read_to_string(p).ok()?.lines().count();
+    (lines > WINDOW_OVER).then_some(line)
+}
+
+/// Small models name arguments the way other agents do (file_path, query,
+/// old_string...). Each is moved to the name the tool expects, unless that
+/// one is already set.
+fn alias_args(tool: &str, a: &mut Map<String, Value>) {
+    let mv = |a: &mut Map<String, Value>, from: &str, to: &str| {
+        if !a.contains_key(to) {
+            if let Some(v) = a.remove(from) {
+                a.insert(to.to_string(), v);
+            }
+        }
+    };
+    if matches!(tool, "read" | "edit" | "write" | "grep" | "glob") {
+        for k in ["file_path", "filePath", "filepath", "file", "filename", "path_", "dir", "directory", "folder"] {
+            mv(a, k, "path");
+        }
+    }
+    match tool {
+        "grep" => {
+            for k in ["query", "regex", "search", "text", "term", "keyword", "string", "pattern_", "q", "expr", "needle"] {
+                mv(a, k, "pattern");
+            }
+            for k in ["glob", "includes", "file_pattern", "filePattern", "files"] {
+                mv(a, k, "include");
+            }
+            mv(a, "case_sensitive", "caseSensitive");
+            mv(a, "ignore_case", "ignoreCase");
+            if let Some(v) = a.remove("ignoreCase") {
+                let on = v.as_bool().unwrap_or_else(|| v.as_str() == Some("true"));
+                a.entry("caseSensitive").or_insert(json!(!on));
+            }
+            mv(a, "max_results", "limit");
+        }
+        "glob" => {
+            for k in ["glob", "query", "name", "pattern_"] {
+                mv(a, k, "pattern");
+            }
+        }
+        "read" => {
+            for k in ["start_line", "startLine", "line_start", "from", "line", "start"] {
+                mv(a, k, "offset");
+            }
+            let end = ["end_line", "endLine", "line_end", "to", "end"].iter().find_map(|k| a.remove(*k)).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())));
+            if let (Some(e), false) = (end, a.contains_key("limit")) {
+                let s = a.get("offset").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).unwrap_or(1);
+                a.insert("limit".into(), json!(e.saturating_sub(s) + 1));
+            }
+            mv(a, "lines", "limit");
+        }
+        "edit" => {
+            for k in ["old_string", "old_str", "oldText", "old_text", "old", "find", "search", "before", "original"] {
+                mv(a, k, "oldString");
+            }
+            for k in ["new_string", "new_str", "newText", "new_text", "new", "replace", "replacement", "after", "updated"] {
+                mv(a, k, "newString");
+            }
+            mv(a, "replace_all", "replaceAll");
+        }
+        "write" => {
+            for k in ["text", "contents", "data", "body", "code", "file_text"] {
+                mv(a, k, "content");
+            }
+        }
+        "shell" => {
+            for k in ["cmd", "command_line", "script", "run"] {
+                mv(a, k, "command");
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Run a tool. Returns (ok, result text). `caller` is the model making the
@@ -349,11 +435,22 @@ pub async fn call(engine: &crate::engine::Engine, run: &Arc<Run>, mcp: &[Arc<Mcp
     let home = run.scope.first().cloned().unwrap_or_default();
     let or_home = |p: String| if p.trim().is_empty() { home.clone() } else { p };
     let r: Result<String, String> = match tool.as_str() {
-        "read" => read(&root, &s("path"), n("offset"), n("limit")),
+        "read" => match (n("offset"), n("limit"), failing_line(run, &root, &s("path"))) {
+            // A long file with a failing check pointing into it: start at the error.
+            (None, None, Some(line)) => {
+                let from = line.saturating_sub(40).max(1) as u64;
+                read(&root, &s("path"), Some(from), Some(120)).map(|t| format!("The last check failed at line {line} of this file, so this shows the lines around it. Read with offset 1 for the top of the file.\n{t}"))
+            }
+            (o, l, _) => read(&root, &s("path"), o, l),
+        },
         "glob" => {
             let (r, p, d, l) = (root.clone(), s("pattern"), or_home(s("path")), n("limit").unwrap_or(100) as usize);
             tokio::task::spawn_blocking(move || glob(&r, &p, &d, l)).await.unwrap_or_else(|e| Err(e.to_string()))
         }
+        "grep" if s("pattern").is_empty() => Err(format!(
+            "Give a pattern to search for in \"pattern\", like {{\"pattern\": \"fn main\", \"path\": \"src\"}}.{}",
+            if args.is_empty() { " You sent no arguments.".to_string() } else { format!(" You sent: {}.", args.keys().cloned().collect::<Vec<_>>().join(", ")) }
+        )),
         "grep" => {
             let o = GrepOpts { pattern: s("pattern"), path: or_home(s("path")), include: s("include"), literal: b("literal").unwrap_or(false), case_sensitive: b("caseSensitive").unwrap_or(true), limit: n("limit").unwrap_or(100) as usize };
             let r = root.clone();
@@ -874,6 +971,59 @@ fn find_lines(hay: &str, needle: &str) -> Vec<(usize, usize)> {
     out
 }
 
+fn leading(l: &str) -> String {
+    l.chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+}
+
+/// Ranges matching `needle` line by line with all spacing at both ends of each
+/// line ignored, and the indentation of the first matched line. Blank lines
+/// in the needle must line up with blank lines in the file.
+fn find_indent(hay: &str, needle: &str) -> (Vec<(usize, usize)>, String) {
+    let want: Vec<String> = needle.trim_matches('\n').split('\n').map(|l| norm(l.trim())).collect();
+    if want.iter().all(|w| w.is_empty()) {
+        return (vec![], String::new());
+    }
+    let mut starts = vec![];
+    let mut pos = 0;
+    for l in hay.split_inclusive('\n') {
+        starts.push((pos, l));
+        pos += l.len();
+    }
+    let mut out = vec![];
+    let mut indent = None;
+    let mut i = 0;
+    while i + want.len() <= starts.len() {
+        if (0..want.len()).all(|k| norm(starts[i + k].1.trim()) == want[k]) {
+            let first = starts[i];
+            let last = starts[i + want.len() - 1];
+            let content_end = last.0 + last.1.trim_end_matches(['\n', '\r']).len();
+            // Replace from the start of the first line, indentation included.
+            out.push((first.0, content_end));
+            indent.get_or_insert_with(|| (0..want.len()).map(|k| starts[i + k].1).find(|l| !l.trim().is_empty()).map(leading).unwrap_or_default());
+            i += want.len();
+        } else {
+            i += 1;
+        }
+    }
+    (out, indent.unwrap_or_default())
+}
+
+/// `text` written with `from` as its base indentation, moved to `to`.
+fn reindent(text: &str, from: &str, to: &str) -> String {
+    text.split('\n')
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else if let Some(rest) = l.strip_prefix(from) {
+                format!("{to}{rest}")
+            } else {
+                format!("{to}{}", l.trim_start())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `edit`: replace exact text, forgiving the usual small-model slips.
 fn edit(root: &str, rel: &str, old: &str, new: &str, all: bool) -> Result<String, String> {
     let p = resolve(root, rel)?;
@@ -920,6 +1070,19 @@ fn edit(root: &str, rel: &str, old: &str, new: &str, all: bool) -> Result<String
             found = ranges;
             new_text = n.clone();
             break;
+        }
+    }
+    if found.is_empty() {
+        // Last try: the lines match but the indentation doesn't. Then newString
+        // is moved to the file's indentation, so the result still lines up.
+        for (o, n) in &tries {
+            let (ranges, file_indent) = find_indent(&src, o);
+            if !ranges.is_empty() {
+                let model_indent = o.lines().find(|l| !l.trim().is_empty()).map(leading).unwrap_or_default();
+                new_text = reindent(n, &model_indent, &file_indent);
+                found = ranges;
+                break;
+            }
         }
     }
     if found.is_empty() {
@@ -1108,4 +1271,31 @@ mod tests {
         assert_eq!(canonical("run_command", &Map::new()).0, "shell");
         assert_eq!(canonical("github__create_issue", &Map::new()).0, "github.create_issue");
     }
+
+    #[test]
+    fn other_agents_argument_names_work() {
+        let args = |pairs: &[(&str, Value)]| pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<Map<String, Value>>();
+        let (_, a) = canonical("grep", &args(&[("query", json!("fn main")), ("file_path", json!("src")), ("ignore_case", json!(true))]));
+        assert_eq!((a["pattern"].as_str(), a["path"].as_str(), a["caseSensitive"].as_bool()), (Some("fn main"), Some("src"), Some(false)));
+        let (_, a) = canonical("edit", &args(&[("file_path", json!("a.rs")), ("old_string", json!("x")), ("new_string", json!("y")), ("replace_all", json!(true))]));
+        assert_eq!((a["path"].as_str(), a["oldString"].as_str(), a["newString"].as_str(), a["replaceAll"].as_bool()), (Some("a.rs"), Some("x"), Some("y"), Some(true)));
+        let (_, a) = canonical("read", &args(&[("file", json!("a.rs")), ("start_line", json!(750)), ("end_line", json!(780))]));
+        assert_eq!((a["offset"].as_u64(), a["limit"].as_u64()), (Some(750), Some(31)));
+        // A name that's already right wins over an alias.
+        let (_, a) = canonical("grep", &args(&[("pattern", json!("a")), ("query", json!("b"))]));
+        assert_eq!(a["pattern"], "a");
+        assert_eq!(canonical("shell", &args(&[("cmd", json!("ls"))])).1["command"], "ls");
+    }
+
+    #[test]
+    fn edit_matches_lines_with_the_wrong_indentation() {
+        let r = dir(&[("e.rs", "fn f() {\n    if x {\n        go();\n    }\n}\n")]);
+        // Copied without its indentation; the replacement keeps the file's.
+        edit(&r, "e.rs", "if x {\n    go();\n}", "if y {\n    go();\n    stop();\n}", false).unwrap();
+        assert_eq!(std::fs::read_to_string(format!("{r}/e.rs")).unwrap(), "fn f() {\n    if y {\n        go();\n        stop();\n    }\n}\n");
+        // Tabs in the model's copy, spaces in the file.
+        edit(&r, "e.rs", "\t\tstop();", "\t\thalt();", false).unwrap();
+        assert!(std::fs::read_to_string(format!("{r}/e.rs")).unwrap().contains("\n        halt();\n"));
+    }
+
 }

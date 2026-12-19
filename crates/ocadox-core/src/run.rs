@@ -68,6 +68,13 @@ pub struct Run {
     pub answer: Mutex<Option<String>>,
     /// Let in by the run queue (counts toward parallel_runs).
     pub admitted: AtomicBool,
+    /// Models that failed this run's current problem, so the next try goes
+    /// to someone else (see escalate in the config).
+    pub tried: Mutex<Vec<String>>,
+    /// Turns the next model gets on its step before it's handed on (0: its full share).
+    pub turn_cap: AtomicU32,
+    /// The project's main language (rust, python...), for per-language records.
+    pub lang: Mutex<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -118,6 +125,9 @@ impl Run {
             attachments: vec![],
             admitted: AtomicBool::new(false),
             answer: Mutex::new(None),
+            tried: Mutex::new(vec![]),
+            turn_cap: AtomicU32::new(0),
+            lang: Mutex::new(None),
         }
     }
 

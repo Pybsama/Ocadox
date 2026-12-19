@@ -33,6 +33,7 @@ pub mod doctor;
 pub mod doubt;
 pub mod engine;
 pub mod events;
+pub mod failure;
 pub mod github;
 pub mod guard;
 pub mod helpers;

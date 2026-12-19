@@ -2427,3 +2427,117 @@ fn every_api_method_is_answered() {
         .collect();
     assert!(missing.is_empty(), "no arm in Engine::call for {missing:?}");
 }
+
+#[tokio::test]
+async fn failed_work_goes_to_a_different_bigger_model() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({})), true);
+    let none = std::collections::BTreeMap::new();
+    // The 14B failed: the 24B is bigger, so it takes over.
+    let r = e.router.escalate("code", &none, None, &["reasoner-14b".to_string()], true).unwrap();
+    assert_eq!(r.model, "coder-24b");
+    assert!(r.reason.contains("biggest") && r.reason.contains("reasoner-14b"), "{}", r.reason);
+    // The biggest coder failed: nobody is bigger, so the next best that isn't it.
+    let r = e.router.escalate("code", &none, None, &["coder-24b".to_string()], true).unwrap();
+    assert_ne!(r.model, "coder-24b");
+    // Everyone who can code tried: nobody left.
+    let all: Vec<String> = ["coder-24b", "reasoner-14b", "brain-7b", "eyes-7b", "quick-1.5b"].iter().map(|s| s.to_string()).collect();
+    assert!(e.router.escalate("code", &none, None, &all, true).is_none());
+    // A pinned step stays with its pin.
+    let e = Engine::new(demo_cfg(&ws, json!({"pins": {"code": "coder-24b"}})), true);
+    assert!(e.router.escalate("code", &none, None, &["coder-24b".to_string()], true).is_none());
+}
+
+#[tokio::test]
+async fn a_language_record_counts_once_there_is_one() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"routing": "learned"})), true);
+    for _ in 0..6 {
+        e.history.record("coder-24b", "code:python", false);
+        e.history.record("reasoner-14b", "code:python", true);
+    }
+    assert_eq!(e.router.route_lang("code", Some("python")).unwrap().model, "reasoner-14b");
+    // Other languages still go by the overall record.
+    assert_eq!(e.router.route_lang("code", Some("rust")).unwrap().model, "coder-24b");
+}
+
+#[test]
+fn a_model_with_a_missing_backend_is_skipped_not_fatal() {
+    let ws = tmp_repo();
+    let mut raw: Value = serde_json::from_str(DEMO).unwrap();
+    raw["models"][1]["backend"] = json!("gpu-veia-llamacpp");
+    let cfg = Config::from_json(raw, None, Some(&ws)).expect("the rest of the config still loads");
+    assert!(cfg.warnings.iter().any(|w| w.contains("coder-24b") && w.contains("gpu-veia-llamacpp") && w.contains("sim")), "{:?}", cfg.warnings);
+    assert!(!cfg.runnable("coder-24b") && cfg.runnable("reasoner-14b"));
+}
+
+#[tokio::test]
+async fn a_model_with_a_missing_backend_is_never_routed_to() {
+    let ws = tmp_repo();
+    let mut raw: Value = serde_json::from_str(DEMO).unwrap();
+    raw["models"][1]["backend"] = json!("gone");
+    let e = Engine::new(Config::from_json(raw, None, Some(&ws)).unwrap(), true);
+    assert_ne!(e.router.route("code").unwrap().model, "coder-24b");
+    assert_eq!(e.state()["warnings"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_that_runs_out_of_turns_is_handed_on() {
+    let ws = tmp_repo();
+    // One turn per step is too few for the demo coder, so it gives up.
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto"}, "look": {"enabled": false}, "max_turns": 1, "default_style": "steps", "escalate": {"max": 1}})), true);
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    let mut notes = vec![];
+    loop {
+        match rx.try_recv() {
+            Ok(ev) if ev["type"] == "note" => notes.push(ev["text"].as_str().unwrap_or("").to_string()),
+            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(notes.iter().any(|n| n.contains("couldn't finish") && n.contains("Handing it to")), "{notes:?}");
+    assert!(!run.tried.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_brief_first_and_a_review_by_another_model() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto"}, "look": {"enabled": false}, "default_style": "agent", "attempts": 1, "agent_brief": true, "review": {"enabled": true, "rounds": 1}})), true);
+    let mut rx = e.bus.subscribe();
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    let (mut notes, mut routes) = (vec![], vec![]);
+    loop {
+        match rx.try_recv() {
+            Ok(ev) if ev["type"] == "note" => notes.push(ev["text"].as_str().unwrap_or("").to_string()),
+            Ok(ev) if ev["type"] == "route" => routes.push((ev["stepId"].as_str().unwrap_or("").to_string(), ev["model"].as_str().unwrap_or("").to_string())),
+            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(notes.iter().any(|n| n.starts_with("Brief from")), "{notes:?}");
+    let s1 = run.board.lock().unwrap().steps.iter().find(|s| s.id == "s1").map(|s| s.goal.clone()).unwrap_or_default();
+    assert!(s1.contains("A brief from"), "{s1}");
+    assert!(notes.iter().any(|n| n.contains("found 1 problem")), "{notes:?}");
+    // The reviewer never reviews its own work.
+    let coders: Vec<&String> = routes.iter().filter(|r| r.0.starts_with('s') || r.0.starts_with("review0") || r.0.starts_with("fix")).map(|r| &r.1).collect();
+    let reviewer = routes.iter().find(|r| r.0 == "review").map(|r| r.1.clone()).expect("a review happened");
+    assert!(!coders.contains(&&reviewer), "{routes:?}");
+    assert_eq!(run.state(), "done", "{:?}", run.error.lock().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fix_that_worked_is_remembered_for_next_time() {
+    let ws = tmp_repo();
+    let e = Engine::new(demo_cfg(&ws, json!({"sandbox": {"approval": "auto"}, "look": {"enabled": false}})), true);
+    let run = e.start_run_at("add a greeting module", None, false).unwrap();
+    wait_done(&run).await;
+    assert_eq!(run.state(), "done");
+    let dir = std::path::Path::new(&ws).join(".ocadox");
+    let saved = std::fs::read_to_string(dir.join("fixes.jsonl")).unwrap_or_default();
+    assert!(saved.contains("NOTES.md"), "the demo's failed check and its fix are kept: {saved}");
+    let again = ocadox_core::failure::past_fixes(&dir, "error: pathspec 'docs/OTHER.md' did not match any file(s) known to git");
+    assert!(again.contains("NOTES.md"), "{again}");
+}

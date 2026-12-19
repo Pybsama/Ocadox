@@ -108,6 +108,9 @@ You are the {} agent. Your instructions:
     let mut bad = 0;
     // The agent owns the whole task, so it gets more room than one step of a plan.
     let max_turns = agent.as_ref().and_then(|a| a.steps).unwrap_or_else(|| engine.cfg.read().unwrap().max_turns * if run.style == "agent" { 3 } else { 1 });
+    // With another model waiting to take over, this one gets a shorter go.
+    let cap = run.turn_cap.load(std::sync::atomic::Ordering::SeqCst);
+    let max_turns = if cap > 0 { max_turns.min(cap) } else { max_turns };
     let budget = engine.cfg.read().unwrap().budget.clone();
     let mut watch = crate::guard::Watch::new(&budget);
     for turn in 0..max_turns {
@@ -135,6 +138,25 @@ You are the {} agent. Your instructions:
                 system_text = with_agent(system_prompt(run, &tools::describe(&specs), false));
                 messages[0] = json!({"role": "system", "content": system_text});
                 engine.bus.emit(json!({"type": "note", "runId": run.id, "stepId": step.id, "text": format!("{model_id} doesn't support native tool calls, so it gets them as text instead.")}));
+                continue;
+            }
+            Err(e) if unreadable_tool_call(&e.to_string()) => {
+                // The server couldn't parse the model's tool call (Ollama's
+                // "error parsing tool call"): that's a bad reply, not a dead step.
+                bad += 1;
+                engine.bus.emit(json!({"type": "repair", "runId": run.id, "stepId": step.id, "model": model_id, "error": format!("The model server couldn't read {model_id}'s tool call; asking again")}));
+                if bad >= MAX_BAD_REPLIES {
+                    bail!("{model_id} couldn't produce a valid tool call after {MAX_BAD_REPLIES} tries.");
+                }
+                if native && bad >= 2 {
+                    // Twice in a row: tools as text for the rest of this step, where Ocadox repairs the JSON itself.
+                    native = false;
+                    system_text = with_agent(system_prompt(run, &tools::describe(&specs), false));
+                    messages[0] = json!({"role": "system", "content": system_text});
+                    engine.bus.emit(json!({"type": "note", "runId": run.id, "stepId": step.id, "text": format!("{model_id}'s tool calls keep coming out unreadable, so it gets the tools as text for the rest of this step.")}));
+                } else {
+                    messages.push(json!({"role": "user", "content": "Your last tool call couldn't be read: its arguments weren't valid JSON. Call the tool again with the arguments as one valid JSON object, and nothing else in the call."}));
+                }
                 continue;
             }
             Err(e) => return Err(e),
@@ -268,7 +290,17 @@ async fn finish_check(engine: &Engine, run: &Run, step: &Step, verify: bool, tri
     let failure = checks_fail(engine, run, step).await?;
     *tries += 1;
     engine.bus.emit(json!({"type": "note", "runId": run.id, "stepId": step.id, "text": format!("{model_id} said it was done, but the checks fail (try {} of {MAX_VERIFY}); sending it back.", *tries)}));
-    Some(format!("Not done yet: the checks fail.\n\n{failure}\nFind the cause, fix it, run the checks again, and finish when they pass."))
+    // Reading a long file now starts at the error (see tools::read).
+    run.board.lock().unwrap().last_failure = Some(failure.clone());
+    let spots = crate::failure::brief(&run.sandbox.root(), &failure);
+    let spots = if spots.is_empty() { String::new() } else { format!("\n{spots}\n") };
+    Some(format!("Not done yet: the checks fail.\n\n{failure}\n{spots}Find the cause, fix it, run the checks again, and finish when they pass."))
+}
+
+/// The server got a tool call from the model it couldn't parse.
+fn unreadable_tool_call(err: &str) -> bool {
+    let e = err.to_lowercase();
+    e.contains("error parsing tool call") || e.contains("failed to parse tool call") || e.contains("invalid tool call") || (e.contains("tool call") && e.contains("invalid character"))
 }
 
 /// The server's way of saying a model can't take tool definitions.
@@ -410,5 +442,15 @@ fn note_doubts(engine: &Engine, run: &Run, step: &Step, model: &str, args: &serd
     run.doubts.lock().unwrap().push(rec);
     if !flagged.is_empty() {
         engine.bus.emit(json!({"type": "doubt", "runId": run.id, "stepId": step.id, "model": model, "path": path, "lines": flagged, "threshold": t}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn knows_an_unreadable_tool_call() {
+        assert!(super::unreadable_tool_call("ollama returned an error (500) for gpt-oss:20b: error parsing tool call: invalid character 'W' looking for beginning of value"));
+        assert!(!super::unreadable_tool_call("connection refused"));
+        assert!(!super::unreadable_tool_call("model does not support tools"));
     }
 }

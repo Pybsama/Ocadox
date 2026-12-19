@@ -78,7 +78,14 @@ fn load_cfg(a: &Args) -> Result<Config> {
         return Config::from_json(serde_json::from_str(DEMO_CONFIG)?, None, Some(ws.unwrap_or(&cwd)));
     }
     match Config::find(a.flags.get("config").map(String::as_str)) {
-        Some(p) => Config::load(&p, ws),
+        Some(p) => {
+            let cfg = Config::load(&p, ws)?;
+            // Problems that didn't stop it loading, like a model whose backend is missing.
+            for w in &cfg.warnings {
+                eprintln!("{}", color("33", &format!("warning: {w}")));
+            }
+            Ok(cfg)
+        }
         // The app and `ocadox setup` can start without one; the setup wizard writes it.
         None if matches!(a.cmd.as_str(), "serve" | "setup") => {
             let cwd = std::env::current_dir()?.to_string_lossy().into_owned();

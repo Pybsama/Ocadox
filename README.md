@@ -378,6 +378,29 @@ Ocadox's agents do everything through tool calls, so a model that can't make the
 
 Ocadox makes agents prove their work: a task isn't done until the project's checks pass. With no `checker.commands` in the config, it uses the project's own tests, found from its files: `cargo test`, `npm test` (or pnpm, yarn, bun), `pytest`, `go test ./...`, `composer test`, Gradle or Maven, `deno test`, or a Makefile's `test` target. A folder with a Rust crate and a web app gets both. Set `checker.commands` to use your own (faster ones help: they run after every attempt), or `"checker": {"detect": false}` to turn this off.
 
+## When a model gets stuck
+
+Small models fail in ways a bigger one wouldn't, so Ocadox doesn't keep sending the same model back:
+
+- **Handing on.** When a model runs out of turns, goes in circles or errors on a step, the step goes to a different model: the biggest one that fits (size is the best guess at reasoning once the first choice failed), or the next best if it was already the biggest. While someone else could take over, each model gets 16 turns on a step instead of its full share. The next model starts from where the step started, so half-done or broken edits don't come with it.
+- **Fixes go to someone else.** When the checks fail, the models whose work failed sit out the fix; it goes to another, preferably bigger, model.
+- **Worse fixes are undone.** A fix that breaks the build where before only tests failed is undone, and the next try starts from before it.
+- **The fixer starts at the error.** The failure is read like a person would: where each error points (Rust, TypeScript, Python, Go, C/C++ and anything that prints `file:line`), with the lines around it numbered. Reading a long file the error points into starts at the error.
+- **Past fixes.** A fix that made the checks pass is kept in `.ocadox/fixes.jsonl`. A new failure that looks like an old one comes with the change that fixed it.
+- **Per-language records.** Learned routing keeps each model's record per language too, and uses it once there are a few results.
+- **Forgiving tools.** Argument names other agents use (`file_path`, `query`, `old_string`...) work. An edit whose lines match but whose indentation doesn't still lands, at the file's indentation. A tool call the model server couldn't parse is asked for again, and after two, the model gets its tools as text, where Ocadox repairs the JSON itself.
+
+```json
+"escalate": { "enabled": true, "turns": 16, "max": 2, "prefer_bigger": true, "revert_worse": true, "past_fixes": true }
+```
+
+Two more roles are off by default, since each costs a model call:
+
+- `"agent_brief": true`: before the agent starts, the planning model reads the task and the outline and writes a short brief (where to look, what to change, how to tell it's done).
+- `"review": {"enabled": true, "rounds": 1}`: once the checks pass, a model that didn't write the change reviews the diff. Problems it finds go back for one more fix.
+
+A model whose backend isn't listed in `backends` is skipped, with a warning in the app and on the command line, instead of refusing the whole config.
+
 ## Best of N
 
 Local attempts cost electricity, not money, so Ocadox can try a whole task several times and keep the one that passes your tests. By default (*Automatic* by the task box) a task gets a second attempt, by another model, only when the first fails its checks. Pick *Best of 3* or *Best of 5*, run `ocadox run --attempts=5 "..."`, or set `"attempts"` in the config. Each attempt works in its own copy of the project, by your coding models in turn; when there are more attempts than models, they go round again with more variety. It stops at the first attempt that passes the checks (`"attempts_stop_on_pass": false` tries them all and keeps the smallest passing change). Without checks, the reasoning model judges the attempts. It helps most on tasks with good tests, where it's the strongest way to make up for smaller models; `ocadox benchmark polyglot --attempts=5` measures how much. In the benchmark the agent never sees the tests, so a judge picks between attempts there, as Aider's rules need.
@@ -881,6 +904,7 @@ crates/ocadox-core/        The engine (library)
   src/bench.rs           Personal leaderboard (replays your tasks)
   src/tournament.rs      Several models per step; checks or a judge pick
   src/doubt.rs           Low-confidence lines + learned thresholds
+  src/failure.rs         Reads failed checks: where each error points, how bad, past fixes
   src/nightshift.rs      Overnight LoRA training, gated by your leaderboard
   src/tools.rs           Agent tools
   src/repomap.rs         Project outline; budget.rs: context compaction

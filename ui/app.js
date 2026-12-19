@@ -14,7 +14,7 @@
   const SKILLS = ['plan', 'code', 'reason', 'write', 'vision', 'fast'];
   const SKILL_NAMES = { plan: 'Plan', code: 'Code', reason: 'Reason', write: 'Write', vision: 'Vision', fast: 'Fast' };
   const STATE_TEXT = { working: 'Working', loading: 'Loading into VRAM', resident: 'In VRAM, idle', unloaded: 'Not loaded' };
-  const AVAIL_TEXT = { missing: 'Not downloaded', offline: 'Backend offline', disabled: 'Turned off', no_tools: "Can't use tools", 'gpu-down': 'GPU stopped' };
+  const AVAIL_TEXT = { missing: 'Not downloaded', offline: 'Backend offline', disabled: 'Turned off', no_tools: "Can't use tools", 'gpu-down': 'GPU stopped', 'no backend': 'No backend' };
   const usable = m => m.enabled && (m.availability === 'ready' || m.availability === 'unknown');
   const RUN_TEXT = {
     planning: 'The brain is planning…', running: 'Lobes are working…', checking: 'Running your checks…',
@@ -178,8 +178,10 @@
     }
     const ready = st.models.filter(usable).length;
     $('lobesCount').textContent = `${ready} of ${st.models.length} available`;
+    // Problems the config had that didn't stop it loading.
+    const warn = (st.warnings || []).map(w => `<li class="lobe"><p class="lobe-sub warn">${esc(w)}</p></li>`).join('');
     const models = [...st.models].sort((a, b) => lobeOrder(a) - lobeOrder(b));
-    $('lobes').innerHTML = models.map(m => {
+    $('lobes').innerHTML = warn + models.map(m => {
       const avail = !usable(m) && !m.loaded ? m.availability : null;
       const state = avail ? 'off' : (S.modelState[m.id] || 'unloaded');
       const label = avail ? AVAIL_TEXT[avail] : STATE_TEXT[state];
@@ -194,6 +196,7 @@
         ? (m.backend_kind === 'ollama' ? `Download it with <code>ollama pull ${esc(m.model)}</code> or <code>ocadox pull</code>.` : `Download ${esc(m.model)} in ${esc(m.backend)}.`)
         : avail === 'offline' ? `Start ${esc(m.backend)}, or turn this model off.`
         : avail === 'gpu-down' ? `The GPU on ${esc(m.machine || 'its machine')} stopped answering (it most likely dropped off from heat or power), so this model gets no work. Restart that machine; it comes back on by itself once the GPU answers.`
+        : avail === 'no backend' ? `Its backend, ${esc(m.backend)}, isn't in the config's backends, so it gets no work. Add a backend with the id ${esc(m.backend)} in ocadox.config.json, or change this model's backend to one that's listed.`
         : avail === 'no_tools' ? 'Ocadox\'s agents work through tool calls, and this model can\'t make them, so it gets no work. If Ollama says it has no tool support, the model check can still test it with tools given as text: it comes back on if it passes.' : '';
       return `<li class="lobe" data-state="${state}">
         <div class="lobe-head"><span class="lobe-name">${esc(m.id)}</span><span class="lobe-state">${label}${m.adapter ? ' (' + esc(m.adapter) + ')' : ''}</span></div>

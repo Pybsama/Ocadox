@@ -107,6 +107,8 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
     let focus = run.task.clone();
     let map = tokio::task::spawn_blocking(move || crate::symbols::index(&root, Some(&cache)).map(&focus, 6000)).await?;
     run.board.lock().unwrap().repo_map = map;
+    let root = run.sandbox.root();
+    *run.lang.lock().unwrap() = tokio::task::spawn_blocking(move || crate::failure::main_language(&root)).await.unwrap_or(None);
 
     if run.mode == "ask" {
         return answer(engine, run).await;
@@ -122,6 +124,11 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
         } else if is_writing(&run.task) {
             first.kind = "write".into();
         }
+        if first.kind == "code" && engine.cfg.read().unwrap().agent_brief {
+            if let Some((model, text)) = brief(engine, run).await {
+                first.goal = format!("{}\n\nA brief from {model}, who looked at the project first (a starting point, not orders):\n{text}", run.task);
+            }
+        }
         add_steps(engine, run, vec![first], None);
     } else {
         set_state(engine, run, "planning", None);
@@ -133,27 +140,80 @@ async fn run_inner(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<()> {
     }
 
     let retries = engine.cfg.read().unwrap().checker.max_retries;
+    let esc = engine.cfg.read().unwrap().escalate.clone();
+    // The failure being fixed, and the commit from before the first fix, so a
+    // fix that works can be remembered with the change that did it.
+    let mut fixing: Option<(String, Option<String>)> = None;
+    let mut reviews = 0;
     loop {
         set_state(engine, run, "running", None);
+        let before = run.sandbox.head().await;
         let done = run_steps(engine, run).await?;
-        let Some((ok, output)) = check(engine, run).await else { break };
+        let Some((ok, mut output)) = check(engine, run).await else { break };
         record_outcome(engine, run, &done, ok, &output);
         if ok {
             run.board.lock().unwrap().last_failure = None;
+            if let Some((failure, Some(start))) = fixing.take() {
+                if esc.past_fixes && !run.is_replay {
+                    let diff = run.sandbox.diff_since(&start).await;
+                    let dir = engine.cfg.read().unwrap().state_dir();
+                    crate::failure::remember(&dir, &failure, &diff);
+                }
+            }
+            run.tried.lock().unwrap().clear();
+            // A second opinion before it counts as done.
+            let rounds = engine.cfg.read().unwrap().review.rounds;
+            if engine.cfg.read().unwrap().review.enabled && run.mode == "build" && reviews < rounds {
+                reviews += 1;
+                if let Some(problems) = review(engine, run, &done).await {
+                    run.board.lock().unwrap().last_failure = Some(problems.clone());
+                    let goal = format!("A reviewer looked at the change and found problems. Fix them, and keep the checks passing.\n\nOriginal task: {}\n\nWhat the reviewer found:\n{problems}", run.task);
+                    if agent {
+                        add_steps(engine, run, vec![agent_step("s1", &goal)], Some("review"));
+                    } else {
+                        set_state(engine, run, "planning", Some("The reviewer found problems; planning a fix".into()));
+                        let fix = plan(engine, run, &goal).await?;
+                        add_steps(engine, run, fix, Some("review"));
+                    }
+                    continue;
+                }
+            }
             break;
+        }
+        // A fix that broke the build where before only tests failed is undone,
+        // and the next try starts from the better state.
+        let previous = run.board.lock().unwrap().last_failure.clone();
+        if let (true, Some(prev), Some(rev)) = (esc.revert_worse, previous.as_ref(), before.as_ref()) {
+            if crate::failure::severity(&output) > crate::failure::severity(prev) && run.sandbox.reset_to(rev).await {
+                engine.bus.emit(json!({"type": "note", "runId": run.id, "text": "That fix left things worse than before (the build broke), so it was undone. The next try starts from before it."}));
+                output = format!("{prev}\n\nA fix was tried and undone: it broke the build. Its error was:\n{}", output.chars().take(1200).collect::<String>());
+            }
+        }
+        if fixing.is_none() {
+            fixing = Some((output.clone(), run.sandbox.head().await));
+        }
+        // Whoever wrote failing work gets a rest: the fix goes to someone else.
+        if esc.enabled && run.pins.is_empty() {
+            let mut t = run.tried.lock().unwrap();
+            for m in done.iter().filter_map(|s| s.model.clone()) {
+                if !t.contains(&m) {
+                    t.push(m);
+                }
+            }
         }
         if run.attempt.load(Ordering::SeqCst) >= retries {
             bail!("The checks still fail after {retries} fix attempts.");
         }
         run.attempt.fetch_add(1, Ordering::SeqCst);
         run.board.lock().unwrap().last_failure = Some(output.clone());
+        let extra = fix_context(engine, run, &output, esc.past_fixes);
         if agent {
             // The agent goes again with the failure in hand.
-            let goal = format!("The checks failed after the changes so far. Find the cause and fix it, then run the checks again.\n\nOriginal task: {}\n\nFailure:\n{output}", run.task);
+            let goal = format!("The checks failed after the changes so far. Find the cause and fix it, then run the checks again.\n\nOriginal task: {}\n\nFailure:\n{output}{extra}", run.task);
             add_steps(engine, run, vec![agent_step("s1", &goal)], Some("fix"));
         } else {
             set_state(engine, run, "planning", Some("Checks failed; planning a fix".into()));
-            let fix = plan(engine, run, &format!("The checker failed. Plan the smallest fix.\n\nOriginal task: {}\n\nFailure:\n{output}", run.task)).await?;
+            let fix = plan(engine, run, &format!("The checker failed. Plan the smallest fix.\n\nOriginal task: {}\n\nFailure:\n{output}{extra}", run.task)).await?;
             add_steps(engine, run, fix, Some("fix"));
         }
     }
@@ -358,6 +418,97 @@ fn valid_plan(j: &Value) -> std::result::Result<Vec<Step>, String> {
     Ok(out)
 }
 
+/// What a fixer gets besides the raw failure: the lines around each error,
+/// and fixes that worked for failures like it before.
+fn fix_context(engine: &Engine, run: &Run, output: &str, past: bool) -> String {
+    let mut extra = String::new();
+    let spots = crate::failure::brief(&run.sandbox.root(), output);
+    if !spots.is_empty() {
+        extra.push_str(&format!("\n\n{spots}"));
+    }
+    if past {
+        let p = crate::failure::past_fixes(&engine.cfg.read().unwrap().state_dir(), output);
+        if !p.is_empty() {
+            extra.push_str(&format!("\n\n{p}"));
+        }
+    }
+    extra
+}
+
+/// Agent mode's brief: the planning model reads the task and the outline
+/// and says where to look, what to change and how to tell it's done.
+async fn brief(engine: &Arc<Engine>, run: &Arc<Run>) -> Option<(String, String)> {
+    let route = engine.router.route_with("plan", &run.pins).ok()?;
+    let model = engine.model(&route.model).ok()?;
+    engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": "brief", "kind": "plan", "model": route.model, "reason": route.reason, "candidates": route.candidates}));
+    let system = "[[ocadox:brief]] You brief a coding agent before it starts. In at most 12 short lines say: which files to read first, what to change and where, and how to tell it's done (the test or command that proves it). No code, no preamble.";
+    let user = {
+        let b = run.board.lock().unwrap();
+        format!("{}Task: {}\n\nProject outline:\n{}", crate::context::block(engine, &[]), run.task, if b.repo_map.is_empty() { "(empty project)" } else { &b.repo_map })
+    };
+    let msgs = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": user})];
+    engine.scheduler.acquire(&route.model, route.adapter.as_deref()).await.ok()?;
+    let r = engine.chat_streaming(&model, &msgs, None, &run.id, "brief").await;
+    engine.scheduler.release(&route.model);
+    let text = r.ok()?.text;
+    let text = regex::Regex::new(r"(?s)<think>.*?</think>").map(|re| re.replace_all(&text, "").trim().to_string()).unwrap_or(text);
+    let text: String = text.lines().take(20).collect::<Vec<_>>().join("\n");
+    if text.trim().is_empty() {
+        return None;
+    }
+    engine.bus.emit(json!({"type": "note", "runId": run.id, "text": format!("Brief from {}:\n{text}", route.model)}));
+    Some((route.model, text))
+}
+
+/// A different model than the ones that wrote it reads the change. The
+/// problems it found, or None when it approves (or nobody else can review).
+async fn review(engine: &Arc<Engine>, run: &Arc<Run>, done: &[Step]) -> Option<String> {
+    let diff = run.sandbox.diff().await;
+    if diff.trim().is_empty() {
+        return None;
+    }
+    let authors: Vec<String> = done.iter().filter_map(|s| s.model.clone()).collect();
+    let lang = run.lang.lock().unwrap().clone();
+    let Some(route) = engine.router.escalate("reason", &run.pins, lang.as_deref(), &authors, false) else {
+        engine.bus.emit(json!({"type": "note", "runId": run.id, "text": "No other model is free to review the change, so it's kept without a review."}));
+        return None;
+    };
+    let model = engine.model(&route.model).ok()?;
+    engine.bus.emit(json!({"type": "route", "runId": run.id, "stepId": "review", "kind": "reason", "model": route.model, "reason": format!("Reviews the change (it didn't write it)"), "candidates": route.candidates}));
+    let schema = json!({"type": "object", "properties": {"approve": {"type": "boolean"}, "problems": {"type": "array", "items": {"type": "string"}}}, "required": ["approve", "problems"]});
+    let system = "[[ocadox:review]] You review a code change made by another model. Look only for real problems: bugs, parts of the task left undone, broken behaviour, security holes. Not style or naming. Reply with JSON only: {\"approve\": true, \"problems\": []}, or approve false with each problem as one short sentence naming the file.";
+    let d: String = diff.chars().take(24_000).collect();
+    let msgs = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": format!("Task: {}\n\nThe change:\n```diff\n{d}\n```", run.task)})];
+    engine.scheduler.acquire(&route.model, route.adapter.as_deref()).await.ok()?;
+    let r = engine.chat_streaming(&model, &msgs, Some(schema), &run.id, "review").await;
+    engine.scheduler.release(&route.model);
+    let v = repair::json(&r.ok()?.text).ok()?.value;
+    let problems: Vec<String> = v["problems"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(|x| x.trim().to_string())).filter(|p| !p.is_empty()).collect();
+    if v["approve"].as_bool() != Some(false) || problems.is_empty() {
+        engine.bus.emit(json!({"type": "note", "runId": run.id, "text": format!("{} reviewed the change and approved it.", route.model)}));
+        return None;
+    }
+    engine.bus.emit(json!({"type": "note", "runId": run.id, "text": format!("{} reviewed the change and found {} problem(s); sending it back.", route.model, problems.len())}));
+    Some(problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n"))
+}
+
+/// Who does a step: a pinned model, else (once something failed) another
+/// model than the ones that did, else the best for the job in this language.
+fn route_step(engine: &Engine, run: &Run, step: &Step) -> Result<crate::router::Route> {
+    if run.pins.contains_key(&step.kind) {
+        return engine.router.route_with(&step.kind, &run.pins);
+    }
+    let lang = run.lang.lock().unwrap().clone();
+    let tried = run.tried.lock().unwrap().clone();
+    let esc = engine.cfg.read().unwrap().escalate.clone();
+    if esc.enabled && !tried.is_empty() {
+        if let Some(r) = engine.router.escalate(&step.kind, &run.pins, lang.as_deref(), &tried, esc.prefer_bigger) {
+            return Ok(r);
+        }
+    }
+    engine.router.route_lang(&step.kind, lang.as_deref())
+}
+
 /// The single step of agent mode: the whole task, routed to the best coder.
 fn agent_step(id: &str, goal: &str) -> Step {
     serde_json::from_value(json!({"id": id, "kind": "code", "goal": goal, "files": [], "depends_on": []})).expect("a valid step")
@@ -409,6 +560,8 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
     let mut done = vec![];
     // Steps whose parallel changes clashed run alone from then on.
     let mut solo: std::collections::HashSet<String> = Default::default();
+    // How many times each step was handed to another model.
+    let mut handed: std::collections::HashMap<String, u32> = Default::default();
     loop {
         run.check_stopped()?;
         let budget = engine.cfg.read().unwrap().budget.clone();
@@ -458,7 +611,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
         // Route all ready steps, then take one whose lobe is already loaded.
         let mut routed = vec![];
         for s in ready.drain(..) {
-            let r = engine.router.route_with(&s.kind, &run.pins)?;
+            let r = route_step(engine, run, &s)?;
             routed.push((s, r));
         }
         routed.sort_by(|a, b| engine.scheduler.swap_cost(&a.1.model).partial_cmp(&engine.scheduler.swap_cost(&b.1.model)).unwrap_or(std::cmp::Ordering::Equal));
@@ -475,6 +628,7 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
         }
         let side = futures_util::future::join_all(partners.into_iter().map(|(s, r)| side_step(engine, run, s, r)));
 
+        let step_start = run.sandbox.head().await;
         let main = async { if crate::tournament::wanted(engine, run, &step) {
             step.status = "working".into();
             run.board.lock().unwrap().set_step(step.clone());
@@ -493,7 +647,9 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
                     let mut s = step.clone();
                     s.status = "working".into();
                     run.board.lock().unwrap().set_step(s);
+                    run.turn_cap.store(turn_cap(engine, run, &step, &route.model, handed.get(&step.id).copied().unwrap_or(0)), Ordering::SeqCst);
                     let r = specialist::work(engine, run, &step).await;
+                    run.turn_cap.store(0, Ordering::SeqCst);
                     engine.scheduler.release(&route.model);
                     r
                 }
@@ -537,15 +693,75 @@ async fn run_steps(engine: &Arc<Engine>, run: &Arc<Run>) -> Result<Vec<Step>> {
             }
             Err(e) if e.downcast_ref::<Stopped>().is_some() || e.downcast_ref::<crate::guard::OverBudget>().is_some() => return Err(e),
             Err(e) => {
+                let failed_model = step.model.clone().unwrap_or_else(|| route.model.clone());
+                if run.checks.as_ref().is_some_and(|c| !c.is_empty()) || !engine.cfg.read().unwrap().checker.commands.is_empty() {
+                    engine.history.record(&failed_model, &step.kind, false);
+                    if let Some(l) = run.lang.lock().unwrap().clone() {
+                        engine.history.record(&failed_model, &format!("{}:{l}", step.kind), false);
+                    }
+                }
+                if let Some(next) = hand_on(engine, run, &step, &failed_model, handed.get(&step.id).copied().unwrap_or(0)) {
+                    *handed.entry(step.id.clone()).or_default() += 1;
+                    // The next model starts from where this step started, not from half-done (maybe broken) edits.
+                    let undone = match &step_start {
+                        Some(rev) => run.sandbox.reset_to(rev).await,
+                        None => false,
+                    };
+                    engine.bus.emit(json!({"type": "note", "runId": run.id, "stepId": step.id, "text": format!("{failed_model} couldn't finish {} ({e}). Handing it to {next}{}.", step.id, if undone { ", starting again from before its changes" } else { "" })}));
+                    let why: String = e.to_string().chars().take(400).collect();
+                    step.goal = format!("{}\n\n(Another model, {failed_model}, tried this step first and stopped: {why}{})", step.goal, if undone { " Its changes were undone, so you start from the original files." } else { " Its changes are still in the files; check them first." });
+                    step.status = "waiting".into();
+                    step.model = None;
+                    step.summary = None;
+                    run.board.lock().unwrap().set_step(step);
+                    fold_side(engine, run, folded, &mut done).await;
+                    continue;
+                }
                 step.status = "failed".into();
                 step.summary = Some(e.to_string());
-                if run.checks.as_ref().is_some_and(|c| !c.is_empty()) || !engine.cfg.read().unwrap().checker.commands.is_empty() {
-                    engine.history.record(&route.model, &step.kind, false);
-                }
             }
         }
         run.board.lock().unwrap().set_step(step);
         fold_side(engine, run, folded, &mut done).await;
+    }
+}
+
+/// When a step failed: the model that takes it over, if escalation is on,
+/// the step hasn't been handed on too often, and someone else can do it.
+/// The failed model is added to the run's tried list either way.
+fn hand_on(engine: &Engine, run: &Run, step: &Step, failed: &str, times: u32) -> Option<String> {
+    let esc = engine.cfg.read().unwrap().escalate.clone();
+    if !esc.enabled || run.mode == "ask" || run.pins.contains_key(&step.kind) {
+        return None;
+    }
+    {
+        let mut t = run.tried.lock().unwrap();
+        if !t.iter().any(|m| m == failed) {
+            t.push(failed.to_string());
+        }
+    }
+    if times >= esc.max {
+        return None;
+    }
+    let lang = run.lang.lock().unwrap().clone();
+    let tried = run.tried.lock().unwrap().clone();
+    engine.router.escalate(&step.kind, &run.pins, lang.as_deref(), &tried, esc.prefer_bigger).map(|r| r.model)
+}
+
+/// Turns the step's model gets before it's handed on: escalate.turns while
+/// another model could take over, else its full share (0).
+fn turn_cap(engine: &Engine, run: &Run, step: &Step, model: &str, times: u32) -> u32 {
+    let esc = engine.cfg.read().unwrap().escalate.clone();
+    if !esc.enabled || esc.turns == 0 || times >= esc.max || run.pins.contains_key(&step.kind) || run.agent.is_some() {
+        return 0;
+    }
+    let lang = run.lang.lock().unwrap().clone();
+    let mut tried = run.tried.lock().unwrap().clone();
+    tried.push(model.to_string());
+    if engine.router.escalate(&step.kind, &run.pins, lang.as_deref(), &tried, esc.prefer_bigger).is_some() {
+        esc.turns
+    } else {
+        0
     }
 }
 
@@ -738,10 +954,17 @@ fn record_outcome(engine: &Engine, run: &Run, steps: &[Step], ok: bool, output: 
     }
     let h = &engine.history;
     let planner = run.planner.lock().unwrap().clone();
+    let lang = run.lang.lock().unwrap().clone();
+    let record = |m: &str, kind: &str, passed: bool| {
+        h.record(m, kind, passed);
+        if let Some(l) = &lang {
+            h.record(m, &format!("{kind}:{l}"), passed);
+        }
+    };
     if ok {
         for s in steps {
             if let Some(m) = &s.model {
-                h.record(m, &s.kind, true);
+                record(m, &s.kind, true);
             }
         }
         if let Some(p) = planner {
@@ -758,7 +981,7 @@ fn record_outcome(engine: &Engine, run: &Run, steps: &[Step], ok: bool, output: 
         });
         if hit {
             if let Some(m) = &s.model {
-                h.record(m, &s.kind, false);
+                record(m, &s.kind, false);
                 blamed = true;
             }
         }

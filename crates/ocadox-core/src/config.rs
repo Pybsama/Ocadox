@@ -404,6 +404,48 @@ impl Default for DoubtSpec {
     }
 }
 
+/// When a model fails a step, hand the step to another, usually bigger, one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EscalateSpec {
+    pub enabled: bool,
+    /// Turns one model gets on a step before it's handed on, while there's
+    /// another model to hand it to. A model left alone keeps the full max_turns.
+    pub turns: u32,
+    /// How many times one step may be handed on.
+    pub max: u32,
+    /// Hand on to the biggest model that fits (bigger models usually reason
+    /// better) rather than the next best score.
+    pub prefer_bigger: bool,
+    /// Undo a fix attempt that left things worse than it found them (the
+    /// build broke where before only tests failed).
+    pub revert_worse: bool,
+    /// Show the fixer fixes that worked for failures like this one before.
+    pub past_fixes: bool,
+}
+
+impl Default for EscalateSpec {
+    fn default() -> Self {
+        Self { enabled: true, turns: 16, max: 2, prefer_bigger: true, revert_worse: true, past_fixes: true }
+    }
+}
+
+/// A second opinion on the finished change, from a different model than the one that wrote it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReviewSpec {
+    /// Review the change before a build run counts as done.
+    pub enabled: bool,
+    /// Rounds of "fix what the reviewer found" before the change is kept as it is.
+    pub rounds: u32,
+}
+
+impl Default for ReviewSpec {
+    fn default() -> Self {
+        Self { enabled: false, rounds: 1 }
+    }
+}
+
 /// Night shift: overnight LoRA training gated by your own benchmark.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -501,6 +543,13 @@ pub struct Config {
     pub tournament: TournamentSpec,
     pub doubt: DoubtSpec,
     pub night: NightSpec,
+    /// Handing a failed step to another model (see orchestrator.rs).
+    pub escalate: EscalateSpec,
+    /// A different model reviews the finished change.
+    pub review: ReviewSpec,
+    /// Agent mode: before the agent starts, the planning model writes a short
+    /// brief (where to look, what to change, how to tell it's done).
+    pub agent_brief: bool,
     pub search: SearchSpec,
     pub autocomplete: AutocompleteSpec,
     pub hooks: HooksSpec,
@@ -551,6 +600,10 @@ pub struct Config {
     pub state_dir: String,
     #[serde(skip)]
     pub path: Option<PathBuf>,
+    /// Problems found while loading that didn't stop it (a model whose
+    /// backend is missing is turned off instead of refusing the whole file).
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 impl Default for Config {
@@ -594,6 +647,9 @@ impl Default for Config {
             attempts_stop_on_pass: true,
             doubt: DoubtSpec::default(),
             night: NightSpec::default(),
+            escalate: EscalateSpec::default(),
+            review: ReviewSpec::default(),
+            agent_brief: false,
             require_tools: true,
             quiet: false,
             scope: vec![],
@@ -601,6 +657,7 @@ impl Default for Config {
             max_turns: 16,
             state_dir: ".ocadox".into(),
             path: None,
+            warnings: vec![],
         }
     }
 }
@@ -644,6 +701,7 @@ impl Config {
         cfg.merge_scores();
         cfg.upgrade_old_contexts();
         cfg.add_new_skills();
+        cfg.warn_orphans();
         cfg.validate()?;
         Ok(cfg)
     }
@@ -765,6 +823,29 @@ impl Config {
         }
     }
 
+    /// A model whose backend isn't in the list can't run. Rather than refuse
+    /// the whole config (and every other model with it), routing skips it
+    /// (see `Config::runnable`) and the reason is kept in `warnings`.
+    fn warn_orphans(&mut self) {
+        let known: Vec<String> = self.backends.iter().map(|b| b.id.clone()).collect();
+        for m in &self.models {
+            if m.enabled && !known.contains(&m.backend) {
+                self.warnings.push(format!(
+                    "Model \"{}\" uses backend \"{}\", which isn't listed in backends, so it can't be used. Add a backend with the id \"{}\", or change the model's backend to one of: {}.",
+                    m.id,
+                    m.backend,
+                    m.backend,
+                    if known.is_empty() { "(none yet)".to_string() } else { known.join(", ") }
+                ));
+            }
+        }
+    }
+
+    /// Whether a model's backend exists, so it can run at all.
+    pub fn runnable(&self, id: &str) -> bool {
+        self.model(id).map(|m| self.backends.iter().any(|b| b.id == m.backend)).unwrap_or(false)
+    }
+
     fn validate(&self) -> Result<()> {
         // Local models only: no cloud APIs, ever.
         for b in &self.backends {
@@ -774,9 +855,6 @@ impl Config {
         }
         let mut ids = std::collections::HashSet::new();
         for m in &self.models {
-            if !self.backends.iter().any(|b| b.id == m.backend) {
-                bail!("Model \"{}\" uses backend \"{}\", which isn't listed in backends.", m.id, m.backend);
-            }
             if !ids.insert(m.id.clone()) {
                 bail!("Two models share the id \"{}\".", m.id);
             }

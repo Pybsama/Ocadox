@@ -44,6 +44,10 @@ impl MockBackend {
             }
         } else if system.contains("[[ocadox:pick]]") {
             pick(&last_user)
+        } else if system.contains("[[ocadox:brief]]") {
+            "Read ocadox-demo/main.rs first. Add greet() there and a test next to it. Done when the tests pass.".to_string()
+        } else if system.contains("[[ocadox:review]]") {
+            review(&last_user)
         } else if system.contains("[[ocadox:plan]]") {
             plan(&last_user)
         } else if system.contains("[[ocadox:read]]") {
@@ -100,6 +104,23 @@ impl MockBackend {
             m.remove(&model.id);
         }
         Ok(())
+    }
+}
+
+/// The first review of a task finds a problem; the next one approves.
+fn review(prompt: &str) -> String {
+    static SEEN: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+    let key = prompt.lines().next().unwrap_or("").to_string();
+    let n = {
+        let mut g = SEEN.lock().unwrap();
+        let c = g.get_or_insert_with(HashMap::new).entry(key).or_insert(0);
+        *c += 1;
+        *c
+    };
+    if n == 1 {
+        json!({"approve": false, "problems": ["ocadox-demo/main.rs: greet() has no test for an empty name."]}).to_string()
+    } else {
+        json!({"approve": true, "problems": []}).to_string()
     }
 }
 
