@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Commands pane regression tests</title>
+<!-- Open this file in a browser. No server, models or build needed. -->
+<pre id="out"></pre>
+<pre id="results"></pre>
+<script src="../../../ui/commands.js"></script>
+<script>
+  const out = document.getElementById('out');
+  const results = document.getElementById('results');
+  const pane = window.commandOutput(out);
+  function check(name, chunks, expected) {
+    pane.clear();
+    for (const chunk of chunks) pane.write(chunk);
+    const pass = out.textContent === expected;
+    results.textContent += (pass ? 'PASS ' : 'FAIL ') + name +
+      (pass ? '' : ' got ' + JSON.stringify(out.textContent)) + '\n';
+  }
+
+  check('two progress lines', ['first\nsecond\n', '\x1b[2Aone\x1b[K\ntwo\x1b[K\n'], 'one\ntwo\n');
+  check('split escape codes', ['longer\n', '\x1b', '[A', 'ok\x1b[0', 'K'], 'ok\n');
+  check('cursor column and untouched rows', ['abcdef\n12\x1b[A\x1b[K'], 'ab\n12');
+  check('overwrite inside a styled run', ['\x1b[1mabcdef\x1b[0m\nxy', '\x1b[AZ'], 'abZdef\nxy');
+  if (out.querySelectorAll('[style*="font-weight"]').length !== 2) throw Error('Lost a bold run');
+  check('clamp at the first line', ['old\n', '\x1b[999A\x1b[Knew'], 'new\n');
+  check('progress and CRLF', ['loading', '\r', 'ok\r', '\n'], 'ok\n');
+  check('keep a coloured prefix', ['\x1b[32mgreen\x1b[0m tail\n12345\x1b[A\x1b[K'], 'green\n12345');
+  if (!out.querySelector('[style*="color"]')) throw Error('Lost the colour on the prefix');
+  pane.clear();
+  pane.write('old\n\x1b[');
+  pane.clear();
+  pane.write('A', 'term-err');
+  if (out.textContent !== 'A' || !out.querySelector('.term-err')) throw Error('Stale cursor or style after clear');
+  pane.write('\n$ example\n', 'term-cmd');
+  pane.reset();
+  pane.write('first\n\x1b[9A\x1b[Ksecond');
+  if (out.textContent !== 'A\n$ example\nsecond\n') throw Error('Overwrote an earlier command');
+  pane.clear();
+  pane.write('\x1b[31mx'.repeat(4100));
+  if (out.textContent.length > 4000) throw Error('Unbounded runs on a single line');
+  pane.write('\rready\x1b[K');
+  if (out.textContent !== 'ready') throw Error('Stale cursor after trimming');
+  if (results.textContent.includes('FAIL')) throw Error('Command output did not match');
+  results.textContent += 'All checks passed.\n';
+</script>

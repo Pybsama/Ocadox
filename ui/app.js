@@ -1175,58 +1175,14 @@
   // ---- terminal pane ---------------------------------------------------------------------
   // `early`: commands so quick they ended before startTerm returned their id.
   const T = { id: null, history: [], at: -1, style: '', early: {} };
-  const ANSI = ['#1d1b16', '#e8412f', '#7fd49a', '#ffe45c', '#4fa3e0', '#c78bf0', '#5fd4d4', '#ece6d8'];
-  const BRIGHT = ['#6b7299', '#ff7a66', '#a6f0b8', '#fff08a', '#8cc8f5', '#e0b0ff', '#8ff0f0', '#ffffff'];
-  function sgr(codes, st) {
-    const c = codes.split(';').map(Number);
-    for (let i = 0; i < c.length; i++) {
-      const n = c[i] || 0;
-      if (n === 0) Object.assign(st, { fg: null, bold: false, dim: false });
-      else if (n === 1) st.bold = true;
-      else if (n === 2) st.dim = true;
-      else if (n === 22) { st.bold = false; st.dim = false; }
-      else if (n >= 30 && n <= 37) st.fg = ANSI[n - 30];
-      else if (n >= 90 && n <= 97) st.fg = BRIGHT[n - 90];
-      else if (n === 39) st.fg = null;
-      else if (n === 38 && c[i + 1] === 5) { const k = c[i + 2]; st.fg = k < 8 ? ANSI[k] : k < 16 ? BRIGHT[k - 8] : null; i += 2; }
-      else if (n === 38 && c[i + 1] === 2) { st.fg = `rgb(${c[i + 2]},${c[i + 3]},${c[i + 4]})`; i += 4; }
-    }
-  }
-  T.st = { fg: null, bold: false, dim: false };
-  function termWrite(text, cls) {
-    const out = $('termOut');
-    const atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
-    // A bare \r (progress bars) rewrites the line: keep only what comes after the last one.
-    text = text.split('\n').map(l => { const k = l.lastIndexOf('\r'); return k >= 0 && k < l.length - 1 ? l.slice(k + 1) : l.replace(/\r$/, ''); }).join('\n');
-    const re = /\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07]*\x07/g;
-    let last = 0, m;
-    const push = s => {
-      if (!s) return;
-      const span = document.createElement('span');
-      if (cls) span.className = cls;
-      if (T.st.fg) span.style.color = T.st.fg;
-      if (T.st.bold) span.style.fontWeight = '700';
-      if (T.st.dim) span.style.opacity = '.7';
-      span.textContent = s;
-      out.appendChild(span);
-    };
-    while ((m = re.exec(text))) {
-      push(text.slice(last, m.index));
-      if (m[2] === 'm') sgr(m[1], T.st);
-      last = re.lastIndex;
-    }
-    push(text.slice(last));
-    // Keep the pane light: drop the oldest output past ~4000 pieces.
-    while (out.childNodes.length > 4000) out.removeChild(out.firstChild);
-    if (atEnd) out.scrollTop = out.scrollHeight;
-  }
+  const commands = window.commandOutput($('termOut'));
   function termEvent(e) {
-    if (e.start != null) { termWrite(`\n$ ${e.start}\n`, 'term-cmd'); return; }
-    if (e.data) { termWrite(e.data, e.stream === 'err' ? 'term-err' : ''); return; }
+    if (e.start != null) { commands.write(`\n$ ${e.start}\n`, 'term-cmd'); commands.reset(); return; }
+    if (e.data) { commands.write(e.data, e.stream === 'err' ? 'term-err' : ''); return; }
     if ('exit' in e && e.id !== T.id) { T.early[e.id] = e; return; }
     if ('exit' in e && e.id === T.id) {
       T.id = null;
-      T.st = { fg: null, bold: false, dim: false };
+      commands.reset();
       $('termStatus').textContent = e.exit === 0 ? `Done in ${e.seconds}s` : e.exit == null ? 'Stopped' : `Exited with ${e.exit} after ${e.seconds}s`;
       $('termPrompt').textContent = '$';
       $('termCmd').placeholder = 'git status, cargo test, npm run dev…';
@@ -1701,7 +1657,7 @@
     $('stopBtn').addEventListener('click', () => api('stopRun', S.runId));
     $('termBtn').addEventListener('click', () => toggleTerm());
     $('termClose').addEventListener('click', () => toggleTerm(false));
-    $('termClear').addEventListener('click', () => { const tab = P.tabs.get(P.on); if (tab) tab.term.clear(); else $('termOut').textContent = ''; });
+    $('termClear').addEventListener('click', () => { const tab = P.tabs.get(P.on); if (tab) tab.term.clear(); else commands.clear(); });
     $('termNewShell').addEventListener('click', () => ptyOpen('shell', $('termWhere').value));
     $('viewBtn').addEventListener('click', () => setView(true));
     $('adeClassic').addEventListener('click', () => setView(false));
@@ -1725,9 +1681,9 @@
       ev.preventDefault();
       const v = $('termCmd').value;
       $('termCmd').value = '';
-      if (T.id) { termWrite(v + '\n', 'term-cmd'); await tryApi('termInput', T.id, v); return; }
+      if (T.id) { commands.write(v + '\n', 'term-cmd'); await tryApi('termInput', T.id, v); return; }
       if (!v.trim()) return;
-      if (v.trim() === 'clear' || v.trim() === 'cls') { $('termOut').textContent = ''; return; }
+      if (v.trim() === 'clear' || v.trim() === 'cls') { commands.clear(); return; }
       T.history.push(v); T.at = T.history.length;
       const r = await tryApi('termStart', v, $('termWhere').value);
       if (!r) return;

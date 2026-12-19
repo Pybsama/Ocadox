@@ -37,6 +37,7 @@ struct AppState {
 const FILES: &[(&str, &str, &[u8])] = &[
     ("index.html", "text/html; charset=utf-8", include_bytes!("../../../ui/index.html")),
     ("app.css", "text/css", include_bytes!("../../../ui/app.css")),
+    ("commands.js", "text/javascript", include_bytes!("../../../ui/commands.js")),
     ("app.js", "text/javascript", include_bytes!("../../../ui/app.js")),
     ("bridge.js", "text/javascript", include_bytes!("../../../ui/bridge.js")),
     ("scan.js", "text/javascript", include_bytes!("../../../ui/scan.js")),
